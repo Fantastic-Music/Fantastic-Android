@@ -19,6 +19,12 @@
 - 获批后的 `main` 集成与 Release 构建也必须在 `.work/` 内对应的独立集成工作树执行；本地 Debug 集成与构建仍固定使用 `.work/debug-local` 的实际 `fix/debug-side-by-side` 分支。这些集成工作树不得作为新任务的开发目录。
 - 工作区隔离不改变合入授权：完成后只提交并推送本任务分支；未经用户明确批准，不得合入 `main` 或同步 Debug。用户明确只要求 Debug 交付时，仍按下文的 Debug 单独交付规则执行。
 
+### 任务工作树自动回收（强制）
+
+- 任务已按授权完成合入或交付、且确定不再需要本地工作树时，代理须在收尾时主动回收本任务创建的临时工作树，无需另行确认。待合入、待构建或交付、仍可能续作、用户要求保留、或归属不明的工作树不回收；不得借此遍历清理其他任务或历史工作树。
+- 回收前用 `git worktree list --porcelain` 核对路径、分支和锁定状态；仅处理主仓库 `.work/` 下归属明确的临时工作树。确认没有进程或其他任务使用，没有嵌套工作树，并核实任务提交已合入获授权的目标分支或已推送到对应远端分支；若还要删除本地任务分支，必须先将该分支推送到对应远端并核实推送成功，未获授权不得删除远端分支。交付物及仍需保留的文件必须已存放到工作树之外。根工作区、检出 `main` 的工作树、`.work/debug-local` 和其他共享工作树一律不自动移除。
+- 用 `git -C <工作树路径> status --porcelain --untracked-files=all --ignored` 检查暂存、未暂存、未跟踪及忽略文件。若发现未提交改动、不明文件或唯一副本，保留工作树并说明原因；仅可先清理确认属于本任务、可重建且无人依赖的临时产物。然后从工作树外执行不带 `--force` 的 `git worktree remove <工作树路径>`，再核对工作树已注销。移除失败则保留并报告，不强制删除；删除本地分支前必须完成上述推送核对，默认不删除任何分支。
+
 ## Project Overview
 
 Fantastic Android is a Kotlin and Jetpack Compose client for a user-configured Fantastic server. It supports Apple Music, QQ Music, and NetEase Cloud Music, with library, discovery, and radio screens. Home provides the settings entry point. [Features and setup](README.md), [Usage guide](docs/usage.md)
