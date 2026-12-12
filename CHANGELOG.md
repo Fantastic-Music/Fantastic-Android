@@ -1,5 +1,11 @@
 # 更新日志
 
+## Fantastic Android 2.7.9
+
+修复 Apple GSAS 网络安全配置导致 Release lint 阻断的问题，按 patch 从 2.7.8 升级至 2.7.9，本地版本基准增至 246。
+
+- 为 `gsas.apple.com` 补齐子域包含声明，使 Apple GSAS 域配置与同组 Apple 服务域保持一致，并恢复 `:app:lintVitalRelease` 与 Release 构建。
+
 ## Fantastic Android 2.7.7
 
 修正换行时所有歌词行同时起步的生硬感，按 patch 从 2.7.6 升级至 2.7.7，本地版本基准增至 244。
