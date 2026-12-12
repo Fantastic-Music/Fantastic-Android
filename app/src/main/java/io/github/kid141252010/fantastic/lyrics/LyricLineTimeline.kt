@@ -22,7 +22,9 @@ internal class LyricLineTimeline(
         val line = lines[index]
         val begin = line.paragraphBegin
         val end = line.paragraphEnd
-        if (begin != null && end != null && end > begin) end else line.end
+        // 段落结束可以晚于本行最后一个字，甚至越过下一行的起唱；行窗口以实际唱完为准，
+        // 否则这一行会一直留在组里，把离组与上移拖到下一行之后。
+        if (begin != null && end != null && end > begin) minOf(end, line.end) else line.end
     }
     private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)

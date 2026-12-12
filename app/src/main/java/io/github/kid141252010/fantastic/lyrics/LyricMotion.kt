@@ -62,7 +62,7 @@ internal object LyricMotion {
     const val blurRestoreMs = 500L
     const val followRestoreMs = 500L
     /** A finished sweep rests this long before its row departs. */
-    const val rowHoldMs = 80L
+    const val rowHoldMs = 50L
     /** Rows returning after the reader let go travel slower than a playback-driven line change. */
     const val followReturnMs = 650L
     // The word lift envelope decays to 1% at liftSettleMs; baseline snapping leaves only a few whole-pixel steps.
