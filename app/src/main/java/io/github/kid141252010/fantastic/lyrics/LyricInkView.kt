@@ -273,7 +273,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var touchActivationAllowed = true
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
-    var layoutMotionDuration = 750L
+    var layoutMotionDuration = 480L
     internal var lineMoveNotBefore = 0L
     private var collapsedContentHeight = 0
     private var expandedContentHeight = 0

@@ -43,7 +43,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val begin: Long,
         val end: Long,
         val presentationAt: Long = begin,
-        val duration: Long = 750L,
+        val duration: Long = 480L,
         val lyric: LyricLine? = null,
         val dots: Boolean = false,
         val credits: String = "",
@@ -79,7 +79,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var displayed = emptyList<Row>()
     private var selected = NO_POSITION
     private var selectedTailId = NO_POSITION
-    private var selectedDuration = 750L
+    private var selectedDuration = 480L
     private val emphasizedLyricIds = SparseBooleanArray()
     private val activeSweepRows = ArrayList<Row>()
     private var lineTimeline: LyricLineTimeline? = null
@@ -285,7 +285,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
         selectedTailId = NO_POSITION
-        selectedDuration = 750L
+        selectedDuration = 480L
         emphasizedLyricIds.clear()
         lastDispatched = Long.MIN_VALUE
         playbackClock.reset(spanStarts(value))
@@ -690,7 +690,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var topologyAnchorId = selectedLyricId
         var targetId = if (emphasizedLyricIds.size() > 0) selectedId else NO_POSITION
         var tailId = if (targetId != NO_POSITION) selectedTailId else NO_POSITION
-        var duration = if (targetId != NO_POSITION) selectedDuration else 750L
+        var duration = if (targetId != NO_POSITION) selectedDuration else 480L
         var gap: Row? = null
         var credits: Row? = null
         var acceptedGroup = false
@@ -786,7 +786,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val snap = instant || (topologyReflow && !topologySnapshotCaptured)
             selected = targetIndex
             selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
-            selectedDuration = if (targetIndex == NO_POSITION) 750L else duration
+            selectedDuration = if (targetIndex == NO_POSITION) 480L else duration
             if (selected != NO_POSITION && mayMoveList()) {
                 val anchor = layout.findViewByPosition(selected)
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
@@ -810,7 +810,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 if (!emphasizedLyricIds[row.id]) continue
                 val departure = timeline.departureAt(row.lyricIndex)
                 row.sweepState.completeBy(if (departure == Long.MAX_VALUE) departure else
-                    departure + LyricMotion.wordLeadMs - timeline.holdAt(row.lyricIndex))
+                    departure + LyricMotion.wordLeadMs)
             }
         }
         updateSweepRows()
