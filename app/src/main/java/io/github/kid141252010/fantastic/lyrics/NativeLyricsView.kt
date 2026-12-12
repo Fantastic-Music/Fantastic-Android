@@ -43,7 +43,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val begin: Long,
         val end: Long,
         val presentationAt: Long = begin,
-        val duration: Long = 480L,
+        val duration: Long = 560L,
         val lyric: LyricLine? = null,
         val dots: Boolean = false,
         val credits: String = "",
@@ -79,7 +79,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var displayed = emptyList<Row>()
     private var selected = NO_POSITION
     private var selectedTailId = NO_POSITION
-    private var selectedDuration = 480L
+    private var selectedDuration = 560L
     private val emphasizedLyricIds = SparseBooleanArray()
     private val activeSweepRows = ArrayList<Row>()
     private var lineTimeline: LyricLineTimeline? = null
@@ -92,14 +92,23 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var touch = false
     private var explicitJump = false
     private var followRestorePending = false
+    private var returnMovePending = false
     private val restoreFollow = Runnable {
         // The callback is consumed even when it bails out, so a later call may queue it again.
         followRestorePending = false
         // Paused playback has nothing to follow, so the list stays where the user left it.
         if (!playing || touch || scrollState != SCROLL_STATE_IDLE || !isAttachedToWindow) return@Runnable
         browsing = false
+        // Focus blur returns together with the return move instead of on its own timer.
+        if (blurBrowsing) {
+            cancelBlurRestore()
+            blurBrowsing = false
+            blurTargetsDirty = true
+        }
         positionCorrectionRequested = true
+        returnMovePending = true
         updatePosition(force = true)
+        returnMovePending = false
     }
     private var generation = 0
     private val blurEffects = if (Build.VERSION.SDK_INT >= 31) LyricBlurEffects() else null
@@ -285,7 +294,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
         selectedTailId = NO_POSITION
-        selectedDuration = 480L
+        selectedDuration = 560L
         emphasizedLyricIds.clear()
         lastDispatched = Long.MIN_VALUE
         playbackClock.reset(spanStarts(value))
@@ -690,7 +699,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var topologyAnchorId = selectedLyricId
         var targetId = if (emphasizedLyricIds.size() > 0) selectedId else NO_POSITION
         var tailId = if (targetId != NO_POSITION) selectedTailId else NO_POSITION
-        var duration = if (targetId != NO_POSITION) selectedDuration else 480L
+        var duration = if (targetId != NO_POSITION) selectedDuration else 560L
         var gap: Row? = null
         var credits: Row? = null
         var acceptedGroup = false
@@ -786,7 +795,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val snap = instant || (topologyReflow && !topologySnapshotCaptured)
             selected = targetIndex
             selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
-            selectedDuration = if (targetIndex == NO_POSITION) 480L else duration
+            selectedDuration = if (targetIndex == NO_POSITION) 560L else duration
             if (selected != NO_POSITION && mayMoveList()) {
                 val anchor = layout.findViewByPosition(selected)
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
@@ -810,7 +819,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 if (!emphasizedLyricIds[row.id]) continue
                 val departure = timeline.departureAt(row.lyricIndex)
                 row.sweepState.completeBy(if (departure == Long.MAX_VALUE) departure else
-                    departure + LyricMotion.wordLeadMs)
+                    departure + LyricMotion.wordLeadMs - LyricMotion.rowHoldMs)
             }
         }
         updateSweepRows()
@@ -1046,7 +1055,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (!useMotion) child.translationY = 0f
         }
         pendingMovePosition = if (useMotion) position else NO_POSITION
-        pendingMoveDuration = selectedDuration
+        // Rows returning after the reader let go travel slower than a playback-driven line change.
+        pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
         layout.scrollToPositionWithOffset(position, 0)
     }
 

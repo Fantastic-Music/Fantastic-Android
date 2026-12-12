@@ -32,7 +32,7 @@ internal class LyricLineTimeline(
         private set
     var tail = -1
         private set
-    var duration = 480L
+    var duration = 560L
         private set
     var groupChanged = false
         private set
