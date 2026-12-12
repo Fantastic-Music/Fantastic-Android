@@ -59,8 +59,12 @@ internal object LyricMotion {
     const val interludeMinimum = 7000L
     const val normalScale = .98f
     const val blurTransitionMs = 300L
-    const val blurRestoreMs = 1000L
-    const val followRestoreMs = 2500L
+    const val blurRestoreMs = 500L
+    const val followRestoreMs = 500L
+    /** A finished sweep rests this long before its row departs. */
+    const val rowHoldMs = 80L
+    /** Rows returning after the reader let go travel slower than a playback-driven line change. */
+    const val followReturnMs = 650L
     // The word lift envelope decays to 1% at liftSettleMs; baseline snapping leaves only a few whole-pixel steps.
     private const val damping = .93
     private const val liftSettleMs = 700L
@@ -70,25 +74,20 @@ internal object LyricMotion {
     fun fraction(elapsed: Long, duration: Long): Float =
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)
 
-    fun lineDuration(gap: Long): Long = (320 + (gap.coerceIn(200, 750) - 200) * (160f / 550)).roundToInt().toLong()
+    fun lineDuration(gap: Long): Long = (520 + (gap.coerceIn(200, 750) - 200) * (80f / 550)).roundToInt().toLong()
 
     /** Rows further down start later, so the list trails behind the row above it. */
-    fun stagger(distance: Int): Long = 30L * distance.coerceIn(0, 4)
+    fun stagger(distance: Int): Long = 50L * distance.coerceAtLeast(0)
 
-    // Underdamped line move: the row overshoots its target by about 5% once, then settles.
-    private const val lineDamping = .69
-    private val lineFrequency = sqrt(1.0 - lineDamping * lineDamping)
-    private val lineSettle = ln(1000.0) / lineDamping // e^-ζu leaves 1e-3 of the distance
-    private val lineSettleRemaining = exp(-lineDamping * lineSettle) *
-        (cos(lineFrequency * lineSettle) + lineDamping / lineFrequency * sin(lineFrequency * lineSettle))
+    // Critically damped line move: the row accelerates at once and settles without overshoot.
+    private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
+    private val lineSettleProgress = 1.0 - (1.0 + lineSettle) * exp(-lineSettle)
 
     fun lineSpring(fraction: Float): Float {
         if (fraction <= 0f) return 0f
         if (fraction >= 1f) return 1f
         val u = lineSettle * fraction.toDouble()
-        val remaining = exp(-lineDamping * u) *
-            (cos(lineFrequency * u) + lineDamping / lineFrequency * sin(lineFrequency * u))
-        return ((1.0 - remaining) / (1.0 - lineSettleRemaining)).toFloat()
+        return ((1.0 - (1.0 + u) * exp(-u)) / lineSettleProgress).toFloat()
     }
 
     internal inline fun sampleLiftSpring(
