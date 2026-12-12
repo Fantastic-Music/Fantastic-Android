@@ -577,7 +577,8 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaTarget = if (emphasized) 1f else 0f
             alphaAt = now + if (!emphasized) LyricMotion.lineAlphaExitDelayMs else
                 if (isWord) LyricMotion.wordAlphaEnterDelayMs else LyricMotion.lineAlphaEnterDelayMs
-            alphaDuration = if (emphasized) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
+            // 呼吸点保留 250ms 淡出，与自身退出窗口对齐，不沿用歌词行更短的退场透明度时长。
+            alphaDuration = if (emphasized || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
         }
         scaleInitialized = true
         this.emphasized = emphasized
@@ -1567,7 +1568,7 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (interlude) { drawDots(canvas); return }
+        if (interlude) { drawDots(canvas, SystemClock.uptimeMillis()); return }
         val now = SystemClock.uptimeMillis()
         updateBackingMotion(now)
         val animatingBackingHeight = backingHeightDuration > 0L
@@ -1792,7 +1793,7 @@ internal class LyricInkView(context: Context) : View(context) {
         return hasReturningLift
     }
 
-    private fun drawDots(canvas: Canvas) {
+    private fun drawDots(canvas: Canvas, now: Long) {
         val duration = (interludeEnd - interludeStart - 800L).coerceAtLeast(1)
         val time = position - interludeStart
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
@@ -1801,27 +1802,34 @@ internal class LyricInkView(context: Context) : View(context) {
         var scale = if (reduceMotion) 1f else LyricMotion.dotScale(time, duration)
         var opacity = 1f
         if (!reduceMotion && time >= duration) {
-            val p = LyricMotion.emphasis.getInterpolation(LyricMotion.fraction(time - duration, 750))
+            // 退出整体提前 200ms，使放大与淡出恰好在间奏窗口结束时播完，行可以随之移除。
+            val p = LyricMotion.emphasis.getInterpolation(LyricMotion.fraction(time - duration, 550))
             scale += (1.2f - scale) * p
-            if (time >= duration + 750) {
-                val exit = LyricMotion.dotExit.getInterpolation(LyricMotion.fraction(time - duration - 750, 250))
+            if (time >= duration + 550) {
+                val exit = LyricMotion.dotExit.getInterpolation(LyricMotion.fraction(time - duration - 550, 250))
                 scale = 1.2f - .7f * exit
                 opacity = 1f - exit
             }
         }
         val y = height / 2f
         val save = canvas.save()
-        canvas.scale(scale, scale, pivot, y)
+        val rowScale = currentScale(now)
+        canvas.scale(scale * rowScale, scale * rowScale, pivot, y)
         val interval = ((duration + 750) / 3f).roundToInt().toLong()
+        val rowAlpha = currentAlpha(now)
         for (i in 0..2) {
             val t = time - i * interval
             val p = LyricMotion.dotProgress.getInterpolation(LyricMotion.fraction(t, if (i < 2) interval else duration - 2 * interval))
             val enter = if (reduceMotion) 1f else LyricMotion.fraction(time - i * 50L, 750)
             solid.color = Color.WHITE
-            solid.alpha = ((LyricMotion.waiting + (LyricMotion.foreground - LyricMotion.waiting) * p) * opacity * enter * enter).roundToInt()
+            solid.alpha = ((LyricMotion.waiting + (LyricMotion.foreground - LyricMotion.waiting) * p) *
+                opacity * enter * enter * rowAlpha).roundToInt()
             canvas.drawCircle(pivot + sign * dp(5f + 22f * i), y, dp(5f), solid)
         }
         canvas.restoreToCount(save)
+        // 入场与退场跟随行级状态机，暂停期间也要走完。
+        if (!reduceMotion && ((scaleDuration > 0L && now < scaleAt + scaleDuration) ||
+                (alphaDuration > 0L && now < alphaAt + alphaDuration))) postInvalidateOnAnimation()
     }
 
     private companion object {
