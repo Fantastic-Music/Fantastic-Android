@@ -6,7 +6,7 @@
     <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="true">gsa.apple.com</domain>
         <domain includeSubdomains="true">gsd.apple.com</domain>
-        <domain>gsas.apple.com</domain>
+        <domain includeSubdomains="true">gsas.apple.com</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/apple_root_ca" />
