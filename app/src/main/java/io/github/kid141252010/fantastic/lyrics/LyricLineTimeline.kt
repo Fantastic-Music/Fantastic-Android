@@ -22,7 +22,14 @@ internal class LyricLineTimeline(
         val line = lines[index]
         val begin = line.paragraphBegin
         val end = line.paragraphEnd
-        if (begin != null && end != null && end > begin) end else line.end
+        // 段落结束可以晚于本行最后一个字，甚至越过下一行的起唱；行窗口以实际唱完为准，
+        // 否则这一行会一直留在组里，把离组与上移拖到下一行之后。
+        if (begin != null && end != null && end > begin) minOf(end, line.end) else line.end
+    }
+    // 上一行扫亮自然完成并停留后的最早进组时刻；长句间隙下不再等下一行起唱。
+    private val earlyBegins = LongArray(lines.size) { index ->
+        if (index == 0 || !wordTimed || naturalBegin[index] || naturalEnd[index - 1]) Long.MAX_VALUE
+        else ends[index - 1] - LyricMotion.wordLeadMs + LyricMotion.rowHoldMs
     }
     private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)
@@ -98,7 +105,8 @@ internal class LyricLineTimeline(
         var count = 0
         var nextBoundary = Long.MAX_VALUE
         for (index in lines.indices) {
-            val begin = begins[index] + if (naturalBegin[index]) 0L else offset
+            val begin = if (naturalBegin[index]) begins[index]
+                else minOf(begins[index] + offset, earlyBegins[index])
             val end = ends[index] + if (naturalEnd[index]) 0L else offset
             val inside = query >= begin && query < end
             val wasInside = previous >= begin && previous < end
@@ -202,7 +210,8 @@ internal class LyricLineTimeline(
         while (true) {
             var boundary = if (releaseAt >= cursor && (next.hasPending || next.pendingDelta != 0L)) releaseAt else Long.MAX_VALUE
             for (index in lines.indices) {
-                val begin = begins[index] + if (naturalBegin[index]) 0L else next.offset
+                val begin = if (naturalBegin[index]) begins[index]
+                    else minOf(begins[index] + next.offset, earlyBegins[index])
                 val end = ends[index] + if (naturalEnd[index]) 0L else next.offset
                 if (begin > cursor) boundary = minOf(boundary, begin)
                 if (end > cursor) boundary = minOf(boundary, end)
