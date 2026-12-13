@@ -52,6 +52,7 @@ internal class LyricLineTimeline(
     private val groups = ArrayList<MoveGroup>()
     private val groupOf = IntArray(lines.size) { -1 }
     private val overlaps = BooleanArray(lines.size)
+    private val overlapsNext = BooleanArray(lines.size)
 
     init {
         val ordered = lines.indices.filter { ends[it] > begins[it] }.sortedBy { begins[it] }
@@ -62,7 +63,8 @@ internal class LyricLineTimeline(
             val begin = begins[index]
             groupStartsNaturally = groupStartsNaturally || naturalBegin[index]
             val next = ordered.getOrNull(i + 1)
-            overlaps[index] = previousEnd > begin || (next != null && begins[next] < ends[index])
+            overlapsNext[index] = next != null && begins[next] < ends[index]
+            overlaps[index] = previousEnd > begin || overlapsNext[index]
             previousEnd = maxOf(previousEnd, ends[index])
             groupOf[index] = groups.size
             if (next != null && begins[next] == begin) continue
@@ -71,6 +73,7 @@ internal class LyricLineTimeline(
             groupStartsNaturally = false
         }
     }
+
 
     private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)
@@ -108,6 +111,24 @@ internal class LyricLineTimeline(
 
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
+
+    /** Keep a completed line bright through a normal gap until its own stagger starts. */
+    fun holdsPresentationFocus(index: Int, position: Long, frameMs: Long, firstVisible: Int): Boolean {
+        if (index !in lines.indices || position < ends[index] || naturalEnd[index] || overlapsNext[index]) return false
+        val currentGroup = groupOf[index]
+        if (currentGroup < 0) return false
+        val next = groups.getOrNull(currentGroup + 1) ?: return false
+        if (next.natural || next.anchor <= index) return false
+        val moveStart = start(next, frameMs)
+        val staggerFrom = if (firstVisible == Int.MAX_VALUE) next.anchor else minOf(firstVisible, next.anchor)
+        val rowStagger = maxOf(
+            LyricMotion.stagger(maxOf(index, staggerFrom) - next.anchor),
+            next.earliest(frameMs) - moveStart,
+        )
+        val departureAt = moveStart + rowStagger
+        return departureAt > ends[index] && position < departureAt
+    }
+
 
     /** Work in source time; the caller applies the word lead when entering the mask clock. */
     fun sweepCompletionAt(index: Int, frameMs: Long): Long {
