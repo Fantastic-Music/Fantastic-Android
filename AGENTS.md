@@ -19,6 +19,15 @@
 - 获批后的 `main` 集成与 Release 构建也必须在 `.work/` 内对应的独立集成工作树执行；本地 Debug 集成与构建仍固定使用 `.work/debug-local` 的实际 `fix/debug-side-by-side` 分支。这些集成工作树不得作为新任务的开发目录。
 - 工作区隔离不改变合入授权：完成后只提交并推送本任务分支；未经用户明确批准，不得合入 `main` 或同步 Debug。用户明确只要求 Debug 交付时，仍按下文的 Debug 单独交付规则执行。
 
+## 任务完成后的自清理（强制）
+
+- 任务分支合入目标 `main` 后，任务代理必须在收尾阶段只清理自己创建的工作树、构建输出、缓存和临时脚本；不得把清理责任留给后续任务。未合入任务只有在用户明确要求清理时才处理。
+- 清理前重新核对任务工作树路径、分支、HEAD、工作区状态、注册关系、嵌套工作树和活动进程；任何脏、未合并、锁定、近期仍有活动或归属不明的对象都保留。
+- 仅当任务 HEAD 已证明合入目标 `main` 时，才可用 `git worktree remove <精确路径>` 移除自己的干净工作树，并用 `git branch -d <本地分支>` 删除对应已合并本地分支；禁止 `--force`、`git clean -fdx`、`git branch -D` 和自动删除远端分支。
+- 可删除自己工作树内可再生成的 `app/build/`、`.gradle/`、`.kotlin/`、`local.properties` 及临时日志／脚本；APK、源码归档、QA 收据、诊断报告、私有字体／JNI、签名材料、研究数据及其他未知忽略文件必须保留，或先复制到任务 QA 目录并逐项 SHA-256 校验。
+- 不得清理根工作区、`main`、`.work/debug-local`、其他任务／代理的工作树和分支，共享 JDK／Gradle／SDK／缓存、JNI／字体／签名输入、发行 APK／源码归档和 QA 证据；归属不确定时保留并报告。
+- 清理结果须记录删除对象、逻辑字节数、保留归档及复核结果；Git 拒绝或清理失败时停止，不重置或强制删除，并在收尾回执中说明。
+
 ## Project Overview
 
 Fantastic Android is a Kotlin and Jetpack Compose client for a user-configured Fantastic server. It supports Apple Music, QQ Music, and NetEase Cloud Music, with library, discovery, and radio screens. Home provides the settings entry point. [Features and setup](README.md), [Usage guide](docs/usage.md)
