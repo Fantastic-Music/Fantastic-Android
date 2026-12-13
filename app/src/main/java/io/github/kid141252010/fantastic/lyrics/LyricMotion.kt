@@ -16,6 +16,7 @@ internal object LyricMotion {
     val dotProgress = PathInterpolator(0f, .25f, 1f, .58f)
     val dotExit = PathInterpolator(.25f, 0f, 1f, .2f)
     const val wordLeadMs = 100L
+    const val overlapFocusDepartureDelayMs = 300L
     const val rushMs = 500L
     const val featherDp = 30f
     const val glowDp = 5f

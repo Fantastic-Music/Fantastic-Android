@@ -3,7 +3,6 @@ package io.github.kid141252010.fantastic.lyrics
 /** Source-time emphasis and the list's playback-driven movement schedule. */
 internal class LyricLineTimeline(
     private val lines: List<LyricLine>,
-    private val wordTimed: Boolean,
     /**
      * 该行在列表里的上一行是间奏呼吸点：呼吸点要先把自己的退场播完，这一行不得提前进组。
      * 该行在列表里的下一行是间奏呼吸点或创作者信息行：没有可赶的后继歌词行，这一行不得提前离组。
@@ -34,6 +33,7 @@ internal class LyricLineTimeline(
         val boundary: Long,
         val duration: Long,
         val natural: Boolean,
+        val joinsOverlap: Boolean,
     ) {
         // A fast successor leaves the previous group its singing frame before taking the slot.
         fun earliest(frameMs: Long): Long = when {
@@ -57,29 +57,34 @@ internal class LyricLineTimeline(
         val ordered = lines.indices.filter { ends[it] > begins[it] }.sortedBy { begins[it] }
         var previousEnd = Long.MIN_VALUE
         var groupStartsNaturally = false
+        var firstInGroup = -1
+        var joinsOverlap = false
         for (i in ordered.indices) {
             val index = ordered[i]
             val begin = begins[index]
             groupStartsNaturally = groupStartsNaturally || naturalBegin[index]
             val next = ordered.getOrNull(i + 1)
+            if (firstInGroup < 0) {
+                firstInGroup = index
+                joinsOverlap = previousEnd > begin
+            }
             overlaps[index] = previousEnd > begin || (next != null && begins[next] < ends[index])
             previousEnd = maxOf(previousEnd, ends[index])
             groupOf[index] = groups.size
             if (next != null && begins[next] == begin) continue
             val previous = groups.lastOrNull()?.begin ?: Long.MIN_VALUE
-            groups.add(MoveGroup(index, begin, previous, durations[index], groupStartsNaturally))
+            groups.add(MoveGroup(firstInGroup, begin, previous, durations[firstInGroup], groupStartsNaturally, joinsOverlap))
             groupStartsNaturally = false
+            firstInGroup = -1
         }
     }
 
-    private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)
-    private val backgroundBound = BooleanArray(lines.size)
-    private val mainWordsStarted = BooleanArray(lines.size)
-    private val wordPosition = LongArray(lines.size) { Long.MIN_VALUE }
     private var anchorGroup = -1
     private var nextMembershipAt = Long.MIN_VALUE
-    var membershipDirty = true
+    private var firstSinging = -1
+    private var releaseAt = Long.MIN_VALUE
+    var overlapMove = false
         private set
     var lastSinging = -1
         private set
@@ -121,100 +126,91 @@ internal class LyricLineTimeline(
         return minOf(ends[index], handoff)
     }
 
-    fun bind(index: Int) {
-        val voice = lines[index].background
-        if (!backgroundBound[index] && (voice.text.isNotBlank() || voice.tokens.any { it.text.isNotBlank() })) {
-            backgroundBound[index] = true
-            membershipDirty = true
-        }
-    }
-
     fun resetForSeek() {
         anchorGroup = -1
         nextMembershipAt = Long.MIN_VALUE
+        firstSinging = -1
+        releaseAt = Long.MIN_VALUE
+        overlapMove = false
         lastSinging = -1
         accepted.fill(false)
-        mainWordsStarted.fill(false)
-        wordPosition.fill(Long.MIN_VALUE)
-        membershipDirty = true
         anchor = -1
-    }
-
-    /** Only a newly entered real word interval adds to the consumed-word history. */
-    fun observeMainWords(index: Int, time: Long) {
-        val before = wordPosition[index]
-        wordPosition[index] = time
-        if (!accepted[index] || mainWordsStarted[index]) return
-        for (token in lines[index].main.tokens) {
-            if (!token.isTimed || token.text.isBlank()) continue
-            if (time >= token.begin && time < token.end && (before < token.begin || before >= token.end)) {
-                membershipDirty = true
-                mainWordsStarted[index] = true
-                return
-            }
-        }
     }
 
     fun update(position: Long, frameMs: Long, firstVisible: Int, seeking: Boolean) {
         groupChanged = false
-        if (membershipDirty || position >= nextMembershipAt) updateMembership(position)
+        if (position >= nextMembershipAt) updateMembership(position)
 
-        // A frame arriving after several boundaries uses the latest eligible group, skipping stale geometry.
+        // Membership changes immediately. Only the list waits, measured from the source end.
+        if (firstSinging < 0) releaseAt = Long.MIN_VALUE
+        if (!seeking && anchor >= 0 && firstSinging >= 0 && ends[anchor] <= position &&
+            begins[firstSinging] < ends[anchor]) {
+            releaseAt = ends[anchor] + LyricMotion.overlapFocusDepartureDelayMs
+        }
+        if (position < releaseAt) return
+        val departing = releaseAt != Long.MIN_VALUE
+
+        // An onset inside another voice is a membership event, not a prewarm target.
         var next = anchorGroup
         while (next + 1 < groups.size) {
             val group = groups[next + 1]
-            val handoff = if (seeking || group.natural || frameMs == 0L) group.begin else maxOf(
-                group.earliest(frameMs), start(group, frameMs) + LyricMotion.stagger(minOf(0, firstVisible - group.anchor)),
-            )
-            if (position < handoff) break
+            if (position < group.begin) {
+                if (seeking || group.natural || group.joinsOverlap || frameMs == 0L ||
+                    firstSinging != lastSinging || departing || (overlapMove && position < moveArrivesAt)) break
+                val stagger = LyricMotion.stagger(minOf(0, firstVisible - group.anchor))
+                if (position < maxOf(group.earliest(frameMs), start(group, frameMs) + stagger)) break
+            }
             next++
         }
-        if (next < 0 || (next == anchorGroup && moveFrameMs == frameMs)) return
-        moveFrameMs = frameMs
+        if (next < 0) return
         anchorGroup = next
-        val group = groups[next]
-        anchor = group.anchor
-        duration = group.duration
-        moveStartsAt = start(group, frameMs)
-        moveEarliestAt = group.earliest(frameMs)
-        moveArrivesAt = group.arrival(frameMs)
-        moveStartsNaturally = group.natural
+        val latest = groups[next]
+        val target = when {
+            position < latest.begin -> latest.anchor
+            firstSinging >= 0 -> firstSinging
+            anchor >= 0 && (latest.joinsOverlap || groupOf[anchor] == next) -> anchor
+            else -> latest.anchor
+        }
+        if (target == anchor && (moveFrameMs == frameMs || overlapMove)) return
+        moveFrameMs = frameMs
+        val group = groups[groupOf[target]]
+        overlapMove = departing || (target != anchor && latest.joinsOverlap && target == firstSinging)
+        anchor = target
+        duration = durations[target]
+        if (overlapMove) {
+            // Clamp negative stagger and avoid replaying the survivor's original onset.
+            moveStartsAt = if (departing) releaseAt else position
+            releaseAt = Long.MIN_VALUE
+            moveEarliestAt = moveStartsAt
+            moveArrivesAt = moveStartsAt + duration
+            moveStartsNaturally = false
+        } else {
+            moveStartsAt = start(group, frameMs)
+            moveEarliestAt = group.earliest(frameMs)
+            moveArrivesAt = group.arrival(frameMs)
+            moveStartsNaturally = group.natural
+        }
     }
 
     private fun updateMembership(position: Long) {
-        membershipDirty = false
         nextMembershipAt = Long.MAX_VALUE
-        var last = -1
-        var preceding = -1
-        var hasBacking = false
-        // Every accepted interval contains the same instant, including when only an exit occurs.
+        firstSinging = -1
+        lastSinging = -1
+        // Every valid source interval is active at the same instant, including duets and pure exits.
         for (index in lines.indices) {
             val begin = begins[index]
             val end = ends[index]
             val inside = position >= begin && position < end
-            candidate[index] = inside
+            if (accepted[index] != inside) {
+                accepted[index] = inside
+                groupChanged = true
+            }
             if (begin > position) nextMembershipAt = minOf(nextMembershipAt, begin)
             if (end > position) nextMembershipAt = minOf(nextMembershipAt, end)
             if (inside) {
-                preceding = last
-                last = index
-                hasBacking = hasBacking || backgroundBound[index]
-            } else {
-                mainWordsStarted[index] = false
+                if (firstSinging < 0) firstSinging = index
+                lastSinging = index
             }
-        }
-        if (wordTimed && preceding >= 0 && hasBacking) {
-            val keepPreceding = preceding == last - 1 &&
-                (!mainWordsStarted[preceding] || !backgroundBound[preceding] || !backgroundBound[last])
-            candidate.fill(false)
-            candidate[last] = true
-            if (keepPreceding) candidate[preceding] = true
-        }
-        lastSinging = last
-        for (index in lines.indices) {
-            if (candidate[index] == accepted[index]) continue
-            accepted[index] = candidate[index]
-            groupChanged = true
         }
     }
 }

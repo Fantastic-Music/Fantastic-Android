@@ -338,7 +338,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val next = rows.getOrNull(index + 1)
                 if (next != null && next.lyric == null) naturalEnd[lyricIndex] = true
             }
-            LyricLineTimeline(song.lines, song.timing == "Word", naturalBegin, naturalEnd)
+            LyricLineTimeline(song.lines, naturalBegin, naturalEnd)
         }
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
@@ -578,8 +578,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (movesRunning && !moveInPlaybackTime) return true
         if ((pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested) return true
         if (!hasTimedLyrics()) return false
-        return lineTimeline?.membershipDirty == true || (playing &&
-            (lastDispatched < (creditRow?.presentationAt ?: lyricEndMs) || movesRunning))
+        return playing && (lastDispatched < (creditRow?.presentationAt ?: lyricEndMs) || movesRunning)
     }
 
     private fun schedulePlaybackFrame() {
@@ -792,7 +791,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val refreshChanged = plannedFrameMs != frameMs
         val moveNeedsRecovery = (pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested
         if (!force && !positionCorrectionRequested && currentTime == lastDispatched &&
-            !refreshChanged && !moveNeedsRecovery && timeline?.membershipDirty != true) return
+            !refreshChanged && !moveNeedsRecovery) return
         val value = song ?: return
         if (isComputingLayout) return
         plannedFrameMs = frameMs
@@ -959,9 +958,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updateSweepRows()
         // A bind or a backing height change may have requested layout while applying the presentation.
         if (presentationLayoutReady()) snapScaleChanges = false
-        if (lineTimeline?.membershipDirty == true) {
-            schedulePlaybackFrame()
-        }
     }
 
     /**
@@ -1002,10 +998,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             else -> LyricMotion.FocusMotion.NONE
         }
         val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, focus, moveProgress(view, row))
-        if (row.lyric != null) {
-            lineTimeline?.bind(row.lyricIndex)
-            if (emphasized) lineTimeline?.observeMainWords(row.lyricIndex, currentTime + LyricMotion.wordLeadMs)
-        }
         if (emphasized) {
             if (row.retiring) {
                 row.retiring = false
@@ -1208,7 +1200,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             schedulePlaybackFrame()
         } else {
             finishMoves()
-            if (playbackMove != null) setMotionFocus(playbackMove.anchor)
+            if (playbackMove != null && !playbackMove.overlapMove) setMotionFocus(playbackMove.anchor)
             snapToSelection = true
         }
         layout.scrollToPositionWithOffset(position, 0)
@@ -1240,7 +1232,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
         val scheduledMove = position != NO_POSITION && pendingStaggerFrom != NO_POSITION
         if (position != NO_POSITION) {
-            val destination = if (scheduledMove) displayed.getOrNull(position)?.lyricIndex else null
+            // A surviving voice is already emphasized. Moving it must not replay its entrance.
+            val destination = if (scheduledMove && lineTimeline?.overlapMove != true) {
+                displayed.getOrNull(position)?.lyricIndex
+            } else null
             setMotionFocus(destination ?: NO_POSITION)
         }
         val playbackMove = if (managed) scheduledMove && pendingPlaybackMove else moveInPlaybackTime
