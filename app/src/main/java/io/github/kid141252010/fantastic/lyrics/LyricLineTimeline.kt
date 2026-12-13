@@ -22,14 +22,9 @@ internal class LyricLineTimeline(
         val line = lines[index]
         val begin = line.paragraphBegin
         val end = line.paragraphEnd
-        // 段落结束可以晚于本行最后一个字，甚至越过下一行的起唱；行窗口以实际唱完为准，
-        // 否则这一行会一直留在组里，把离组与上移拖到下一行之后。
-        if (begin != null && end != null && end > begin) minOf(end, line.end) else line.end
-    }
-    // 上一行扫亮自然完成并停留后的最早进组时刻；长句间隙下不再等下一行起唱。
-    private val earlyBegins = LongArray(lines.size) { index ->
-        if (index == 0 || !wordTimed || naturalBegin[index] || naturalEnd[index - 1]) Long.MAX_VALUE
-        else ends[index - 1] - LyricMotion.wordLeadMs + LyricMotion.rowHoldMs
+        val raw = if (begin != null && end != null && end > begin) minOf(end, line.end) else line.end
+        // 上一行窗口不得越过下一行起唱：两行同时在组内时锚点停在旧行，新行不会提前上移预热。
+        if (index + 1 < lines.size) minOf(raw, begins[index + 1]) else raw
     }
     private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)
@@ -105,8 +100,7 @@ internal class LyricLineTimeline(
         var count = 0
         var nextBoundary = Long.MAX_VALUE
         for (index in lines.indices) {
-            val begin = if (naturalBegin[index]) begins[index]
-                else minOf(begins[index] + offset, earlyBegins[index])
+            val begin = begins[index] + if (naturalBegin[index]) 0L else offset
             val end = ends[index] + if (naturalEnd[index]) 0L else offset
             val inside = query >= begin && query < end
             val wasInside = previous >= begin && previous < end
@@ -210,8 +204,7 @@ internal class LyricLineTimeline(
         while (true) {
             var boundary = if (releaseAt >= cursor && (next.hasPending || next.pendingDelta != 0L)) releaseAt else Long.MAX_VALUE
             for (index in lines.indices) {
-                val begin = if (naturalBegin[index]) begins[index]
-                    else minOf(begins[index] + next.offset, earlyBegins[index])
+                val begin = begins[index] + if (naturalBegin[index]) 0L else next.offset
                 val end = ends[index] + if (naturalEnd[index]) 0L else next.offset
                 if (begin > cursor) boundary = minOf(boundary, begin)
                 if (end > cursor) boundary = minOf(boundary, end)

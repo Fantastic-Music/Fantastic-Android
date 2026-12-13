@@ -846,7 +846,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 }
                 val departure = timeline.departureAt(row.lyricIndex)
                 row.sweepState.completeBy(if (departure == Long.MAX_VALUE) departure else
-                    departure + LyricMotion.wordLeadMs - LyricMotion.rowHoldMs)
+                    departure + LyricMotion.wordLeadMs)
             }
         }
         updateSweepRows()
