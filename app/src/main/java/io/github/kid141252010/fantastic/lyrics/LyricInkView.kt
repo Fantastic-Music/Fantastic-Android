@@ -298,6 +298,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var alphaTarget = 0f
     private var alphaAt = 0L
     private var alphaDuration = 0L
+    private var exitPosition = Long.MIN_VALUE
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
     private var wordLiftClock = Long.MIN_VALUE
@@ -389,6 +390,7 @@ internal class LyricInkView(context: Context) : View(context) {
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
             emphasized = false
+            exitPosition = Long.MIN_VALUE
             scaleInitialized = false
             backgroundVisible = hasBackground && isStatic
             backingTargetVisible = backgroundVisible
@@ -529,7 +531,13 @@ internal class LyricInkView(context: Context) : View(context) {
         else intArrayOf(release, release, Color.TRANSPARENT, Color.TRANSPARENT)
     }
 
-    fun setLinePresentation(emphasized: Boolean, snap: Boolean, now: Long): Boolean {
+    fun setLinePresentation(
+        emphasized: Boolean,
+        snap: Boolean,
+        now: Long,
+        focus: LyricMotion.FocusMotion,
+        progress: Float,
+    ): Boolean {
         val state = sweepState
         if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
             resetWordLift()
@@ -539,6 +547,11 @@ internal class LyricInkView(context: Context) : View(context) {
         val retirementStarted = this.emphasized && !emphasized
         // Sweep retirement follows source membership independently of row translation.
         val sweepRetired = isWord && !emphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
+        val entering = focus == LyricMotion.FocusMotion.ENTER
+        val exiting = focus == LyricMotion.FocusMotion.EXIT &&
+            (exitPosition != Long.MIN_VALUE || (progress > 0f && (this.emphasized || emphasized)))
+        val oldScale = scaleTarget
+        val oldAlpha = alphaTarget
         val presentationChanged = !scaleInitialized || emphasized != this.emphasized ||
             ((snap || reduceMotion) && (scaleDuration != 0L || alphaDuration != 0L))
         if (!scaleInitialized) {
@@ -549,40 +562,77 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaTarget = 0f
             alphaDuration = 0L
         }
-        val target = if (emphasized) 1f else LyricMotion.normalScale
+        val lit = emphasized && !exiting
+        val target = if (lit || entering) 1f else LyricMotion.normalScale
+        val ink = if (lit) 1f else 0f
+        if (!exiting || snap || reduceMotion) exitPosition = Long.MIN_VALUE
         if (snap || reduceMotion) {
             resetWordLift()
             scaleFrom = target
             scaleTarget = target
             scaleDuration = 0L
-            alphaFrom = if (emphasized) 1f else 0f
+            alphaFrom = ink
             alphaTarget = alphaFrom
             alphaDuration = 0L
-        } else if (emphasized != this.emphasized) {
-            if (emphasized) resetWordLift()
-            else if (wordLiftTime != Long.MIN_VALUE) {
+        } else {
+            val startsExit = exiting && exitPosition == Long.MIN_VALUE
+            if (emphasized && !this.emphasized) resetWordLift()
+            else if ((startsExit || retirementStarted) && wordLiftTime != Long.MIN_VALUE &&
+                wordLiftReturnAt == Long.MIN_VALUE) {
                 wordLiftReturnAt = now
                 wordLiftReturnSampleAt = now
                 wordLiftReturnElapsed = 0L
                 wordLiftReturnRate = 0.0
             }
-            scaleFrom = if (emphasized) LyricMotion.normalScale else 1f
-            scaleTarget = target
-            scaleAt = now + if (emphasized) LyricMotion.scaleEnterDelayMs else LyricMotion.scaleExitDelayMs
-            scaleDuration = if (emphasized) LyricMotion.scaleEnterMs else LyricMotion.scaleExitMs
-            alphaFrom = if (emphasized) 0f else 1f
-            alphaTarget = if (emphasized) 1f else 0f
-            alphaAt = now + if (!emphasized) LyricMotion.lineAlphaExitDelayMs else
-                if (isWord) LyricMotion.wordAlphaEnterDelayMs else LyricMotion.lineAlphaEnterDelayMs
-            // 呼吸点保留 250ms 淡出，与自身退出窗口对齐，不沿用歌词行更短的退场透明度时长。
-            alphaDuration = if (emphasized || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
+            if (exiting) followExit(progress, now)
+            else updateEmphasis(entering, progress, emphasized, now)
         }
         scaleInitialized = true
         this.emphasized = emphasized
-        // Start or reverse the backing transition at the visual state-change time.
+        // Prewarming the foreground must not expand the backing voice or consume any words.
         setBackingVisibility(hasBackground && (isStatic || emphasized), isStatic || snap || reduceMotion, now)
-        if (presentationChanged) invalidate()
+        if (presentationChanged || oldScale != scaleTarget || oldAlpha != alphaTarget) invalidate()
         return retirementStarted || sweepRetired
+    }
+
+    private fun updateEmphasis(entering: Boolean, progress: Float, singing: Boolean, now: Long) {
+        val scale = if (singing) 1f else LyricMotion.normalScale
+        if (entering) {
+            scaleTarget = LyricMotion.normalScale + (1f - LyricMotion.normalScale) * progress
+            scaleDuration = 0L
+        } else if (scaleTarget != scale) {
+            scaleFrom = currentScale(now)
+            scaleTarget = scale
+            scaleAt = now + if (singing) LyricMotion.scaleEnterDelayMs else LyricMotion.scaleExitDelayMs
+            scaleDuration = if (singing) LyricMotion.scaleEnterMs else LyricMotion.scaleExitMs
+        }
+        val ink = if (singing) 1f else 0f
+        if (alphaTarget == ink) return
+        alphaFrom = currentAlpha(now)
+        alphaTarget = ink
+        alphaAt = now + when {
+            !singing -> LyricMotion.lineAlphaExitDelayMs
+            isWord -> LyricMotion.wordAlphaEnterDelayMs
+            else -> LyricMotion.lineAlphaEnterDelayMs
+        }
+        alphaDuration = if (singing || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
+    }
+
+    /** Sample the actual ink once, even if a quick phrase has not finished fading in. */
+    private fun followExit(progress: Float, now: Long) {
+        if (exitPosition == Long.MIN_VALUE) {
+            scaleFrom = currentScale(now)
+            alphaFrom = currentAlpha(now)
+            exitPosition = position
+            scaleDuration = 0L
+            alphaDuration = 0L
+        }
+        // Only playback time advances this fade. A shortened move must finish it by arrival.
+        if (alphaTarget > 0f) {
+            val fade = maxOf(progress, LyricMotion.fraction(position - exitPosition, LyricMotion.lineAlphaExitMs))
+            alphaTarget = minOf(alphaTarget, alphaFrom * (1f - LyricMotion.retirement.getInterpolation(fade)))
+        }
+        scaleTarget = minOf(scaleTarget, scaleFrom + (LyricMotion.normalScale - scaleFrom) * progress)
     }
 
     private fun setBackingVisibility(show: Boolean, snap: Boolean, now: Long) {

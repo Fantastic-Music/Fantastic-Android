@@ -79,6 +79,8 @@ internal object LyricMotion {
 
     private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
 
+    enum class FocusMotion { NONE, ENTER, EXIT }
+
     /** One trajectory per row, including the velocity carried into its next target. */
     class LineMove {
         var position = 0f
@@ -87,6 +89,7 @@ internal object LyricMotion {
         private var layoutTop = 0f
         private var target = 0f
         private var offset = 0.0
+        private var travel = 0f
         private var initialVelocity = 0.0
         private var stiffness = 0.0
         private var startAt = Long.MIN_VALUE
@@ -101,6 +104,7 @@ internal object LyricMotion {
             position = visualTop
             velocity = 0.0
             offset = 0.0
+            travel = 0f
             startAt = Long.MIN_VALUE
             endAt = Long.MIN_VALUE
             nextStart = Long.MAX_VALUE
@@ -157,10 +161,19 @@ internal object LyricMotion {
             return nextStart != Long.MAX_VALUE || (now < endAt && offset != 0.0)
         }
 
+        /** Use the displayed translation, including ordering constraints, not the layout slot alone. */
+        fun progress(translation: Float): Float = when {
+            nextStart != Long.MAX_VALUE -> 0f
+            travel == 0f -> 1f
+            else -> (1f - translation / travel).coerceIn(0f, 1f)
+        }
+
         private fun beginNext() {
             val start = maxOf(nextStart, startAt)
             sampleSpring(start)
             startSpring(nextTarget, start, nextEnd)
+            // A refresh-rate correction can refit the spring, but must not restart visual focus.
+            travel = offset.toFloat()
             nextStart = Long.MAX_VALUE
         }
 

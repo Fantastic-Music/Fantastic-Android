@@ -126,6 +126,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var blurGap: Row? = null
     private var blurGapBeforeOrdinal = NO_POSITION
     private var blurTargetsDirty = true
+    private var motionFocus = NO_POSITION
+    private var blurHandoff = false
     private var lyricEndMs = 0L
     private val blurFocus = SparseBooleanArray()
     private val nextBlurFocus = SparseBooleanArray()
@@ -525,6 +527,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (discontinuity || !hasPlaybackAnchor) {
             cancelBlurRestore()
             blurPlaybackGeneration++
+            setMotionFocus(NO_POSITION)
             blurTextIds.clear()
             blurTargetsDirty = true
             // First load snaps; an in-song seek retargets from the rows' current visible positions.
@@ -826,6 +829,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
             blurTargetsDirty = true
         }
+        // The last movement sample can precede drawing. Let the destination draw at full size
+        // even when the onset and the end of motion fall in the same frame.
+        if (motionFocus != NO_POSITION && timeline != null && !timeline.contains(motionFocus) &&
+            !timeline.beforeOnset(motionFocus, currentTime)) {
+            setMotionFocus(NO_POSITION)
+        }
         if (gapAnchors && gap != null) {
             target = gap
             tailId = gap.id
@@ -965,13 +974,34 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun dotsPresented(row: Row): Boolean =
         currentTime >= row.presentationAt && currentTime < row.end - dotsExitLead
 
+    /** Publish a playback destination only when layout commits it, not while the move is queued. */
+    private fun setMotionFocus(index: Int) {
+        if (motionFocus == index) return
+        motionFocus = index
+        blurHandoff = index != NO_POSITION
+        blurTargetsDirty = true
+    }
+
+    private fun yieldsFocus(row: Row): Boolean = motionFocus != NO_POSITION && row.lyric != null &&
+        lineTimeline?.yieldsTo(row.lyricIndex, motionFocus) == true
+
+    private fun moveProgress(view: LyricInkView, row: Row): Float =
+        if (motionFocus != NO_POSITION && movesRunning && moveStaggerFrom != NO_POSITION && row.moveLayout == moveLayout)
+            row.move.progress(view.translationY) else 1f
+
     private fun updateInk(view: LyricInkView, row: Row, snap: Boolean, now: Long) {
         val emphasized = if (row.dots) dotsPresented(row) else row.lyric != null && emphasizedLyricIds[row.id]
         view.layoutMotionDuration = selectedDuration
         val paintChanged = view.position != currentTime || view.reduceMotion != !animate
         view.position = currentTime
         view.reduceMotion = !animate
-        val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now)
+        val focus = when {
+            motionFocus == NO_POSITION -> LyricMotion.FocusMotion.NONE
+            row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
+            yieldsFocus(row) -> LyricMotion.FocusMotion.EXIT
+            else -> LyricMotion.FocusMotion.NONE
+        }
+        val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, focus, moveProgress(view, row))
         if (row.lyric != null) {
             lineTimeline?.bind(row.lyricIndex)
             if (emphasized) lineTimeline?.observeMainWords(row.lyricIndex, currentTime + LyricMotion.wordLeadMs)
@@ -1014,17 +1044,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         nextBlurTextIds.clear()
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
-            val row = displayed.getOrNull(getChildAdapterPosition(view)) ?: continue
-            if (row.lyric != null && !row.retiring && view.hasActiveTextSweep(now)) nextBlurTextIds.put(row.id, true)
+            val row = rowFor(view) ?: continue
+            if (row.lyric != null && !row.retiring && !yieldsFocus(row) && view.hasActiveTextSweep(now)) {
+                nextBlurTextIds.put(row.id, true)
+            }
         }
         if (!sameIds(blurTextIds, nextBlurTextIds)) {
             copyIds(nextBlurTextIds, blurTextIds)
             blurTargetsDirty = true
         }
         nextBlurFocus.clear()
+        if (motionFocus != NO_POSITION) nextBlurFocus.put(motionFocus, true)
         for (i in 0 until emphasizedLyricIds.size()) {
             val row = rows.getOrNull(emphasizedLyricIds.keyAt(i) - 1) ?: continue
-            if (row.lyric != null) nextBlurFocus.put(row.lyricIndex, true)
+            if (row.lyric != null && !yieldsFocus(row)) nextBlurFocus.put(row.lyricIndex, true)
         }
         var gapBefore = NO_POSITION
         val gap = blurGap
@@ -1040,8 +1073,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 nextBlurFocus.put(row.lyricIndex, true)
             }
             if (nextBlurFocus.size() == 0) {
-                if (currentTime >= 0L && currentTime < value.lines[0].begin) nextBlurFocus.put(0, true)
-                else if (lyricEndMs > 0L && currentTime >= lyricEndMs) nextBlurFocus.put(value.lines.lastIndex, true)
+                // A short vocal gap is not a browsing gesture. Keep a single spatial reference.
+                val anchor = lineTimeline?.anchor ?: NO_POSITION
+                val fallback = when {
+                    currentTime >= lyricEndMs -> value.lines.lastIndex
+                    anchor != NO_POSITION -> anchor
+                    else -> 0
+                }
+                nextBlurFocus.put(fallback, true)
             }
         }
         if (gapBefore != blurGapBeforeOrdinal || !sameIds(blurFocus, nextBlurFocus)) {
@@ -1050,34 +1089,36 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             blurTargetsDirty = true
         }
         if (blurTargetsDirty) {
-            for (row in rows) if (row.blur.initialized) row.blur.retarget(targetBlur(row), now, !animate)
+            for (row in rows) if (row.blur.initialized) {
+                val follow = blurHandoff && !blurBrowsing && row.moveLayout == moveLayout
+                row.blur.retarget(targetBlur(row), now, !animate, follow)
+            }
+            blurHandoff = false
             blurTargetsDirty = false
         }
         var running = false
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
-            val row = displayed.getOrNull(getChildAdapterPosition(view))
+            val row = rowFor(view)
             if (row == null) {
                 view.clearBlur()
                 continue
             }
             if (!row.blur.initialized) row.blur.retarget(targetBlur(row), now, !animate)
-            view.setBlurRadius(row.blur.radius(now), effects)
+            view.setBlurRadius(row.blur.radius(now, moveProgress(view, row)), effects)
             running = running || row.blur.running(now)
         }
         return running
     }
 
     private fun targetBlur(row: Row): Float {
-        if (row.dots || blurBrowsing || (row.lyric != null &&
-                (emphasizedLyricIds[row.id] || (!row.retiring && blurTextIds[row.id])))) return 0f
+        if (row.dots || blurBrowsing || (!row.retiring && blurTextIds[row.id])) return 0f
         val ordinal = if (row.lyric != null) row.lyricIndex else song?.lines?.lastIndex ?: return 0f
         val gap = blurGapBeforeOrdinal
         val radius = if (gap != NO_POSITION) {
             val relative = ordinal - gap
             LyricBlur.radius(if (relative < 0) relative else relative + 1)
         } else {
-            if (blurFocus.size() == 0) return 0f
             var nearest = 18f
             for (i in 0 until blurFocus.size()) nearest = minOf(nearest, LyricBlur.radius(ordinal - blurFocus.keyAt(i)))
             nearest
@@ -1167,6 +1208,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             schedulePlaybackFrame()
         } else {
             finishMoves()
+            if (playbackMove != null) setMotionFocus(playbackMove.anchor)
             snapToSelection = true
         }
         layout.scrollToPositionWithOffset(position, 0)
@@ -1197,6 +1239,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
 
         val scheduledMove = position != NO_POSITION && pendingStaggerFrom != NO_POSITION
+        if (position != NO_POSITION) {
+            val destination = if (scheduledMove) displayed.getOrNull(position)?.lyricIndex else null
+            setMotionFocus(destination ?: NO_POSITION)
+        }
         val playbackMove = if (managed) scheduledMove && pendingPlaybackMove else moveInPlaybackTime
         val frameAt = SystemClock.uptimeMillis()
         val sourceTime = if (moveInPlaybackTime || playbackMove) samplePlayback(frameAt) else currentTime
@@ -1206,7 +1252,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val now = if (playbackMove) sourceTime else frameTime
         val shift = if (playbackMove == moveInPlaybackTime) 0L else now - previousTime
         moveInPlaybackTime = playbackMove
-        if (managed) moveStaggerFrom = pendingStaggerFrom
+        if (managed) moveStaggerFrom = if (scheduledMove) pendingStaggerFrom else NO_POSITION
         var fallback = 0f
         var first = NO_POSITION
         var foundSnapshot = false
@@ -1293,6 +1339,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun finishMoves() {
+        setMotionFocus(NO_POSITION)
         pendingMovePosition = NO_POSITION
         pendingResize = false
         snapToSelection = false

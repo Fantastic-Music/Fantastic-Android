@@ -31,15 +31,19 @@ internal class LyricBlurTransition {
     private var start = 0f
     private var target = 0f
     private var startedAt = 0L
+    private var moving = false
+    private var sampled = 0f
 
-    fun retarget(value: Float, now: Long, snap: Boolean) {
+    fun retarget(value: Float, now: Long, snap: Boolean, followMove: Boolean = false) {
         if (!initialized || snap) {
             initialized = true
+            moving = false
             start = value
             target = value
             startedAt = now
-        } else if (target != value) {
-            start = valueAt(now)
+        } else if (target != value || followMove) {
+            start = if (moving) sampled else valueAt(now)
+            moving = followMove && start != value
             target = value
             startedAt = now
         }
@@ -48,9 +52,16 @@ internal class LyricBlurTransition {
     private fun valueAt(now: Long): Float = start + (target - start) *
         LyricMotion.fraction(now - startedAt, LyricMotion.blurTransitionMs)
 
-    fun radius(now: Long): Int = valueAt(now).roundToInt().coerceIn(0, LyricBlur.MAX_RADIUS)
+    fun radius(now: Long, progress: Float): Int {
+        if (moving && progress >= 1f) {
+            start = target
+            moving = false
+        }
+        sampled = if (moving) start + (target - start) * progress else valueAt(now)
+        return sampled.roundToInt().coerceIn(0, LyricBlur.MAX_RADIUS)
+    }
 
-    fun running(now: Long): Boolean = initialized && start != target &&
+    fun running(now: Long): Boolean = initialized && !moving && start != target &&
         now - startedAt < LyricMotion.blurTransitionMs
 
     fun reset() { initialized = false }

@@ -101,6 +101,11 @@ internal class LyricLineTimeline(
 
     fun contains(index: Int): Boolean = accepted[index]
 
+    // A voice that continues past the incoming onset still owns its own visual emphasis.
+    fun yieldsTo(index: Int, incoming: Int): Boolean = ends[index] <= begins[incoming]
+
+    fun beforeOnset(index: Int, position: Long): Boolean = position < begins[index]
+
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
 
