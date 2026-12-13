@@ -505,7 +505,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             invalidate()
         }
         blurRestore = restore
-        postDelayed(restore, LyricMotion.blurRestoreMs)
+        postDelayed(restore, LyricMotion.followRestoreMs)
     }
 
     /** Uses the playback clock; physical scroll position is independent while a finger/fling owns the list. */
