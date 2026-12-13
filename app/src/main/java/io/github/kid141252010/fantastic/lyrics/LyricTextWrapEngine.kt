@@ -125,6 +125,7 @@ internal object LyricTextWrapEngine {
             available = available,
             minimumFill = minimumFill,
             analysis = analysis,
+            phraseSpans = phraseSpans,
             measure = { start, end -> desiredWidth(text, paint, display(offsets[start]), display(offsets[end])) },
         )
         var start = 0

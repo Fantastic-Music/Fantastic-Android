@@ -84,6 +84,7 @@ internal object LyricLineBreakPlanner {
             analysis = analysis,
             allowed = allowed,
             forced = forced,
+            phraseSpans = phraseSpans,
             rowLines = if (columns.any { it.mainLines > 1 }) { start, end ->
                 var count = 1
                 for (index in start until end) count = maxOf(count, columns[index].mainLines)
@@ -109,6 +110,7 @@ internal object LyricLineBreakPlanner {
         allowed: BooleanArray? = null,
         forced: BooleanArray? = null,
         rowLines: ((Int, Int) -> Int)? = null,
+        phraseSpans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
         measure: (Int, Int) -> Float,
     ): IntArray {
         if (offsets.lastIndex == 0) return IntArray(0)
@@ -154,15 +156,17 @@ internal object LyricLineBreakPlanner {
                     val end = (low + high) ushr 1
                     if (measure(item(start), item(end)) < minimumWidth) low = end + 1 else high = end - 1
                 }
-                var priority = 3
+                var priority = 4
                 for (end in fit downTo low) {
                     if (lines(start, end) + suffixLines[end] > remaining) continue
                     val offset = offsets[item(end)]
+                    // Explicit dictionary boundaries override generic space/segmentation hints.
                     val candidatePriority = when {
-                        analysis.spaces?.get(offset) == true -> 0
-                        analysis.preferred[offset] -> 1
-                        analysis.words[offset] -> 2
-                        else -> 3
+                        phraseSpans.binarySearch(offset) >= 0 -> 0
+                        analysis.spaces?.get(offset) == true -> 1
+                        analysis.preferred[offset] -> 2
+                        analysis.words[offset] -> 3
+                        else -> 4
                     }
                     if (candidatePriority < priority) {
                         chosen = end
