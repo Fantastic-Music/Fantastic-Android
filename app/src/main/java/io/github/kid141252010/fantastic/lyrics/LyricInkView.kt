@@ -327,6 +327,8 @@ internal class LyricInkView(context: Context) : View(context) {
 
     var position = 0L
     private var emphasized = false
+    private var sweepActive = false
+
     var reduceMotion = false
     var interludeStart = 0L
     var interludeEnd = 0L
@@ -390,6 +392,8 @@ internal class LyricInkView(context: Context) : View(context) {
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
             emphasized = false
+            sweepActive = false
+
             exitPosition = Long.MIN_VALUE
             scaleInitialized = false
             backgroundVisible = hasBackground && isStatic
@@ -533,6 +537,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     fun setLinePresentation(
         emphasized: Boolean,
+        sourceEmphasized: Boolean,
         snap: Boolean,
         now: Long,
         focus: LyricMotion.FocusMotion,
@@ -545,8 +550,10 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         if (isWord) state?.observe(position + LyricMotion.wordLeadMs)
         val retirementStarted = this.emphasized && !emphasized
+        val sourceRetired = this.sweepActive && !sourceEmphasized
+
         // Sweep retirement follows source membership independently of row translation.
-        val sweepRetired = isWord && !emphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
+        val sweepRetired = isWord && !sourceEmphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
         val entering = focus == LyricMotion.FocusMotion.ENTER
         val exiting = focus == LyricMotion.FocusMotion.EXIT &&
             (exitPosition != Long.MIN_VALUE || (progress > 0f && (this.emphasized || emphasized)))
@@ -577,7 +584,7 @@ internal class LyricInkView(context: Context) : View(context) {
         } else {
             val startsExit = exiting && exitPosition == Long.MIN_VALUE
             if (emphasized && !this.emphasized) resetWordLift()
-            else if ((startsExit || retirementStarted) && wordLiftTime != Long.MIN_VALUE &&
+            else if ((startsExit || retirementStarted || sourceRetired) && wordLiftTime != Long.MIN_VALUE &&
                 wordLiftReturnAt == Long.MIN_VALUE) {
                 wordLiftReturnAt = now
                 wordLiftReturnSampleAt = now
@@ -589,10 +596,12 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         scaleInitialized = true
         this.emphasized = emphasized
+        this.sweepActive = sourceEmphasized
+
         // Prewarming the foreground must not expand the backing voice or consume any words.
         setBackingVisibility(hasBackground && (isStatic || emphasized), isStatic || snap || reduceMotion, now)
         if (presentationChanged || oldScale != scaleTarget || oldAlpha != alphaTarget) invalidate()
-        return retirementStarted || sweepRetired
+        return retirementStarted || (sweepRetired && !emphasized)
     }
 
     private fun updateEmphasis(entering: Boolean, progress: Float, singing: Boolean, now: Long) {
@@ -1582,7 +1591,7 @@ internal class LyricInkView(context: Context) : View(context) {
         for (groupIndex in groups.indices) {
             val group = groups[groupIndex]
             val glyphs = group.glyphs
-            val moving = !reduceMotion && ink > 0f
+            val moving = !reduceMotion && ink > 0f && sweepActive
             for (glyphIndex in glyphs.indices) {
                 val glyph = glyphs[glyphIndex]
                 val started = !settled || glyph.token.begin <= settledThrough
@@ -1655,7 +1664,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 wordLiftClock + (delta * liftRate).toLong()
             }
             wordLiftSampleAt = liftTime
-            wordLiftTime = if (isWord && emphasized && !reduceMotion && ink > 0f) wordLiftClock else Long.MIN_VALUE
+            wordLiftTime = if (isWord && sweepActive && !reduceMotion && ink > 0f) wordLiftClock else Long.MIN_VALUE
         }
         val scale = if (isStatic) 1f else currentScale(now)
         val saved = canvas.save()

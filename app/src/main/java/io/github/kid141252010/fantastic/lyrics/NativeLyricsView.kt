@@ -817,7 +817,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (timed && timeline?.groupChanged == true) {
             for (row in lyricRows) {
                 if (!timeline.contains(row.lyricIndex)) {
-                    emphasizedLyricIds.delete(row.id)
+                    if (!holdsPresentationFocus(row)) emphasizedLyricIds.delete(row.id)
                     continue
                 }
                 if (!emphasizedLyricIds[row.id] && value.timing == "Word" &&
@@ -828,6 +828,19 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
             blurTargetsDirty = true
         }
+        if (timed && timeline != null) {
+            var presentationFocusChanged = false
+            for (slot in emphasizedLyricIds.size() - 1 downTo 0) {
+                val id = emphasizedLyricIds.keyAt(slot)
+                val row = rows.getOrNull(id - 1) ?: continue
+                if (row.lyric != null && !timeline.contains(row.lyricIndex) && !holdsPresentationFocus(row)) {
+                    emphasizedLyricIds.delete(id)
+                    presentationFocusChanged = true
+                }
+            }
+            if (presentationFocusChanged) blurTargetsDirty = true
+        }
+
         // The last movement sample can precede drawing. Let the destination draw at full size
         // even when the onset and the end of motion fall in the same frame.
         if (motionFocus != NO_POSITION && timeline != null && !timeline.contains(motionFocus) &&
@@ -927,7 +940,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 continue
             }
             state.observe(time)
-            if (emphasizedLyricIds[row.id]) continue
+            if (lineTimeline?.contains(row.lyricIndex) == true) continue
+
             val view = findViewHolderForItemId(row.id.toLong())?.itemView
             if (view?.parent !== this) {
                 state.retire(time)
@@ -981,11 +995,25 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun yieldsFocus(row: Row): Boolean = motionFocus != NO_POSITION && row.lyric != null &&
         lineTimeline?.yieldsTo(row.lyricIndex, motionFocus) == true
 
+    private fun holdsPresentationFocus(row: Row): Boolean {
+        if (row.lyric == null || userOwnsList() || explicitJump) return false
+        val timeline = lineTimeline ?: return false
+        if (timeline.holdsPresentationFocus(row.lyricIndex, currentTime, frameMs, firstVisibleLyric)) return true
+
+        val destination = if (motionFocus != NO_POSITION) motionFocus
+            else displayed.getOrNull(pendingMovePosition)?.lyricIndex ?: NO_POSITION
+        if (destination == NO_POSITION || !timeline.yieldsTo(row.lyricIndex, destination)) return false
+        if (motionFocus == NO_POSITION) return true
+        val view = findViewHolderForItemId(row.id.toLong())?.itemView as? LyricInkView ?: return false
+        return moveProgress(view, row) <= 0f
+    }
+
     private fun moveProgress(view: LyricInkView, row: Row): Float =
         if (motionFocus != NO_POSITION && movesRunning && moveStaggerFrom != NO_POSITION && row.moveLayout == moveLayout)
             row.move.progress(view.translationY) else 1f
 
     private fun updateInk(view: LyricInkView, row: Row, snap: Boolean, now: Long) {
+        val sourceEmphasized = row.lyric != null && lineTimeline?.contains(row.lyricIndex) == true
         val emphasized = if (row.dots) dotsPresented(row) else row.lyric != null && emphasizedLyricIds[row.id]
         view.layoutMotionDuration = selectedDuration
         val paintChanged = view.position != currentTime || view.reduceMotion != !animate
@@ -1013,6 +1041,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         if (paintChanged) view.invalidate()
     }
+
 
     private fun sameIds(first: SparseBooleanArray, second: SparseBooleanArray): Boolean {
         if (first.size() != second.size()) return false
