@@ -43,6 +43,7 @@ internal class LyricBlurTransition {
             startedAt = now
         } else if (target != value || followMove) {
             start = if (moving) sampled else valueAt(now)
+            sampled = start
             moving = followMove && start != value
             target = value
             startedAt = now
@@ -54,7 +55,8 @@ internal class LyricBlurTransition {
 
     fun radius(now: Long, progress: Float): Int {
         if (moving && progress >= 1f) {
-            start = target
+            // A missing trajectory also reports 1. Use the timed transition if no travel was drawn.
+            if (sampled == start) startedAt = now else start = target
             moving = false
         }
         sampled = if (moving) start + (target - start) * progress else valueAt(now)

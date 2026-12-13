@@ -127,6 +127,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var blurGapBeforeOrdinal = NO_POSITION
     private var blurTargetsDirty = true
     private var motionFocus = NO_POSITION
+    private var overlapHandoff = false
     private var blurHandoff = false
     private var lyricEndMs = 0L
     private val blurFocus = SparseBooleanArray()
@@ -972,7 +973,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     /** Publish a playback destination only when layout commits it, not while the move is queued. */
     private fun setMotionFocus(index: Int) {
-        if (motionFocus == index) return
+        val overlap = index != NO_POSITION && lineTimeline?.overlapMove == true
+        if (motionFocus == index && overlapHandoff == overlap) return
+        overlapHandoff = overlap
         motionFocus = index
         blurHandoff = index != NO_POSITION
         blurTargetsDirty = true
@@ -992,7 +995,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         view.position = currentTime
         view.reduceMotion = !animate
         val focus = when {
-            motionFocus == NO_POSITION -> LyricMotion.FocusMotion.NONE
+            motionFocus == NO_POSITION || row.lyric == null -> LyricMotion.FocusMotion.NONE
+            // The survivor keeps its entrance and sweep; only the departing voice follows the exit.
+            overlapHandoff && row.lyricIndex < motionFocus && !emphasized -> LyricMotion.FocusMotion.EXIT
+            overlapHandoff -> LyricMotion.FocusMotion.NONE
             row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
             yieldsFocus(row) -> LyricMotion.FocusMotion.EXIT
             else -> LyricMotion.FocusMotion.NONE
@@ -1232,10 +1238,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
         val scheduledMove = position != NO_POSITION && pendingStaggerFrom != NO_POSITION
         if (position != NO_POSITION) {
-            // A surviving voice is already emphasized. Moving it must not replay its entrance.
-            val destination = if (scheduledMove && lineTimeline?.overlapMove != true) {
-                displayed.getOrNull(position)?.lyricIndex
-            } else null
+            val destination = if (scheduledMove) displayed.getOrNull(position)?.lyricIndex else null
             setMotionFocus(destination ?: NO_POSITION)
         }
         val playbackMove = if (managed) scheduledMove && pendingPlaybackMove else moveInPlaybackTime
