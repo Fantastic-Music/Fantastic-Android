@@ -274,7 +274,6 @@ internal class LyricInkView(context: Context) : View(context) {
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
     var layoutMotionDuration = 560L
-    internal var lineMoveNotBefore = 0L
     private var collapsedContentHeight = 0
     private var expandedContentHeight = 0
     private var line: LyricLine? = null
@@ -389,7 +388,6 @@ internal class LyricInkView(context: Context) : View(context) {
         this.sweepState = sweepState
         hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
         if (!sameLine) {
-            lineMoveNotBefore = 0L
             emphasized = false
             scaleInitialized = false
             backgroundVisible = hasBackground && isStatic
@@ -531,7 +529,7 @@ internal class LyricInkView(context: Context) : View(context) {
         else intArrayOf(release, release, Color.TRANSPARENT, Color.TRANSPARENT)
     }
 
-    fun setLinePresentation(emphasized: Boolean, snap: Boolean, now: Long, deferRetirement: Boolean): Boolean {
+    fun setLinePresentation(emphasized: Boolean, snap: Boolean, now: Long): Boolean {
         val state = sweepState
         if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
             resetWordLift()
@@ -539,8 +537,7 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         if (isWord) state?.observe(position + LyricMotion.wordLeadMs)
         val retirementStarted = this.emphasized && !emphasized
-        if (deferRetirement && retirementStarted && !snap && !reduceMotion) return false
-        // Only the accepted retirement may settle sweeps; pending row motion keeps them live.
+        // Sweep retirement follows source membership independently of row translation.
         val sweepRetired = isWord && !emphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
         val presentationChanged = !scaleInitialized || emphasized != this.emphasized ||
             ((snap || reduceMotion) && (scaleDuration != 0L || alphaDuration != 0L))

@@ -1,6 +1,6 @@
 package io.github.kid141252010.fantastic.lyrics
 
-/** The source event clock and the visual presentation queue share one acceptance policy. */
+/** Source-time emphasis and the list's playback-driven movement schedule. */
 internal class LyricLineTimeline(
     private val lines: List<LyricLine>,
     private val wordTimed: Boolean,
@@ -28,157 +28,188 @@ internal class LyricLineTimeline(
         val gap = if (!naturalEnd[index] && index + 1 < lines.size) begins[index + 1] - ends[index] else -1L
         LyricMotion.lineDuration(gap)
     }
-    private val preparationBegins = LongArray(lines.size) { index ->
-        begins[index] - when {
-            naturalBegin[index] -> 0L
-            !wordTimed || index == 0 -> 500L
-            else -> durations[index]
+    private class MoveGroup(
+        val anchor: Int,
+        val begin: Long,
+        val boundary: Long,
+        val duration: Long,
+        val natural: Boolean,
+    ) {
+        // A fast successor leaves the previous group its singing frame before taking the slot.
+        fun earliest(frameMs: Long): Long = when {
+            natural || frameMs == 0L -> begin
+            boundary == Long.MIN_VALUE -> 0L
+            else -> minOf(begin, boundary + frameMs)
+        }
+
+        fun arrival(frameMs: Long): Long {
+            if (natural) return begin + duration
+            val beforeOnset = begin - frameMs
+            return if (beforeOnset >= earliest(frameMs)) beforeOnset else begin
         }
     }
-    private val prepared = BooleanArray(lines.size)
-    private val presented = BooleanArray(lines.size)
+
+    private val groups = ArrayList<MoveGroup>()
+    private val groupOf = IntArray(lines.size) { -1 }
+    private val overlaps = BooleanArray(lines.size)
+
+    init {
+        val ordered = lines.indices.filter { ends[it] > begins[it] }.sortedBy { begins[it] }
+        var previousEnd = Long.MIN_VALUE
+        var groupStartsNaturally = false
+        for (i in ordered.indices) {
+            val index = ordered[i]
+            val begin = begins[index]
+            groupStartsNaturally = groupStartsNaturally || naturalBegin[index]
+            val next = ordered.getOrNull(i + 1)
+            overlaps[index] = previousEnd > begin || (next != null && begins[next] < ends[index])
+            previousEnd = maxOf(previousEnd, ends[index])
+            groupOf[index] = groups.size
+            if (next != null && begins[next] == begin) continue
+            val previous = groups.lastOrNull()?.begin ?: Long.MIN_VALUE
+            groups.add(MoveGroup(index, begin, previous, durations[index], groupStartsNaturally))
+            groupStartsNaturally = false
+        }
+    }
+
     private val candidate = BooleanArray(lines.size)
     private val accepted = BooleanArray(lines.size)
     private val backgroundBound = BooleanArray(lines.size)
     private val mainWordsStarted = BooleanArray(lines.size)
     private val wordPosition = LongArray(lines.size) { Long.MIN_VALUE }
-    private val departures = LongArray(lines.size) { Long.MAX_VALUE }
-    private val pending = ArrayDeque<IntArray>()
+    private var anchorGroup = -1
+    private var nextMembershipAt = Long.MIN_VALUE
+    var membershipDirty = true
+        private set
+    var lastSinging = -1
+        private set
     var anchor = -1
         private set
-    var tail = -1
+    var moveStartsAt = 0L
         private set
+    var moveArrivesAt = 0L
+        private set
+    var moveEarliestAt = 0L
+        private set
+    var moveStartsNaturally = false
+        private set
+    private var moveFrameMs = -1L
     var duration = 560L
         private set
     var groupChanged = false
         private set
-    var motionChanged = false
-        private set
-    var predictionsDirty = true
-        private set
 
-    val hasPending: Boolean get() = pending.isNotEmpty()
     fun contains(index: Int): Boolean = accepted[index]
-    fun departureAt(index: Int): Long = departures[index]
-    /** 下一行是间奏呼吸点或创作者信息行：没有可赶的后继，扫亮按自然节奏走完。 */
-    fun hasNaturalEnd(index: Int): Boolean = naturalEnd[index]
-    fun hasEnded(index: Int, position: Long): Boolean = position >= ends[index]
-    fun invalidatePredictions() { predictionsDirty = true }
+
+    private fun start(group: MoveGroup, frameMs: Long): Long =
+        maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
+
+    /** Work in source time; the caller applies the word lead when entering the mask clock. */
+    fun sweepCompletionAt(index: Int, frameMs: Long): Long {
+        if (naturalEnd[index]) return Long.MAX_VALUE
+        val group = groupOf[index]
+        val next = groups.getOrNull(group + 1)
+        if (group < 0 || overlaps[index] || next == null || next.natural) return ends[index]
+        val handoff = start(next, frameMs)
+        // A compressed first-frame handoff leaves no usable sweep window.
+        if (handoff <= begins[index] + frameMs || handoff >= next.arrival(frameMs)) return ends[index]
+        return minOf(ends[index], handoff)
+    }
 
     fun bind(index: Int) {
         val voice = lines[index].background
         if (!backgroundBound[index] && (voice.text.isNotBlank() || voice.tokens.any { it.text.isNotBlank() })) {
             backgroundBound[index] = true
-            predictionsDirty = true
+            membershipDirty = true
         }
     }
 
     fun resetForSeek() {
-        pending.clear()
-        prepared.fill(false)
-        presented.fill(false)
+        anchorGroup = -1
+        nextMembershipAt = Long.MIN_VALUE
+        lastSinging = -1
         accepted.fill(false)
         mainWordsStarted.fill(false)
         wordPosition.fill(Long.MIN_VALUE)
-        departures.fill(Long.MAX_VALUE)
+        membershipDirty = true
         anchor = -1
-        tail = -1
-        predictionsDirty = true
     }
 
     /** Only a newly entered real word interval adds to the consumed-word history. */
     fun observeMainWords(index: Int, time: Long) {
         val before = wordPosition[index]
         wordPosition[index] = time
-        if (!accepted[index]) return
+        if (!accepted[index] || mainWordsStarted[index]) return
         for (token in lines[index].main.tokens) {
             if (!token.isTimed || token.text.isBlank()) continue
             if (time >= token.begin && time < token.end && (before < token.begin || before >= token.end)) {
-                if (!mainWordsStarted[index]) predictionsDirty = true
+                membershipDirty = true
                 mainWordsStarted[index] = true
                 return
             }
         }
     }
 
-    /** Preparation is queued behind motion; sung membership never waits for that queue. */
-    fun update(position: Long, motionBusy: Boolean): Boolean {
+    fun update(position: Long, frameMs: Long, firstVisible: Int, seeking: Boolean) {
         groupChanged = false
-        motionChanged = false
-        var preparationChanged = false
-        var count = 0
-        for (index in lines.indices) {
-            val inside = position >= preparationBegins[index] && position < ends[index] && ends[index] > begins[index]
-            if (prepared[index] != inside) preparationChanged = true
-            prepared[index] = inside
-            if (inside) count++
-        }
-        if (preparationChanged) {
-            val ids = IntArray(count)
-            var at = 0
-            for (index in lines.indices) if (prepared[index]) ids[at++] = index
-            pending.addLast(ids)
-        }
-        if (!motionBusy) while (pending.isNotEmpty()) {
-            present(pending.removeFirst(), position)
-        }
+        if (membershipDirty || position >= nextMembershipAt) updateMembership(position)
 
-        // All members contain this same source instant. Equal endpoints cannot share a group,
-        // and a chain never keeps an already-ended member alive through a neighbouring pair.
-        count = 0
-        for (index in lines.indices) {
-            val inside = position >= begins[index] && position < ends[index]
-            candidate[index] = inside
-            if (!inside) mainWordsStarted[index] = false
-            if (inside) count++
+        // A frame arriving after several boundaries uses the latest eligible group, skipping stale geometry.
+        var next = anchorGroup
+        while (next + 1 < groups.size) {
+            val group = groups[next + 1]
+            val handoff = if (seeking || group.natural || frameMs == 0L) group.begin else maxOf(
+                group.earliest(frameMs), start(group, frameMs) + LyricMotion.stagger(minOf(0, firstVisible - group.anchor)),
+            )
+            if (position < handoff) break
+            next++
         }
-        if (wordTimed && count >= 2 && lines.indices.any { candidate[it] && backgroundBound[it] }) {
-            val last = candidate.indexOfLast { it }
-            var preceding = last - 1
-            while (preceding >= 0 && !candidate[preceding]) preceding--
+        if (next < 0 || (next == anchorGroup && moveFrameMs == frameMs)) return
+        moveFrameMs = frameMs
+        anchorGroup = next
+        val group = groups[next]
+        anchor = group.anchor
+        duration = group.duration
+        moveStartsAt = start(group, frameMs)
+        moveEarliestAt = group.earliest(frameMs)
+        moveArrivesAt = group.arrival(frameMs)
+        moveStartsNaturally = group.natural
+    }
+
+    private fun updateMembership(position: Long) {
+        membershipDirty = false
+        nextMembershipAt = Long.MAX_VALUE
+        var last = -1
+        var preceding = -1
+        var hasBacking = false
+        // Every accepted interval contains the same instant, including when only an exit occurs.
+        for (index in lines.indices) {
+            val begin = begins[index]
+            val end = ends[index]
+            val inside = position >= begin && position < end
+            candidate[index] = inside
+            if (begin > position) nextMembershipAt = minOf(nextMembershipAt, begin)
+            if (end > position) nextMembershipAt = minOf(nextMembershipAt, end)
+            if (inside) {
+                preceding = last
+                last = index
+                hasBacking = hasBacking || backgroundBound[index]
+            } else {
+                mainWordsStarted[index] = false
+            }
+        }
+        if (wordTimed && preceding >= 0 && hasBacking) {
             val keepPreceding = preceding == last - 1 &&
                 (!mainWordsStarted[preceding] || !backgroundBound[preceding] || !backgroundBound[last])
             candidate.fill(false)
             candidate[last] = true
             if (keepPreceding) candidate[preceding] = true
         }
+        lastSinging = last
         for (index in lines.indices) {
             if (candidate[index] == accepted[index]) continue
             accepted[index] = candidate[index]
             groupChanged = true
-        }
-        if (groupChanged || motionChanged) predictionsDirty = true
-        return groupChanged || motionChanged
-    }
-
-    private fun present(ids: IntArray, position: Long) {
-        candidate.fill(false)
-        for (index in ids) {
-            // A queued preparation must not revive a line that finished while motion was busy.
-            if (position < ends[index]) candidate[index] = true
-        }
-        if (lines.indices.none { candidate[it] != presented[it] }) return
-        val entered = lines.indices.lastOrNull { candidate[it] && !presented[it] } ?: -1
-        val first = candidate.indexOfFirst { it }
-        val nextAnchor = when {
-            entered >= 0 -> entered
-            anchor >= 0 && candidate[anchor] -> anchor
-            first >= 0 -> first
-            else -> anchor // Keep the resting list position through a gap, without keeping emphasis.
-        }
-        val last = candidate.indexOfLast { it }
-        if (nextAnchor != anchor || last != tail) motionChanged = true
-        anchor = nextAnchor
-        tail = last
-        if (entered >= 0) duration = durations[entered]
-        candidate.copyInto(presented)
-    }
-
-    /** Membership ends at the source boundary, independently of pending motion or later entries. */
-    fun predictDepartures() {
-        predictionsDirty = false
-        for (index in lines.indices) {
-            departures[index] = if (accepted[index]) ends[index] else Long.MAX_VALUE
         }
     }
 }

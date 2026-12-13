@@ -18,7 +18,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.util.SparseBooleanArray
-import android.util.SparseIntArray
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -55,6 +55,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var retiring = false
         val blur = LyricBlurTransition()
         val sweepState = LyricInkView.SweepState()
+        val move = LyricMotion.LineMove()
+        var moveLayout = -1L
+        var moveSnapshot = -1L
     }
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
@@ -73,10 +76,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private val bottomFading = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val bottomFadeColors = intArrayOf(Color.BLACK, 0x0d000000, Color.TRANSPARENT, Color.TRANSPARENT)
     private val bottomFadeStops = floatArrayOf(0f, 0f, 0f, 1f)
-    private val positionsBeforeMove = SparseIntArray()
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var song: LyricSong? = null
     private var rows = emptyList<Row>()
+    private var lyricRows = emptyList<Row>()
+    private var gapRows = emptyList<Row>()
+    private var creditRow: Row? = null
     private var displayed = emptyList<Row>()
     private var selected = NO_POSITION
     private var selectedTailId = NO_POSITION
@@ -127,9 +132,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private val blurTextIds = SparseBooleanArray()
     private val nextBlurTextIds = SparseBooleanArray()
     private var moveExtraPx = 0
-    private var moveEndAt = 0L
+    private var movesRunning = false
+    private var moveLayout = 0L
+    private var moveInPlaybackTime = false
+    private var moveSourceSample = 0L
+    private var moveStaggerFrom = NO_POSITION
+    private var firstVisibleLyric = Int.MAX_VALUE
     private var pendingMovePosition = NO_POSITION
     private var pendingMoveDuration = 0L
+    private var pendingMoveAt = 0L
+    private var pendingArrivalAt = 0L
+    private var pendingEarliestAt = 0L
+    private var pendingPlaybackMove = false
+    private var pendingStaggerFrom = NO_POSITION
+    private var snapToSelection = false
     private var pendingResize = false
     private object AnnotationChange
     private var translation = true
@@ -165,6 +181,19 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var sheetTouchTracker: VelocityTracker? = null
     private var lastRawTouchY = 0f
     private var animate = true
+    private var frameMs = 0L
+    private var lastClockSampleAt = 0L
+    private var plannedFrameMs = 0L
+    private var framePosted = false
+    private val playbackFrame = Choreographer.FrameCallback { nanos ->
+        framePosted = false
+        if (canRunPlaybackFrames()) {
+            updateFramePeriod()
+            updatePosition(now = nanos / 1_000_000L)
+            sampleLineMoves()
+            schedulePlaybackFrame()
+        }
+    }
 
     var onSeek: (Long) -> Unit = {}
     internal var playbackPosition: () -> Long = { 0L }
@@ -291,6 +320,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updateViewport()
         activeSweepRows.clear()
         rows = makeRows(value)
+        lyricRows = rows.filter { it.lyric != null }
+        gapRows = rows.filter { it.dots }
+        creditRow = rows.lastOrNull()?.takeIf { it.lyric == null && !it.dots }
+        firstVisibleLyric = Int.MAX_VALUE
+        plannedFrameMs = 0L
         lineTimeline = value?.let { song ->
             // 间奏呼吸点行与创作者信息行不在 song.lines 里，按行顺序标出与它们相邻的歌词行。
             val naturalBegin = BooleanArray(song.lines.size)
@@ -474,8 +508,17 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     /** Uses the playback clock; physical scroll position is independent while a finger/fling owns the list. */
     fun sync(position: Long, playing: Boolean, discontinuity: Boolean) {
+        updateFramePeriod()
         refreshAnimationScale()
         val now = SystemClock.uptimeMillis()
+        if (discontinuity && moveInPlaybackTime) {
+            // A seek resets source time. Carry the displayed trajectory into frame time first.
+            for (i in 0 until childCount) {
+                val row = rowFor(getChildAt(i)) ?: continue
+                if (row.moveLayout == moveLayout) row.move.shiftTime(now - moveSourceSample)
+            }
+            moveInPlaybackTime = false
+        }
         playbackClock.sync(position, playing, now, discontinuity)
         positionCorrectionRequested = true
         this.playing = playing
@@ -487,14 +530,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // First load snaps; an in-song seek retargets from the rows' current visible positions.
             instant = !hasPlaybackAnchor || !isLaidOut || !isAttachedToWindow
             snapScaleChanges = snapScaleChanges || instant || !animate
-            // A sync landing while the list still owns what the rows show only queues the new group;
-            // dropping the current display group here would retire the emphasized rows and re-enter
-            // them from full dark.
-            if (!keepsDisplayGroup(now)) {
-                activeSweepRows.clear()
-                for (row in rows) row.sweepState.reset()
-                emphasizedLyricIds.clear()
-            }
+            activeSweepRows.clear()
+            for (row in lyricRows) row.sweepState.reset()
+            emphasizedLyricIds.clear()
             lineTimeline?.resetForSeek()
             lastDispatched = Long.MIN_VALUE
             positionCorrectionRequested = true
@@ -507,46 +545,76 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         hasPlaybackAnchor = true
         updatePosition(force = true, now = now)
+        sampleLineMoves()
         scheduleBlurRestore()
         if (playing) scheduleFollowRestore() else cancelFollowRestore()
-        if (playing && isAttachedToWindow) postInvalidateOnAnimation()
+        schedulePlaybackFrame()
     }
 
     /** The pane became visible again: follow without waiting for any pointer event inside the player. */
     internal fun onSurfaceVisible() {
         refreshAnimationScale()
-        if (touch || scrollState != SCROLL_STATE_IDLE) return
+        updateFramePeriod()
+        if (touch || scrollState != SCROLL_STATE_IDLE) {
+            schedulePlaybackFrame()
+            return
+        }
         cancelFollowRestore()
         browsing = false
         positionCorrectionRequested = true
         updatePosition(force = true)
-        if (playing && isAttachedToWindow) postInvalidateOnAnimation()
+        sampleLineMoves()
+        schedulePlaybackFrame()
     }
 
-    /** The queue gate shared by acceptance and by the seek reset, so both agree on who owns the list. */
-    private fun motionOwnsList(now: Long): Boolean {
-        if (!animate) return false
-        // 待处理的位移或尺寸只在会有布局趟消费它时成立；既没有布局请求也不在计算布局时，标志已经过期，
-        // 否则时间线会永远不再接受新组，歌词就此停住。
-        if ((pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested && !isComputingLayout) {
-            Log.d("FantasticLyrics", "歌词位移状态过期已释放 pendingMove=$pendingMovePosition pendingResize=$pendingResize")
-            finishMoves()
-        }
-        return pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt
+    private fun canRunPlaybackFrames(): Boolean = isAttachedToWindow && windowVisibility == View.VISIBLE && isShown
+
+    private fun hasTimedLyrics(): Boolean = hasPlaybackAnchor && lyricRows.isNotEmpty() && song?.timing != "None"
+
+    private fun needsPlaybackFrame(): Boolean {
+        if (movesRunning && !moveInPlaybackTime) return true
+        if ((pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested) return true
+        if (!hasTimedLyrics()) return false
+        return lineTimeline?.membershipDirty == true || (playing &&
+            (lastDispatched < (creditRow?.presentationAt ?: lyricEndMs) || movesRunning))
     }
 
-    /** A layout pass rebuilds nothing, so the reset has to keep the display group until it is over. */
-    private fun keepsDisplayGroup(now: Long): Boolean =
-        hasPlaybackAnchor && (motionOwnsList(now) || isComputingLayout)
+    private fun schedulePlaybackFrame() {
+        if (framePosted || !canRunPlaybackFrames() || !needsPlaybackFrame()) return
+        framePosted = true
+        Choreographer.getInstance().postFrameCallback(playbackFrame)
+    }
 
+    private fun cancelPlaybackFrame() {
+        if (!framePosted) return
+        Choreographer.getInstance().removeFrameCallback(playbackFrame)
+        framePosted = false
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible && canRunPlaybackFrames()) {
+            updateFramePeriod()
+            updatePosition(force = true)
+            sampleLineMoves()
+            schedulePlaybackFrame()
+        } else cancelPlaybackFrame()
+    }
+
+    private fun updateFramePeriod() {
+        val rate = display?.refreshRate ?: 0f
+        frameMs = if (rate.isFinite() && rate > 0f) ceil(1_000.0 / rate).toLong().coerceAtLeast(1L) else 0L
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        updateFramePeriod()
         refreshAnimationScale()
         snapScaleChanges = true
         updatePosition(force = true)
         blurTargetsDirty = true
         scheduleBlurRestore()
+        schedulePlaybackFrame()
         scheduleFollowRestore()
         preparePhraseMatches()
         applyFontSnapshotIfSafe()
@@ -570,6 +638,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     override fun onDetachedFromWindow() {
+        cancelPlaybackFrame()
+        frameMs = 0L
+        finishMoves()
         phraseJob?.cancel()
         cancelBlurRestore()
         cancelFollowRestore()
@@ -666,6 +737,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             // A line change during the press updated the selection without moving; re-check the alignment now.
             positionCorrectionRequested = true
+            schedulePlaybackFrame()
             invalidate()
         }
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
@@ -691,7 +763,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        updatePosition()
         updateVisiblePresentation(snapScaleChanges)
         val blurAnimating = updateBlur(SystemClock.uptimeMillis())
         val layer = if (fading.shader != null) canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), viewportCompositePaint) else -1
@@ -701,156 +772,138 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bottomFading)
             canvas.restoreToCount(layer)
         }
-        if ((playing || blurAnimating) && isAttachedToWindow) postInvalidateOnAnimation()
+        if (blurAnimating && isAttachedToWindow) postInvalidateOnAnimation()
+    }
+
+    private fun samplePlayback(now: Long): Long {
+        lastClockSampleAt = maxOf(now, lastClockSampleAt)
+        val position = playbackClock.position(lastClockSampleAt, playbackPosition)
+        if (playbackClock.didSynchronize) positionCorrectionRequested = true
+        return position
     }
 
     private fun updatePosition(force: Boolean = false, now: Long = SystemClock.uptimeMillis()) {
-        currentTime = playbackClock.position(now, playbackPosition)
-        if (playbackClock.didSynchronize) positionCorrectionRequested = true
+        currentTime = samplePlayback(now)
+        val sampleAt = lastClockSampleAt
+        val timeline = lineTimeline
+        val refreshChanged = plannedFrameMs != frameMs
+        val moveNeedsRecovery = (pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested
         if (!force && !positionCorrectionRequested && currentTime == lastDispatched &&
-            !(lineTimeline?.hasPending == true && pendingMovePosition == NO_POSITION &&
-                !pendingResize && now >= moveEndAt)) return
+            !refreshChanged && !moveNeedsRecovery && timeline?.membershipDirty != true) return
         val value = song ?: return
         if (isComputingLayout) return
+        plannedFrameMs = frameMs
         lastDispatched = currentTime
         val selectedId = displayed.getOrNull(selected)?.id ?: NO_POSITION
-        val selectedLyricId = displayed.getOrNull(selected)?.takeIf { it.lyric != null }?.id ?: NO_POSITION
-        var topologyReflow = false
-        var topologySnapshotCaptured = false
-        var topologyAnchorId = selectedLyricId
-        var targetId = if (emphasizedLyricIds.size() > 0 || (lineTimeline?.anchor ?: -1) >= 0) selectedId else NO_POSITION
-        var tailId = if (targetId != NO_POSITION) selectedTailId else NO_POSITION
-        var duration = if (targetId != NO_POSITION) selectedDuration else 560L
-        var gap: Row? = null
-        var credits: Row? = null
-        var acceptedGroup = false
-        val timed = hasPlaybackAnchor && value.timing != "None" && value.lines.isNotEmpty()
-        if (timed) for (row in rows) {
-            if (row.dots) {
-                // 窗口在下一句开始时结束：过窗后不再出现，行也不会被重新唤出。
-                if (currentTime >= row.begin && currentTime < row.end) gap = row
-            } else if (row.lyric == null && currentTime >= row.presentationAt) credits = row
+        if (moveNeedsRecovery) {
+            Log.d("FantasticLyrics", "歌词位移状态过期已释放 pendingMove=$pendingMovePosition pendingResize=$pendingResize")
+            finishMoves()
         }
-        val timeline = lineTimeline
-        val motionBusy = motionOwnsList(now)
-        val lineEvent = timed && timeline?.update(currentTime, motionBusy) == true
+        val timed = hasTimedLyrics()
+        if (timed) timeline?.update(currentTime, frameMs, if (animate) firstVisibleLyric else Int.MAX_VALUE, explicitJump)
+        var target = if (timed) lyricRows.getOrNull(timeline?.anchor ?: -1) else null
+        var tailId = lyricRows.getOrNull(timeline?.lastSinging ?: -1)?.id ?: target?.id ?: NO_POSITION
+        var duration = timeline?.duration ?: 560L
+        val gap = if (timed) gapRows.firstOrNull { currentTime >= it.begin && currentTime < it.end } else null
         val preparingGap = gap != null && currentTime >= gap.presentationAt
-        // 后续歌词行已进组时呼吸点不再夺锚，但行仍留在列表里把退场播完。
-        val gapAnchors = preparingGap && !(timeline != null && rows.any {
-            it.lyric != null && it.id > gap.id && timeline.contains(it.lyricIndex)
-        })
+        val gapAnchors = gap != null && preparingGap && (timeline?.lastSinging ?: -1) < gap.gapBeforeOrdinal
         val activeBlurGap = gap?.takeIf { preparingGap }
         if (blurGap !== activeBlurGap) {
             blurGap = activeBlurGap
             blurTargetsDirty = true
         }
-        if (lineEvent && timeline != null) {
-            duration = timeline.duration
-            selectedDuration = duration
-            if (timeline.groupChanged && !preparingGap) {
-                for (row in rows) {
-                    if (row.lyric == null || !timeline.contains(row.lyricIndex) || emphasizedLyricIds[row.id]) continue
-                    if (value.timing == "Word" && row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) &&
-                        !activeSweepRows.contains(row)) activeSweepRows.add(row)
+        if (timed && timeline?.groupChanged == true) {
+            for (row in lyricRows) {
+                if (!timeline.contains(row.lyricIndex)) {
+                    emphasizedLyricIds.delete(row.id)
+                    continue
                 }
-                emphasizedLyricIds.clear()
-                for (row in rows) if (row.lyric != null && timeline.contains(row.lyricIndex)) {
-                    emphasizedLyricIds.put(row.id, true)
+                if (!emphasizedLyricIds[row.id] && value.timing == "Word" &&
+                    row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) && !activeSweepRows.contains(row)) {
+                    activeSweepRows.add(row)
                 }
-                blurTargetsDirty = true
+                emphasizedLyricIds.put(row.id, true)
             }
-            if (timeline.motionChanged && !preparingGap) {
-                targetId = rows.firstOrNull { it.lyricIndex == timeline.anchor && it.lyric != null }?.id ?: NO_POSITION
-                tailId = rows.firstOrNull { it.lyricIndex == timeline.tail && it.lyric != null }?.id ?: NO_POSITION
-                acceptedGroup = true
-            }
+            blurTargetsDirty = true
         }
-        if (gapAnchors) {
-            if (selectedId != gap.id) {
-                emphasizedLyricIds.clear()
-                blurTargetsDirty = true
-                acceptedGroup = true
-            }
-            targetId = gap.id
+        if (gapAnchors && gap != null) {
+            target = gap
             tailId = gap.id
             duration = gap.duration
         }
-        if (credits != null) {
-            targetId = credits.id
+        val credits = creditRow
+        if (timed && credits != null && currentTime >= credits.presentationAt) {
+            target = credits
             tailId = credits.id
             duration = credits.duration
         }
         val gapId = gap?.id ?: 0
-        if (gapId != nextGapId) {
-            topologyReflow = true
-            topologyAnchorId = if (gapAnchors) gap.id else selectedLyricId
-            val canPreserveTopology = animate && !instant && isLaidOut && isAttachedToWindow &&
-                !touch && !browsing && scrollState == SCROLL_STATE_IDLE
-            if (canPreserveTopology) {
-                captureMoveSnapshot()
-                topologySnapshotCaptured = true
-            } else {
-                finishMoves()
-            }
+        val topologyReflow = gapId != nextGapId
+        if (topologyReflow) {
             val old = displayed.indexOfFirst { it.id == nextGapId }
             if (old >= 0) {
                 displayed = displayed.toMutableList().apply { removeAt(old) }
                 ink.notifyItemRemoved(old)
             }
             if (gap != null) {
-                var at = 0
-                for (row in rows) {
-                    if (row.id == gapId) break
-                    if (!row.dots) at++
-                }
+                val at = gap.gapBeforeOrdinal
                 displayed = displayed.toMutableList().apply { add(at, gap) }
                 ink.notifyItemInserted(at)
             }
             nextGapId = gapId
             selected = displayed.indexOfFirst { it.id == selectedId }
-            if (credits == null) {
-                if (gapAnchors) targetId = gap.id
-                else if (topologyAnchorId != NO_POSITION) targetId = topologyAnchorId
-            }
         }
-        val targetIndex = if (targetId == NO_POSITION) NO_POSITION else displayed.indexOfFirst { it.id == targetId }
-        if (timed && (acceptedGroup || topologyReflow || targetIndex != selected || instant || positionCorrectionRequested)) {
+        val targetIndex = when {
+            target == null -> NO_POSITION
+            target.dots -> target.gapBeforeOrdinal
+            target.lyric == null -> displayed.lastIndex
+            gap != null && target.lyricIndex >= gap.gapBeforeOrdinal -> target.lyricIndex + 1
+            else -> target.lyricIndex
+        }
+        if (timed) {
             val selectionChanged = targetIndex != selected
-            val snap = instant || (topologyReflow && !topologySnapshotCaptured)
+            val snap = instant || (topologyReflow && userOwnsList())
             selected = targetIndex
-            selectedTailId = if (targetIndex == NO_POSITION) NO_POSITION else tailId
-            selectedDuration = if (targetIndex == NO_POSITION) 560L else duration
-            if (selected != NO_POSITION && mayMoveList()) {
+            selectedTailId = tailId
+            selectedDuration = duration
+            if (selected != NO_POSITION && mayMoveList() &&
+                (selectionChanged || topologyReflow || snap || positionCorrectionRequested || moveNeedsRecovery)) {
                 val anchor = layout.findViewByPosition(selected)
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
                     (anchor.layoutParams as LayoutParams).topMargin == paddingTop
-                if (selectionChanged || acceptedGroup || topologyReflow || snap || !aligned) {
-                    moveTo(selected, snap, preserveCapturedPositions = topologySnapshotCaptured)
+                val seekReplacesMove = explicitJump && (movesRunning || pendingMovePosition != NO_POSITION)
+                if (topologyReflow || snap || seekReplacesMove ||
+                    (pendingMovePosition != selected && (selectionChanged || !aligned))) {
+                    val playbackMove = if (playing && !explicitJump && !returnMovePending && target?.lyric != null &&
+                        (selectionChanged || topologyReflow || moveNeedsRecovery ||
+                            (timeline != null && currentTime < timeline.moveStartsAt))) timeline else null
+                    val addedGap = if (gap != null && firstVisibleLyric >= gap.gapBeforeOrdinal) 1 else 0
+                    val staggerFrom = if (playbackMove == null || firstVisibleLyric == Int.MAX_VALUE) selected else
+                        minOf(selected, firstVisibleLyric + addedGap)
+                    moveTo(selected, snap, sampleAt, playbackMove, staggerFrom)
                 }
                 snapScaleChanges = snapScaleChanges || snap || !animate
-                positionCorrectionRequested = false
+            }
+            if (refreshChanged && !selectionChanged && !topologyReflow && !explicitJump && timeline != null &&
+                target?.lyric != null) {
+                if (pendingMovePosition == selected && pendingPlaybackMove) setPlaybackMoveTimes(timeline)
+                else if (pendingMovePosition == NO_POSITION && !pendingResize && movesRunning && moveInPlaybackTime) {
+                    refreshPlaybackMove(timeline)
+                }
             }
         }
-        if (timed && value.timing == "Word" && timeline != null && (lineEvent || timeline.predictionsDirty)) {
-            timeline.predictDepartures()
+        if (timed && value.timing == "Word" && timeline != null && (timeline.groupChanged || refreshChanged)) {
             for (row in activeSweepRows) {
                 if (!emphasizedLyricIds[row.id]) continue
-                // 下一行是间奏呼吸点或创作者信息行时没有可赶的后继，不做甩尾，扫亮按自然节奏走完。
-                if (timeline.hasNaturalEnd(row.lyricIndex)) {
-                    row.sweepState.completeBy(Long.MAX_VALUE)
-                    continue
-                }
-                val departure = timeline.departureAt(row.lyricIndex)
-                row.sweepState.completeBy(if (departure == Long.MAX_VALUE) departure else
-                    departure + LyricMotion.wordLeadMs)
+                val deadline = timeline.sweepCompletionAt(row.lyricIndex, frameMs)
+                row.sweepState.completeBy(if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs)
             }
         }
-        updateSweepRows()
         positionCorrectionRequested = false
         explicitJump = false
         instant = false
         updateScrollBarVisibility()
-        if (force) invalidate()
+        invalidate()
     }
 
     private fun presentationLayoutReady() = isLaidOut && !isComputingLayout && !isLayoutRequested &&
@@ -879,7 +932,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun updateVisiblePresentation(snap: Boolean) {
         val now = SystemClock.uptimeMillis()
-        updateSweepRows()
+        firstVisibleLyric = Int.MAX_VALUE
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
             val position = getChildAdapterPosition(view)
@@ -888,15 +941,18 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // 移除通知之后、布局趟之前，下标可能已经指向相邻行；按稳定 id 复核。
             if (getChildViewHolder(view).itemId != row.id.toLong()) continue
             updateInk(view, row, snap, now)
+            val visualTop = view.top + view.translationY
+            if (visualTop < height && visualTop + view.height > 0f) {
+                val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
+                if (ordinal >= 0) firstVisibleLyric = minOf(firstVisibleLyric, ordinal)
+            }
         }
-        if (moveEndAt > 0L) {
-            if (now >= moveEndAt) {
-                moveEndAt = 0L
-                clearMoveSpace()
-            } else postInvalidateOnAnimation()
-        }
+        updateSweepRows()
         // A bind or a backing height change may have requested layout while applying the presentation.
         if (presentationLayoutReady()) snapScaleChanges = false
+        if (lineTimeline?.membershipDirty == true) {
+            schedulePlaybackFrame()
+        }
     }
 
     /**
@@ -915,11 +971,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val paintChanged = view.position != currentTime || view.reduceMotion != !animate
         view.position = currentTime
         view.reduceMotion = !animate
-        // Source-ended lyrics and breathing points never wait for a queued or staggered move.
-        val sourceEnded = row.lyric != null && lineTimeline?.hasEnded(row.lyricIndex, currentTime) == true
-        val deferRetirement = !row.dots && !sourceEnded && animate && !touch && !browsing &&
-            scrollState == SCROLL_STATE_IDLE && (pendingMovePosition != NO_POSITION || now < view.lineMoveNotBefore)
-        val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, deferRetirement)
+        val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now)
         if (row.lyric != null) {
             lineTimeline?.bind(row.lyricIndex)
             if (emphasized) lineTimeline?.observeMainWords(row.lyricIndex, currentTime + LyricMotion.wordLeadMs)
@@ -1033,29 +1085,29 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         return LyricBlur.offset(radius, blurOffsetPx)
     }
 
-    private fun captureMoveSpace() {
+    private fun rowFor(child: View): Row? = rows.getOrNull(getChildViewHolder(child).itemId.toInt() - 1)
+
+    private fun captureMoveLayout(managed: Boolean) {
         var top = 0f
         var bottom = height.toFloat()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
+            val row = rowFor(child) ?: continue
             val visualTop = child.top + child.translationY
-            val visualBottom = child.bottom + child.translationY
-            // Ignore prior extra-layout children; repeated line moves must not grow the envelope.
-            if (visualBottom > 0f && visualTop < height) {
-                top = minOf(top, visualTop)
-                bottom = maxOf(bottom, visualBottom)
+            row.moveSnapshot = moveLayout
+            if (movesRunning && row.moveLayout == moveLayout - 1L) row.move.rebase(child.top.toFloat())
+            else row.move.reset(child.top.toFloat(), visualTop)
+            if (managed) {
+                val visualBottom = visualTop + child.height
+                // Ignore prior extra-layout children when sizing the retained layout envelope.
+                if (visualBottom > 0f && visualTop < height) {
+                    top = minOf(top, visualTop)
+                    bottom = maxOf(bottom, visualBottom)
+                }
+                child.translationY = 0f
             }
         }
-        moveExtraPx = maxOf(height, ceil(bottom - top).toInt())
-        moveEndAt = 0L
-    }
-    private fun captureMoveSnapshot() {
-        captureMoveSpace()
-        positionsBeforeMove.clear()
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
-            positionsBeforeMove.put(getChildViewHolder(child).itemId.toInt(), (child.top + child.translationY).roundToInt())
-        }
+        if (managed) moveExtraPx = maxOf(height, ceil(bottom - top).toInt())
     }
 
     private fun clearMoveSpace() {
@@ -1065,106 +1117,189 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun prepareResize() {
-        if (!animate || !isLaidOut || !isAttachedToWindow || !hasPlaybackAnchor || pendingResize ||
-            pendingMovePosition != NO_POSITION) return
-        captureMoveSnapshot()
-        for (i in 0 until childCount) {
-            val child = getChildAt(i) as LyricInkView
-            child.animate().cancel()
-            child.lineMoveNotBefore = 0L
-        }
+        if (!animate || !isLaidOut || !isAttachedToWindow || !hasPlaybackAnchor || displayed.isEmpty() ||
+            pendingResize || pendingMovePosition != NO_POSITION) return
+        // Rebase geometry during an unfinished arrival without advancing the playback slot in frame time.
+        if (movesRunning && moveInPlaybackTime && moveSourceSample < pendingArrivalAt) return
+        pendingMoveAt = SystemClock.uptimeMillis()
+        pendingEarliestAt = pendingMoveAt
         pendingResize = true
         pendingMoveDuration = selectedDuration
+        schedulePlaybackFrame()
     }
 
-    private fun moveTo(position: Int, snap: Boolean, preserveCapturedPositions: Boolean = false) {
-        if (position == NO_POSITION || position !in displayed.indices) return
+    private fun setPlaybackMoveTimes(timeline: LyricLineTimeline, frameOffset: Long = 0L) {
+        pendingMoveAt = timeline.moveStartsAt + frameOffset
+        pendingArrivalAt = timeline.moveArrivesAt + frameOffset
+        pendingEarliestAt = timeline.moveEarliestAt + frameOffset
+    }
+
+    private fun playbackStagger(position: Int, pivot: Int, first: Int, start: Long, earliest: Long): Long =
+        maxOf(LyricMotion.stagger(maxOf(position, first) - pivot), earliest - start)
+
+    private fun refreshPlaybackMove(timeline: LyricLineTimeline) {
+        setPlaybackMoveTimes(timeline)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val row = rowFor(child) ?: continue
+            val position = getChildAdapterPosition(child)
+            if (position == NO_POSITION || row.moveLayout != moveLayout) continue
+            val stagger = playbackStagger(position, selected, moveStaggerFrom, pendingMoveAt, pendingEarliestAt)
+            row.move.reschedule(pendingMoveAt + stagger, pendingArrivalAt + stagger, currentTime)
+        }
+        applyLineMoves(lastClockSampleAt, currentTime)
+    }
+
+    private fun moveTo(position: Int, snap: Boolean, now: Long, playbackMove: LyricLineTimeline?, staggerFrom: Int) {
         val useMotion = animate && !snap && isLaidOut && isAttachedToWindow
-        val hasCapturedPositions = preserveCapturedPositions && positionsBeforeMove.size() > 0
         pendingResize = false
         if (useMotion) {
-            if (!hasCapturedPositions) captureMoveSnapshot()
+            pendingMovePosition = position
+            pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
+            pendingPlaybackMove = playbackMove != null && !playbackMove.moveStartsNaturally
+            pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
+            if (playbackMove != null) {
+                setPlaybackMoveTimes(playbackMove, if (pendingPlaybackMove) 0L else now - currentTime)
+            } else {
+                pendingMoveAt = now
+                pendingEarliestAt = now
+            }
+            schedulePlaybackFrame()
         } else {
-            positionsBeforeMove.clear()
-            moveEndAt = 0L
-            clearMoveSpace()
+            finishMoves()
+            snapToSelection = true
         }
-        for (i in 0 until childCount) {
-            val child = getChildAt(i) as LyricInkView
-            child.animate().cancel()
-            child.lineMoveNotBefore = 0L
-            if (!useMotion) child.translationY = 0f
-        }
-        pendingMovePosition = if (useMotion) position else NO_POSITION
-        // Rows returning after the reader let go travel slower than a playback-driven line change.
-        pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
         layout.scrollToPositionWithOffset(position, 0)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val position = pendingMovePosition
-        val resizing = pendingResize
-        val duration = pendingMoveDuration
-        // Binds during super still see the pending move and defer outgoing presentation.
-        if (position != NO_POSITION || resizing) for (i in 0 until childCount) getChildAt(i).translationY = 0f
+        val managed = position != NO_POSITION || pendingResize
+        val tracking = managed || movesRunning
+        moveLayout++
+        if (tracking) captureMoveLayout(managed)
         super.onLayout(changed, l, t, r, b)
-        if (position != NO_POSITION) pendingMovePosition = NO_POSITION
-        if (resizing) pendingResize = false
-        if (position == NO_POSITION && !resizing) return
-        if (touch || browsing || scrollState != SCROLL_STATE_IDLE) {
+        if (!userOwnsList() && (playing || position != NO_POSITION || snapToSelection)) {
+            // Keep the requested playback offset when LinearLayoutManager closes its end gap.
+            val anchor = layout.findViewByPosition(selected)
+            if (anchor != null) {
+                val offset = paddingTop - layout.getDecoratedTop(anchor) + (anchor.layoutParams as LayoutParams).topMargin
+                if (offset != 0) layout.offsetChildrenVertical(offset)
+            }
+        }
+        snapToSelection = false
+        if (!tracking) return
+        pendingMovePosition = NO_POSITION
+        pendingResize = false
+        if (userOwnsList()) {
             finishMoves()
             return
         }
-        var fallback = 0
-        for (i in 0 until childCount) {
+
+        val scheduledMove = position != NO_POSITION && pendingStaggerFrom != NO_POSITION
+        val playbackMove = if (managed) scheduledMove && pendingPlaybackMove else moveInPlaybackTime
+        val frameAt = SystemClock.uptimeMillis()
+        val sourceTime = if (moveInPlaybackTime || playbackMove) samplePlayback(frameAt) else currentTime
+        val frameTime = maxOf(frameAt, lastClockSampleAt)
+        lastClockSampleAt = frameTime
+        val previousTime = if (moveInPlaybackTime) sourceTime else frameTime
+        val now = if (playbackMove) sourceTime else frameTime
+        val shift = if (playbackMove == moveInPlaybackTime) 0L else now - previousTime
+        moveInPlaybackTime = playbackMove
+        if (managed) moveStaggerFrom = pendingStaggerFrom
+        var fallback = 0f
+        var first = NO_POSITION
+        var foundSnapshot = false
+        if (managed) for (i in 0 until childCount) {
             val child = getChildAt(i)
-            val key = positionsBeforeMove.indexOfKey(getChildViewHolder(child).itemId.toInt())
-            if (key >= 0) { fallback = positionsBeforeMove.valueAt(key) - child.top; break }
-        }
-        // The topmost moving row leads; every row below it starts later.
-        var staggerFrom = NO_POSITION
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
+            val row = rowFor(child) ?: continue
+            if (row.moveSnapshot != moveLayout) continue
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
-            val offset = positionsBeforeMove.get(getChildViewHolder(child).itemId.toInt(), child.top + fallback) - child.top
-            if (offset != 0 && (staggerFrom == NO_POSITION || p < staggerFrom)) staggerFrom = p
-        }
-        val now = SystemClock.uptimeMillis()
-        var lastDelay = 0L
-        var moving = false
-        for (i in 0 until childCount) {
-            val child = getChildAt(i) as LyricInkView
-            child.lineMoveNotBefore = 0L
-            val p = getChildAdapterPosition(child)
-            if (p == NO_POSITION) continue
-            child.translationY = (positionsBeforeMove.get(getChildViewHolder(child).itemId.toInt(), child.top + fallback) - child.top).toFloat()
-            if (child.translationY != 0f) {
-                val delay = LyricMotion.stagger(p - staggerFrom)
-                lastDelay = maxOf(lastDelay, delay)
-                moving = true
-                if (position != NO_POSITION) child.lineMoveNotBefore = now + delay
-                child.animate().translationY(0f).setInterpolator { fraction -> LyricMotion.lineSpring(fraction) }
-                    .setDuration(duration).setStartDelay(delay).start()
+            row.move.sample(previousTime)
+            if (!foundSnapshot || row.move.position + child.height > 0f) {
+                fallback = row.move.position - child.top
+                first = p
+                foundSnapshot = true
             }
+            if (row.move.position + child.height > 0f) break
         }
-        positionsBeforeMove.clear()
-        moveEndAt = if (moving) now + duration + lastDelay else 0L
-        lineTimeline?.invalidatePredictions()
-        if (moving) postInvalidateOnAnimation() else clearMoveSpace()
+        val pivot = if (position != NO_POSITION) position else selected
+        val staggerFrom = if (scheduledMove) pendingStaggerFrom else if (first == NO_POSITION) pivot else first
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val row = rowFor(child) ?: continue
+            val p = getChildAdapterPosition(child)
+            if (p == NO_POSITION) continue
+            val top = child.top.toFloat()
+            if (row.moveSnapshot != moveLayout) row.move.reset(top, top + fallback)
+            else if (shift != 0L) row.move.shiftTime(shift)
+            if (managed && staggerFrom != NO_POSITION) {
+                val stagger = if (scheduledMove) playbackStagger(p, pivot, staggerFrom, pendingMoveAt, pendingEarliestAt)
+                    else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
+                val start = pendingMoveAt + stagger
+                val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
+                row.move.retarget(top, start, end, now, keepEarlierStart = scheduledMove && p > pivot,
+                    replacePendingTiming = !scheduledMove)
+            } else {
+                row.move.rebase(top)
+            }
+            row.moveLayout = moveLayout
+        }
+        applyLineMoves(frameTime, sourceTime)
+        schedulePlaybackFrame()
+    }
+
+    private fun sampleLineMoves() {
+        if (movesRunning && (!moveInPlaybackTime || currentTime != moveSourceSample)) {
+            applyLineMoves(lastClockSampleAt, currentTime)
+        }
+    }
+
+    private fun applyLineMoves(frameTime: Long, sourceTime: Long) {
+        val now = if (moveInPlaybackTime) sourceTime else frameTime
+        if (moveInPlaybackTime) moveSourceSample = sourceTime
+        val anchor = layout.findViewByPosition(selected)
+        val pivot = (if (anchor == null) 0 else indexOfChild(anchor)).coerceAtLeast(0)
+        lineMovesInFrame = false
+        if (pivot < childCount) {
+            // Keep the playback slot fixed and resolve any crossing outward from it.
+            val top = placeMovingRow(pivot, now, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
+            var upperLimit = top
+            for (i in pivot - 1 downTo 0) upperLimit = placeMovingRow(i, now, Float.NEGATIVE_INFINITY, upperLimit - 1f)
+            var lowerLimit = top
+            for (i in pivot + 1 until childCount) lowerLimit = placeMovingRow(i, now, lowerLimit + 1f, Float.POSITIVE_INFINITY)
+        }
+        movesRunning = lineMovesInFrame
+        if (!movesRunning) {
+            moveInPlaybackTime = false
+            if (pendingMovePosition == NO_POSITION && !pendingResize) clearMoveSpace()
+        }
+    }
+
+    private var lineMovesInFrame = false
+
+    private fun placeMovingRow(index: Int, now: Long, minimum: Float, maximum: Float): Float {
+        val child = getChildAt(index)
+        val row = rowFor(child)
+        var top = child.top.toFloat()
+        if (row != null && row.moveLayout == moveLayout) {
+            if (row.move.sample(now)) lineMovesInFrame = true
+            top = row.move.position
+        }
+        val visualTop = top.coerceIn(minimum, maximum)
+        child.translationY = visualTop - child.top
+        return visualTop
     }
 
     private fun finishMoves() {
         pendingMovePosition = NO_POSITION
         pendingResize = false
-        moveEndAt = 0L
-        positionsBeforeMove.clear()
+        snapToSelection = false
+        movesRunning = false
+        moveInPlaybackTime = false
         clearMoveSpace()
-        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).apply {
-            animate().cancel()
-            translationY = 0f
-            lineMoveNotBefore = 0L
-        }
+        for (i in 0 until childCount) getChildAt(i).translationY = 0f
     }
 
     private fun isActiveVisible(): Boolean {
@@ -1273,9 +1408,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val row = displayed[position]
             val serial = generation
             val timing = song?.timing ?: "None"
-            view.animate().cancel()
             view.translationY = 0f
-            view.lineMoveNotBefore = 0L
             view.layoutParams = (view.layoutParams as LayoutParams).apply {
                 topMargin = if (timing == "None" && position == 0) dp(30f) else 0
                 bottomMargin = if (position == itemCount - 1) 0 else dp(if (timing == "None") 40f else 20f)

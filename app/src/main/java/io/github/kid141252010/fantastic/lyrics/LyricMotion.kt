@@ -74,18 +74,124 @@ internal object LyricMotion {
 
     fun lineDuration(gap: Long): Long = (520 + (gap.coerceIn(200, 750) - 200) * (80f / 550)).roundToInt().toLong()
 
-    /** Rows further down start later, so the list trails behind the row above it. */
-    fun stagger(distance: Int): Long = 50L * distance.coerceAtLeast(0)
+    /** Signed row offset from the move's timing anchor. */
+    fun stagger(distance: Int): Long = 50L * distance
 
-    // Critically damped line move: the row accelerates at once and settles without overshoot.
     private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
-    private val lineSettleProgress = 1.0 - (1.0 + lineSettle) * exp(-lineSettle)
 
-    fun lineSpring(fraction: Float): Float {
-        if (fraction <= 0f) return 0f
-        if (fraction >= 1f) return 1f
-        val u = lineSettle * fraction.toDouble()
-        return ((1.0 - (1.0 + u) * exp(-u)) / lineSettleProgress).toFloat()
+    /** One trajectory per row, including the velocity carried into its next target. */
+    class LineMove {
+        var position = 0f
+            private set
+        private var velocity = 0.0
+        private var layoutTop = 0f
+        private var target = 0f
+        private var offset = 0.0
+        private var initialVelocity = 0.0
+        private var stiffness = 0.0
+        private var startAt = Long.MIN_VALUE
+        private var endAt = Long.MIN_VALUE
+        private var nextTarget = 0f
+        private var nextStart = Long.MAX_VALUE
+        private var nextEnd = 0L
+
+        fun reset(top: Float, visualTop: Float = top) {
+            layoutTop = top
+            target = visualTop
+            position = visualTop
+            velocity = 0.0
+            offset = 0.0
+            startAt = Long.MIN_VALUE
+            endAt = Long.MIN_VALUE
+            nextStart = Long.MAX_VALUE
+        }
+
+        fun rebase(top: Float) {
+            val delta = top - layoutTop
+            layoutTop = top
+            target += delta
+            if (nextStart != Long.MAX_VALUE) nextTarget += delta
+        }
+
+        fun shiftTime(delta: Long) {
+            if (startAt != Long.MIN_VALUE) {
+                startAt += delta
+                endAt += delta
+            }
+            if (nextStart != Long.MAX_VALUE) {
+                nextStart += delta
+                nextEnd += delta
+            }
+        }
+
+        /** Revise the deadline for the existing target without replaying its start. */
+        fun reschedule(start: Long, end: Long, now: Long) {
+            if (nextStart != Long.MAX_VALUE) {
+                nextStart = maxOf(start, now)
+                nextEnd = end
+            } else if (now < endAt && end != endAt && offset != 0.0) {
+                sampleSpring(now)
+                startSpring(target, now, end)
+            }
+        }
+
+        fun retarget(top: Float, start: Long, end: Long, now: Long, keepEarlierStart: Boolean, replacePendingTiming: Boolean) {
+            layoutTop = top
+            if (nextStart != Long.MAX_VALUE && nextTarget == top) {
+                if (replacePendingTiming) reschedule(start, end, now)
+                return
+            }
+            if (nextStart <= now) beginNext()
+            // A newer playback target can supersede an unstarted trailing row, but cannot keep delaying it.
+            val handoff = if (keepEarlierStart) minOf(nextStart, start) else start
+            nextStart = Long.MAX_VALUE
+            if (target == top) return
+            nextTarget = top
+            nextStart = maxOf(handoff, now)
+            nextEnd = end
+        }
+
+        fun sample(now: Long): Boolean {
+            if (now >= nextStart) beginNext()
+            sampleSpring(now)
+            return nextStart != Long.MAX_VALUE || (now < endAt && offset != 0.0)
+        }
+
+        private fun beginNext() {
+            val start = maxOf(nextStart, startAt)
+            sampleSpring(start)
+            startSpring(nextTarget, start, nextEnd)
+            nextStart = Long.MAX_VALUE
+        }
+
+        private fun startSpring(top: Float, start: Long, end: Long) {
+            offset = (position - top).toDouble()
+            initialVelocity = velocity
+            startAt = start
+            endAt = maxOf(start, end)
+            // Keep the inherited velocity. Increase damping only if it would cross the new target.
+            stiffness = if (offset == 0.0 || endAt == startAt) 0.0 else
+                maxOf(lineSettle / (endAt - startAt), -initialVelocity / offset)
+            target = top
+        }
+
+        private fun sampleSpring(now: Long) {
+            if (now >= endAt || offset == 0.0) {
+                position = target
+                velocity = 0.0
+                return
+            }
+            val elapsed = (now - startAt).coerceAtLeast(0L).toDouble()
+            val remaining = (endAt - now).toDouble()
+            // Run the same spring up to its last time constant, then finish at rest at the deadline.
+            val tail = ((1.0 / stiffness) - remaining).coerceAtLeast(0.0) / remaining
+            val time = elapsed + tail * tail * remaining
+            val decay = exp(-stiffness * time)
+            val slope = initialVelocity + stiffness * offset
+            val displacement = offset + slope * time
+            position = (target + displacement * decay).toFloat()
+            velocity = (slope - stiffness * displacement) * decay * (1.0 + tail * (2.0 + tail))
+        }
     }
 
     internal inline fun sampleLiftSpring(
