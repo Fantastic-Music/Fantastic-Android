@@ -83,7 +83,6 @@ internal class LyricLineTimeline(
     private var anchorGroup = -1
     private var nextMembershipAt = Long.MIN_VALUE
     private var firstSinging = -1
-    private var releaseAt = Long.MIN_VALUE
     var overlapMove = false
         private set
     var lastSinging = -1
@@ -130,7 +129,6 @@ internal class LyricLineTimeline(
         anchorGroup = -1
         nextMembershipAt = Long.MIN_VALUE
         firstSinging = -1
-        releaseAt = Long.MIN_VALUE
         overlapMove = false
         lastSinging = -1
         accepted.fill(false)
@@ -141,14 +139,9 @@ internal class LyricLineTimeline(
         groupChanged = false
         if (position >= nextMembershipAt) updateMembership(position)
 
-        // Membership changes immediately. Only the list waits, measured from the source end.
-        if (firstSinging < 0) releaseAt = Long.MIN_VALUE
-        if (!seeking && anchor >= 0 && firstSinging >= 0 && ends[anchor] <= position &&
-            begins[firstSinging] < ends[anchor]) {
-            releaseAt = ends[anchor] + LyricMotion.overlapFocusDepartureDelayMs
-        }
-        if (position < releaseAt) return
-        val departing = releaseAt != Long.MIN_VALUE
+        // Hand the playback slot off in the first source-time sample after the anchor ends.
+        val departing = !seeking && anchor >= 0 && firstSinging >= 0 &&
+            begins[firstSinging] < ends[anchor] && ends[anchor] <= position
 
         // An onset inside another voice is a membership event, not a prewarm target.
         var next = anchorGroup
@@ -173,14 +166,14 @@ internal class LyricLineTimeline(
         }
         if (target == anchor && (moveFrameMs == frameMs || overlapMove)) return
         moveFrameMs = frameMs
+        val previousAnchor = anchor
         val group = groups[groupOf[target]]
         overlapMove = departing || (target != anchor && latest.joinsOverlap && target == firstSinging)
         anchor = target
         duration = durations[target]
         if (overlapMove) {
             // Clamp negative stagger and avoid replaying the survivor's original onset.
-            moveStartsAt = if (departing) releaseAt else position
-            releaseAt = Long.MIN_VALUE
+            moveStartsAt = if (departing) ends[previousAnchor] else position
             moveEarliestAt = moveStartsAt
             moveArrivesAt = moveStartsAt + duration
             moveStartsNaturally = false
