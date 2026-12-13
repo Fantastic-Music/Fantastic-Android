@@ -718,7 +718,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var topologyReflow = false
         var topologySnapshotCaptured = false
         var topologyAnchorId = selectedLyricId
-        var targetId = if (emphasizedLyricIds.size() > 0) selectedId else NO_POSITION
+        var targetId = if (emphasizedLyricIds.size() > 0 || (lineTimeline?.anchor ?: -1) >= 0) selectedId else NO_POSITION
         var tailId = if (targetId != NO_POSITION) selectedTailId else NO_POSITION
         var duration = if (targetId != NO_POSITION) selectedDuration else 560L
         var gap: Row? = null
@@ -733,7 +733,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val timeline = lineTimeline
         val motionBusy = motionOwnsList(now)
-        val lineEvent = timed && timeline?.update(currentTime, playing, motionBusy) == true
+        val lineEvent = timed && timeline?.update(currentTime, motionBusy) == true
         val preparingGap = gap != null && currentTime >= gap.presentationAt
         // 后续歌词行已进组时呼吸点不再夺锚，但行仍留在列表里把退场播完。
         val gapAnchors = preparingGap && !(timeline != null && rows.any {
@@ -757,9 +757,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 for (row in rows) if (row.lyric != null && timeline.contains(row.lyricIndex)) {
                     emphasizedLyricIds.put(row.id, true)
                 }
+                blurTargetsDirty = true
+            }
+            if (timeline.motionChanged && !preparingGap) {
                 targetId = rows.firstOrNull { it.lyricIndex == timeline.anchor && it.lyric != null }?.id ?: NO_POSITION
                 tailId = rows.firstOrNull { it.lyricIndex == timeline.tail && it.lyric != null }?.id ?: NO_POSITION
-                blurTargetsDirty = true
                 acceptedGroup = true
             }
         }
@@ -830,13 +832,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
         }
         if (timed && value.timing == "Word" && timeline != null && (lineEvent || timeline.predictionsDirty)) {
-            val releaseAt = when {
-                pendingMovePosition != NO_POSITION || pendingResize -> Long.MAX_VALUE
-                !animate || now >= moveEndAt -> currentTime
-                !playing -> Long.MAX_VALUE
-                else -> currentTime + (moveEndAt - now).coerceAtLeast(0L)
-            }
-            timeline.predictDepartures(currentTime, releaseAt)
+            timeline.predictDepartures()
             for (row in activeSweepRows) {
                 if (!emphasizedLyricIds[row.id]) continue
                 // 下一行是间奏呼吸点或创作者信息行时没有可赶的后继，不做甩尾，扫亮按自然节奏走完。
@@ -919,9 +915,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val paintChanged = view.position != currentTime || view.reduceMotion != !animate
         view.position = currentTime
         view.reduceMotion = !animate
-        // 呼吸点行按时间窗移除，退场不能再被在途位移推迟，否则播不完就会被移出列表。
-        val deferRetirement = !row.dots && animate && !touch && !browsing && scrollState == SCROLL_STATE_IDLE &&
-            (pendingMovePosition != NO_POSITION || now < view.lineMoveNotBefore)
+        // Source-ended lyrics and breathing points never wait for a queued or staggered move.
+        val sourceEnded = row.lyric != null && lineTimeline?.hasEnded(row.lyricIndex, currentTime) == true
+        val deferRetirement = !row.dots && !sourceEnded && animate && !touch && !browsing &&
+            scrollState == SCROLL_STATE_IDLE && (pendingMovePosition != NO_POSITION || now < view.lineMoveNotBefore)
         val retirementStarted = view.setLinePresentation(emphasized, snap || !animate, now, deferRetirement)
         if (row.lyric != null) {
             lineTimeline?.bind(row.lyricIndex)
