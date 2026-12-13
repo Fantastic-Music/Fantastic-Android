@@ -62,6 +62,7 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 - 开始新任务前，按类型新建分支。新功能用 `feat/<主题>`，缺陷修复用 `fix/<主题>`，文档用 `docs/<主题>`，日常维护用 `chore/<主题>`。
 - 任务完成后，逐块核对并只提交本次改动，保留其他已暂存和未暂存的改动。主动将任务分支推送到 `origin`，无需等待用户提醒或另行确认。
 - 推送成功后，询问用户是否合入。用户明确批准后，同一个任务改动先合入发行主线 `main`，再将 `main` 同步到本地调试主线 `fix/debug-side-by-side`。已明确批准时不重复询问。
+- 合入 `main` 的批准同时就是双线出包的批准：升版合入后必须直接构建、签署并交付 Release 与 Debug 两个 APK，不得再问用户「要不要出包」。仅当用户在本轮明确说明只合入、暂不出包时才可跳过，并在收尾说明里写明本次未出包。
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
 - 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
 - 双线交付使用上文固定的工具链和独立构建目录：从 `main` 构建并用既有发行密钥签署 Release APK，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。两边本机交付均显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体则停止交付；苹方仅运行时下载，必须从 APK 排除。其余本地字体打包方式不变；不提交私有字体、目录签名私钥和发行签名材料，公开 CI 继续使用系统字体回退。
