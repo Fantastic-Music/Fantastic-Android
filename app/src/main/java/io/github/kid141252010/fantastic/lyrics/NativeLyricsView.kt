@@ -16,6 +16,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import android.util.SparseBooleanArray
 import android.util.SparseIntArray
 import android.view.MotionEvent
@@ -523,8 +524,16 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     /** The queue gate shared by acceptance and by the seek reset, so both agree on who owns the list. */
-    private fun motionOwnsList(now: Long): Boolean =
-        animate && (pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt)
+    private fun motionOwnsList(now: Long): Boolean {
+        if (!animate) return false
+        // 待处理的位移或尺寸只在会有布局趟消费它时成立；既没有布局请求也不在计算布局时，标志已经过期，
+        // 否则时间线会永远不再接受新组，歌词就此停住。
+        if ((pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested && !isComputingLayout) {
+            Log.d("FantasticLyrics", "歌词位移状态过期已释放 pendingMove=$pendingMovePosition pendingResize=$pendingResize")
+            finishMoves()
+        }
+        return pendingMovePosition != NO_POSITION || pendingResize || now < moveEndAt
+    }
 
     /** A layout pass rebuilds nothing, so the reset has to keep the display group until it is over. */
     private fun keepsDisplayGroup(now: Long): Boolean =

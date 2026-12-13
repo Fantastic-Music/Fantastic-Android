@@ -246,7 +246,8 @@ internal fun LyricsPlayerPane(
     }) {
         val density = LocalDensity.current
         val controlInsetPx = with(density) { controlsHeight.roundToPx() }
-        val tapTargetY = with(density) { (maxHeight * .425f).roundToPx() }
+        // 唤回控件的点击区就是控件自身会出现的底部区域，歌词行不再被更大的下半区吞掉。
+        val tapTargetY = with(density) { (maxHeight - controlsHeight).roundToPx() }
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.onSizeChanged { headerHeight = it.height }) { header() }
             Box(Modifier.weight(1f).fillMaxWidth().then(contentFade)) {
@@ -268,7 +269,7 @@ internal fun LyricsPlayerPane(
                             }
                             view.setControlsInset(controlInsetPx, controlsMaskVisibility)
                             view.onUserScroll = onLyricsScroll
-                            // Only timeout-hidden transport takes priority over lower-zone lyric touches.
+                            // Only timeout-hidden transport takes priority over taps inside the transport's own area.
                             // After user scrolling, the same tap may reveal transport without blocking the row.
                             view.setControlsTapTarget((tapTargetY - headerHeight).coerceAtLeast(0),
                                 controlsMode == LyricsControlsMode.HiddenByTimeout && !controlsVisible,
