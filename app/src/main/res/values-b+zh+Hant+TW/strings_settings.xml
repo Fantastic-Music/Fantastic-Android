@@ -266,6 +266,10 @@
     <string name="settings_apple_runtime_code_not_requested">本次記錄尚未收到驗證碼要求。</string>
     <string name="settings_apple_runtime_code_requested">已收到驗證碼要求，尚未提交。</string>
     <string name="settings_apple_runtime_code_submitted">驗證碼已交給本機認證流程，不代表 Apple 已驗證通過。</string>
+    <string name="settings_apple_runtime_code_entered">已輸入驗證碼，請送出。</string>
+    <string name="settings_apple_runtime_sms_verified">簡訊驗證碼已通過，正在確認 Apple 帳號。</string>
+    <string name="settings_apple_runtime_account_verified">Apple 帳號驗證已通過，正在取得音樂授權。</string>
+    <string name="settings_apple_runtime_music_authorized">已取得 Apple Music 授權。</string>
     <string name="settings_apple_runtime_code_six_digits">請輸入 6 位數字驗證碼。</string>
     <string name="settings_apple_runtime_action_progress">正在處理，請稍候…</string>
     <string name="settings_apple_runtime_dialog_notice">請閱讀 Apple 提供的說明，再選擇是否繼續。</string>

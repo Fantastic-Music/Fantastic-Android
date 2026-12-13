@@ -104,15 +104,18 @@ import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.queueSwipeActions
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.localization.AppText
-import io.github.kid141252010.fantastic.ui.rememberAppleSourceIdentity
 import io.github.kid141252010.fantastic.data.providerRequest
+import io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront
 import io.github.kid141252010.fantastic.data.appleLegacyEditorialLink
 /** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier, active: Boolean = true) {
-    val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
-    val appleSourceIdentity = rememberAppleSourceIdentity(app, active)
+fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier, active: Boolean = true, searchStorefront: String? = null) {
+    val catalogStorefront = rememberAppleCatalogStorefront(app)
+    val storefront = searchStorefront?.takeIf { searchLanding } ?: catalogStorefront
+    val account by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val appleSourceIdentity = remember(account) { app.apple.originCacheKey() }
+    val accountScope = app.apple.accountRegionKey(account)
     val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val downloads by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val player by app.player.state.collectAsStateWithLifecycle()
@@ -126,9 +129,6 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         downloads.associateBy { "${it.track.source.mediaPrefix}:${it.track.id}" }
     }
     val queueActions = queueSwipeActions(player.canEditQueue, player.canAddToQueueSection)
-    val songRowState = remember(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueActions) {
-        DiscoverySongRowState(favoriteSongIds, downloadsByMediaId, player.mediaId, storefront, queueActions)
-    }
     val carouselColumns = when {
         LocalConfiguration.current.screenWidthDp >= 834 -> 3
         LocalConfiguration.current.screenWidthDp >= 460 -> 2
@@ -136,19 +136,19 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
     val initialArea = if (searchLanding) AREA_CATEGORIES else if (radio) AREA_RADIO else AREA_NEW
     var area by rememberSaveable(initialArea) { mutableStateOf(initialArea) }
-    var stack by remember(initialArea) { mutableStateOf(emptyList<BrowseTarget>()) }
-    var chartKind by remember { mutableStateOf<String?>(null) }
-    var chartCountry by remember { mutableStateOf<String?>(null) }
+    var stack by remember(initialArea, accountScope) { mutableStateOf(emptyList<BrowseTarget>()) }
+    var chartKind by remember(accountScope) { mutableStateOf<String?>(null) }
+    var chartCountry by remember(accountScope) { mutableStateOf<String?>(null) }
     var genreId by rememberSaveable { mutableStateOf(ALL_GENRES) }
     var retry by remember { mutableIntStateOf(0) }
-    var model by remember { mutableStateOf<DiscoveryModel?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var loadingMore by remember { mutableStateOf(false) }
+    var model by remember(accountScope, storefront) { mutableStateOf<DiscoveryModel?>(null) }
+    var loading by remember(accountScope, storefront) { mutableStateOf(true) }
+    var error by remember(accountScope, storefront) { mutableStateOf<String?>(null) }
+    var loadingMore by remember(accountScope, storefront) { mutableStateOf(false) }
     var moreJob by remember { mutableStateOf<Job?>(null) }
-    var settledRequest by remember(initialArea) { mutableStateOf<DiscoveryLoadKey?>(null) }
-    var settledRetry by remember(initialArea) { mutableIntStateOf(-1) }
-    var songOptionsEntry by remember { mutableStateOf<DiscoveryEntry?>(null) }
+    var settledRequest by remember(initialArea, accountScope) { mutableStateOf<DiscoveryLoadKey?>(null) }
+    var settledRetry by remember(initialArea, accountScope) { mutableIntStateOf(-1) }
+    var songOptionsEntry by remember(accountScope, storefront) { mutableStateOf<DiscoveryEntry?>(null) }
     val scope = rememberCoroutineScope()
 
     var handledRootNavigationRequest by rememberSaveable { mutableStateOf(rootNavigationRequest) }
@@ -184,7 +184,10 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     val requestCountry = target?.country ?: chartCountry ?: storefront
-    val requestKey = DiscoveryLoadKey(requestCountry, radio, area, target, chartKind, genreId, appleSourceIdentity)
+    val songRowState = remember(favoriteSongIds, downloadsByMediaId, player.mediaId, requestCountry, queueActions) {
+        DiscoverySongRowState(favoriteSongIds, downloadsByMediaId, player.mediaId, requestCountry, queueActions)
+    }
+    val requestKey = DiscoveryLoadKey(requestCountry, radio, area, target, chartKind, genreId, appleSourceIdentity, accountScope)
     LaunchedEffect(active, requestKey, retry) {
         if (!active) return@LaunchedEffect
         val requestIdentity = appleSourceIdentity
@@ -202,15 +205,15 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                 loadDiscovery(app.apple, requestCountry, radio, area, target, chartKind, genreId)
             }
             currentCoroutineContext().ensureActive()
-            if (active && app.apple.originCacheKey() == requestIdentity) model = loaded
+            if (active && app.apple.originCacheKey() == requestIdentity && app.apple.accountRegionKey() == accountScope) model = loaded
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (active && app.apple.originCacheKey() == requestIdentity) {
+            if (active && app.apple.originCacheKey() == requestIdentity && app.apple.accountRegionKey() == accountScope) {
                 error = failure.message?.takeIf { it.isNotBlank() } ?: AppText.get(R.string.catalog_discovery_load_failed)
             }
         } finally {
-            if (currentCoroutineContext().isActive && active && app.apple.originCacheKey() == requestIdentity) {
+            if (currentCoroutineContext().isActive && active && app.apple.originCacheKey() == requestIdentity && app.apple.accountRegionKey() == accountScope) {
                 settledRequest = requestKey
                 settledRetry = retry
                 loading = false
@@ -275,15 +278,15 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     fun playSong(entry: DiscoveryEntry) {
-        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let(app.player::play)
+        if (app.apple.originCacheKey() == appleSourceIdentity && app.apple.accountRegionKey() == accountScope) appleSongHitForCurrentCountry(entry, requestCountry)?.track?.let(app.player::play)
     }
 
     fun queueSong(entry: DiscoveryEntry, insertion: QueueInsertion) {
-        if (app.apple.originCacheKey() == appleSourceIdentity) appleSongHitForCurrentCountry(entry, storefront)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
+        if (app.apple.originCacheKey() == appleSourceIdentity && app.apple.accountRegionKey() == accountScope) appleSongHitForCurrentCountry(entry, requestCountry)?.track?.let { app.player.insertQueueItems(listOf(it), insertion) }
     }
 
     fun showSongOptions(entry: DiscoveryEntry) {
-        if (app.apple.originCacheKey() == appleSourceIdentity && appleSongHitForCurrentCountry(entry, storefront)?.track != null) songOptionsEntry = entry
+        if (app.apple.originCacheKey() == appleSourceIdentity && app.apple.accountRegionKey() == accountScope && appleSongHitForCurrentCountry(entry, requestCountry)?.track != null) songOptionsEntry = entry
     }
 
 
@@ -472,7 +475,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                         try {
                                             val response = app.apple.page(cursor, params = TRACK_PAGE_PARAMS)
                                             currentCoroutineContext().ensureActive()
-                                            if (!active || app.apple.originCacheKey() != appleSourceIdentity) return@launch
+                                            if (!active || app.apple.originCacheKey() != appleSourceIdentity || app.apple.accountRegionKey() != accountScope) return@launch
                                             val chart = pageModel.nextChartKind
                                             val page = if (chart != null) response.charts(chart).firstOrNull() else null
                                             val more = page?.data ?: response.data
@@ -512,9 +515,9 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
 
     val menuEntry = songOptionsEntry
-    val menuHit = menuEntry?.let { appleSongHitForCurrentCountry(it, storefront) }
+    val menuHit = menuEntry?.let { appleSongHitForCurrentCountry(it, requestCountry) }
     val menuTrack = menuHit?.track
-    LaunchedEffect(active, menuEntry, storefront, appleSourceIdentity) {
+    LaunchedEffect(active, menuEntry, requestCountry, appleSourceIdentity, accountScope) {
         if (!active) return@LaunchedEffect
         if (menuEntry != null && menuHit == null) songOptionsEntry = null
     }
@@ -528,17 +531,17 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                 tracks = listOf(menuTrack),
                 onPlay = {
                     dismissMenu()
-                    if (appleSongHitForCurrentCountry(menuEntry, app.prefs.storefrontState.value)?.track == menuTrack) {
+                    if (app.apple.accountRegionKey() == accountScope && appleSongHitForCurrentCountry(menuEntry, requestCountry)?.track == menuTrack) {
                         app.player.play(menuTrack)
                     }
                 },
                 onView = {
                     dismissMenu()
-                    appleSongHitForCurrentCountry(menuEntry, app.prefs.storefrontState.value)?.let(onOpen)
+                    if (app.apple.accountRegionKey() == accountScope) appleSongHitForCurrentCountry(menuEntry, requestCountry)?.let(onOpen)
                 },
                 onOpenRelated = { related ->
                     if (songOptionsEntry == menuEntry &&
-                        appleSongHitForCurrentCountry(menuEntry, app.prefs.storefrontState.value)?.track != null) {
+                        app.apple.accountRegionKey() == accountScope && appleSongHitForCurrentCountry(menuEntry, requestCountry)?.track != null) {
                         dismissMenu()
                         onOpen(related)
                     }
@@ -850,6 +853,7 @@ private data class DiscoveryLoadKey(
     val chartKind: String?,
     val genreId: String,
     val sourceIdentity: String?,
+    val accountScope: AppleCatalogApi.AccountRegionKey?,
 )
 
 private data class BrowseTarget(val kind: String, val id: String, val title: String, val country: String? = null)

@@ -105,7 +105,7 @@ internal fun LibraryAlbumScreen(
     val requestIdentity = if (album.source == Source.Apple) appleSourceIdentity else server
     fun requestIdentityCurrent(): Boolean = if (album.source == Source.Apple)
         app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == server
-    val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val selectedStorefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
     val storefront = if (album.source == Source.Apple) album.country.normalizedAppleCountry() ?: selectedStorefront.normalizedAppleCountry() else null
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val revision = snapshot.albumMetadataRevision(album.source, album.id)

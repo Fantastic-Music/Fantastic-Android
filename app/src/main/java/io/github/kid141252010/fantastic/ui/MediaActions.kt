@@ -160,7 +160,7 @@ internal fun MediaActionContent(
     }
     fun saveWholeAlbum(toggleFavorite: Boolean = false) {
         val capturedAlbum = if (hit.source == Source.Apple) hit.copy(
-            country = hit.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry(),
+            country = hit.country.normalizedAppleCountry() ?: app.apple.catalogStorefront().normalizedAppleCountry(),
         ) else hit
         val resolver = resolveTracks
         runAction {
@@ -179,7 +179,7 @@ internal fun MediaActionContent(
     var playlists by remember(hit.source, hit.kind, hit.id, requestIdentity, localActions) { mutableStateOf(false) }
     var playlistSongs by remember(hit.source, hit.kind, hit.id, requestIdentity, localActions) { mutableStateOf<List<Track>>(emptyList()) }
     var showCredits by remember(hit.source, hit.kind, hit.id, requestIdentity) { mutableStateOf(false) }
-    val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val storefront = rememberAppleCatalogStorefront(app)
     val collectionDownloads = if (hit.kind == "album" || hit.kind == "playlist")
         rememberCollectionDownloads(app, tracks, storefront) else null
     val relationSeed = remember(hit, tracks, onOpenRelated != null) {
@@ -209,7 +209,7 @@ internal fun MediaActionContent(
         latestRelated != null &&
         (if (relationSeed?.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == relationServer) &&
         (relationSeed?.source != Source.Apple ||
-            (relationSeed.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry()) == relationCountry)
+            (relationSeed.country.normalizedAppleCountry() ?: app.apple.catalogStorefront().normalizedAppleCountry()) == relationCountry)
     fun targetFor(result: SongRelations, intent: String): CatalogHit? = if (intent == "artist") result.artist else result.album
     fun openRelation(intent: String) {
         if (!relationContextCurrent()) return

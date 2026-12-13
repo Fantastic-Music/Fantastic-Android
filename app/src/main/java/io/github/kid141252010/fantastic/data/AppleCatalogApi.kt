@@ -18,6 +18,9 @@ import android.util.Log
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.apple.runtime.AppleDeviceTransport
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeClient
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
+import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -29,6 +32,16 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -84,6 +97,84 @@ class AppleCatalogApi internal constructor(
         val revision: Long,
     )
     private var accountStorefrontCache: Pair<AccountStorefrontKey, String>? = null
+    internal data class AccountRegionKey(
+        val account: String,
+        val epoch: Long,
+        val generation: Long,
+        val storefront: String?,
+    )
+
+    internal data class AccountRegion(
+        val key: AccountRegionKey? = null,
+        val country: String? = null,
+        val loading: Boolean = false,
+        val failed: Boolean = false,
+    )
+
+    private val accountRegionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val accountRegionMutex = Mutex()
+    private val mutableAccountRegion = MutableStateFlow(AccountRegion())
+    internal val accountRegionState = mutableAccountRegion.asStateFlow()
+
+    internal fun accountRegionKey(account: AppleRuntimeSnapshot = accountRuntime.state.value): AccountRegionKey? =
+        account.accountKey?.takeIf {
+            it.isNotBlank() && account.login == AppleLoginState.SignedIn && account.availability == AppleRuntimeAvailability.Ready
+        }?.let { AccountRegionKey(it, account.runtimeEpoch, account.loginGeneration, account.storefront) }
+
+    internal fun accountRegionFor(account: AppleRuntimeSnapshot = accountRuntime.state.value): AccountRegion {
+        val key = accountRegionKey(account)
+        return mutableAccountRegion.value.takeIf { it.key == key }
+            ?: AccountRegion(key, key?.storefront.normalizedAppleCountry(), loading = key != null)
+    }
+
+    /** Account defaults are process-local; manual search and anonymous/server preferences stay separate. */
+    internal fun catalogStorefront(): String = accountRegionFor().country ?: prefs.storefront
+
+    internal fun startAccountRegionUpdates() {
+        // The initial binding probes the stored session asynchronously. Keep it until the first
+        // result and its region have arrived, even if no foreground screen requires a lease.
+        val startup = "catalog-region-startup"
+        accountRuntime.retainLease(startup)
+        accountRegionScope.launch {
+            var restoring = true
+            accountRuntime.state.filter { it.availability != AppleRuntimeAvailability.Starting }
+                .map(::accountRegionKey).distinctUntilChanged().collectLatest { key ->
+                    mutableAccountRegion.value = AccountRegion(key, key?.storefront.normalizedAppleCountry(), loading = key != null)
+                    try {
+                        if (key != null) resolveAccountRegion(key)
+                    } finally {
+                        if (restoring) {
+                            restoring = false
+                            accountRuntime.releaseLease(startup)
+                        }
+                    }
+                }
+        }
+    }
+
+    internal fun retryAccountRegion() {
+        val key = accountRegionKey() ?: return
+        accountRegionScope.launch { resolveAccountRegion(key) }
+    }
+
+    private suspend fun resolveAccountRegion(key: AccountRegionKey) = accountRegionMutex.withLock {
+        if (accountRegionKey() != key) return@withLock
+        val current = accountRegionFor()
+        if (current.country != null) {
+            mutableAccountRegion.value = current.copy(loading = false, failed = false)
+            return@withLock
+        }
+        mutableAccountRegion.value = AccountRegion(key, loading = true)
+        try {
+            accountSearchStorefront()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (accountRegionKey() == key) mutableAccountRegion.value = AccountRegion(key, failed = true)
+        } finally {
+            if (accountRegionKey() == key) mutableAccountRegion.value = accountRegionFor().copy(loading = false)
+        }
+    }
     private val json = Json { ignoreUnknownKeys = true }
     private val motionArtworkFile = AtomicFile(motionArtworkIndex)
     private val motionArtworkMutex = Mutex()
@@ -221,7 +312,7 @@ class AppleCatalogApi internal constructor(
     suspend fun entity(
         type: Entity,
         id: String,
-        storefront: String = prefs.storefront,
+        storefront: String = catalogStorefront(),
         language: String? = null,
         params: Map<String, String> = emptyMap(),
     ): AppleCatalogResource = entity(type, id, storefront, null, language, params)
@@ -279,7 +370,7 @@ class AppleCatalogApi internal constructor(
     suspend fun entities(
         type: Entity,
         ids: List<String>,
-        storefront: String = prefs.storefront,
+        storefront: String = catalogStorefront(),
         language: String? = null,
         params: Map<String, String> = emptyMap(),
     ): AppleCatalogResponse {
@@ -298,11 +389,11 @@ class AppleCatalogApi internal constructor(
     suspend fun trackPage(next: String, language: String? = null): AppleCatalogResponse =
         page(next, language, TRACK_PARAMS + ("extend" to "extendedAssetUrls"))
 
-    suspend fun browse(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
+    suspend fun browse(storefront: String = catalogStorefront(), language: String? = null): AppleCatalogResponse =
         grouping("music", storefront, language)
 
     /** Public editorial radio catalogue. Personal station authentication/playback belongs to the player. */
-    suspend fun radio(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
+    suspend fun radio(storefront: String = catalogStorefront(), language: String? = null): AppleCatalogResponse =
         grouping("radio", storefront, language)
 
     private suspend fun grouping(name: String, storefront: String, language: String?): AppleCatalogResponse =
@@ -311,7 +402,7 @@ class AppleCatalogApi internal constructor(
     suspend fun editorial(
         type: Editorial,
         id: String,
-        storefront: String = prefs.storefront,
+        storefront: String = catalogStorefront(),
         language: String? = null,
     ): AppleCatalogResponse {
         val params = when (type) {
@@ -324,7 +415,7 @@ class AppleCatalogApi internal constructor(
 
     suspend fun curator(
         id: String,
-        storefront: String = prefs.storefront,
+        storefront: String = catalogStorefront(),
         language: String? = null,
     ): AppleCatalogResponse = request(catalog(storefront), CURATOR_PARAMS + mapOf(
         "ids[curators]" to segment(id), "ids[apple-curators]" to id,
@@ -334,18 +425,18 @@ class AppleCatalogApi internal constructor(
     suspend fun charts(
         genre: String = "34",
         limit: Int = SEARCH_LIMIT,
-        storefront: String = prefs.storefront,
+        storefront: String = catalogStorefront(),
         language: String? = null,
     ): AppleCatalogResponse {
         require(limit in 1..SEARCH_LIMIT)
         return request("${catalog(storefront)}/charts", CHART_PARAMS + mapOf("genre" to genre, "limit" to limit.toString()), language)
     }
 
-    suspend fun genres(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
+    suspend fun genres(storefront: String = catalogStorefront(), language: String? = null): AppleCatalogResponse =
         request("${catalog(storefront)}/genres", language = language)
 
     /** Search landing is a Web AMP recommendation feed, not the account's personal Home feed. */
-    suspend fun categories(storefront: String = prefs.storefront, language: String? = null): AppleCatalogResponse =
+    suspend fun categories(storefront: String = catalogStorefront(), language: String? = null): AppleCatalogResponse =
         request("/v1/recommendations/${country(storefront)}", CATEGORY_PARAMS, language)
     /**
      * Personal recommendations for the signed-in Apple Music account.
@@ -371,11 +462,7 @@ class AppleCatalogApi internal constructor(
         val response = try {
             request("/v1/me/recommendations", emptyMap(), null, source)
         } catch (error: AppleCatalogHttpException) {
-            throw if (error.statusCode == 401 || error.statusCode == 403) {
-                AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken, error.statusCode, error)
-            } else {
-                AppleHomeRecommendationException(AppleHomeRecommendationFailure.Http, error.statusCode, error)
-            }
+            throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.Http, error.statusCode, error)
         } catch (error: AppleAccountTokenMissingException) {
             throw AppleHomeRecommendationException(AppleHomeRecommendationFailure.MissingToken, cause = error)
         }
@@ -406,7 +493,7 @@ class AppleCatalogApi internal constructor(
 
 
     /** Unsupported selections resolve to the storefront default, not an unrelated device locale. */
-    suspend fun catalogLanguage(preferred: String? = null, storefront: String = prefs.storefront): String? {
+    suspend fun catalogLanguage(preferred: String? = null, storefront: String = catalogStorefront()): String? {
         val cc = country(storefront)
         val info = storefronts().firstOrNull { it.id == cc } ?: return null
         return preferred?.takeIf { it in info.supportedLanguageTags } ?: info.defaultLanguageTag
@@ -638,8 +725,6 @@ class AppleCatalogApi internal constructor(
                     appleCode = if (response.code in 200..299) 0 else appleCatalogErrorCode(response.body),
                     limit = limit, session = session)
             }
-            if (url.encodedPath.startsWith("/v1/me/") && (response.code == 401 || response.code == 403))
-                accountRuntime.rejectAccountToken(transport, response.code)
             if (response.code in RETRY_STATUS && attempt < 3) {
                 val retryAfter = response.retryAfter?.toLongOrNull()?.coerceIn(0, 32)?.times(1000L) ?: 0L
                 delay(maxOf(500L shl attempt++, retryAfter))
@@ -794,7 +879,15 @@ class AppleCatalogApi internal constructor(
         }
     }
 
-    internal suspend fun accountSearchStorefront(): String = withSearchAccount(route = 4) { _, storefront -> storefront }
+    internal suspend fun accountSearchStorefront(): String {
+        val key = accountRegionKey() ?: throw IOException(BackendText.appleAccountStorefrontMissing)
+        accountRegionFor().country?.let { return it }
+        return withSearchAccount(route = 4) { _, storefront ->
+            check(accountRegionKey() == key) { "runtime_session_changed" }
+            mutableAccountRegion.value = AccountRegion(key, storefront)
+            storefront
+        }
+    }
     private fun catalog(storefront: String) = "/v1/catalog/${country(storefront)}"
 
     private fun country(value: String): String {

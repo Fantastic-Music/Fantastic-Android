@@ -103,7 +103,7 @@ internal fun NowPlayingContent(
     val context = LocalContext.current
     val app = context.applicationContext as FantasticApp
     val rawTrack = state.currentTrack
-    val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val storefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
     val lyricBlur by app.prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricLayout by app.prefs.lyricLayoutState.collectAsStateWithLifecycle()
     val lyricPhraseDictionary by app.lyricPhraseDictionary.state.collectAsStateWithLifecycle()
@@ -124,7 +124,7 @@ internal fun NowPlayingContent(
         player.state.value.trackOccurrence == occurrence &&
         (if (rawTrack.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == server) && latestPane == pane &&
         (rawTrack.source != Source.Apple ||
-            (rawTrack.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry()) == requestCountry) && commitAllowed()
+            (rawTrack.country.normalizedAppleCountry() ?: app.apple.catalogStorefront().normalizedAppleCountry()) == requestCountry) && commitAllowed()
     fun panelCurrent(epoch: Int): Boolean = panel == PlayerPanel.Entities && panelEpoch == epoch && identityCurrent()
     fun commit(entity: CatalogHit, epoch: Int? = null) {
         if (!identityCurrent() || epoch != null && !panelCurrent(epoch)) return

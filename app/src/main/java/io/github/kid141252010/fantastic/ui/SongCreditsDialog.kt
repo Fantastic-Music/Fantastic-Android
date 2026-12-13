@@ -40,9 +40,8 @@ private sealed interface SongCreditsState {
 internal fun SongCreditsDialog(app: FantasticApp, hit: CatalogHit, onDismiss: () -> Unit) {
     val appleSourceIdentity = rememberAppleSourceIdentity(app, active = hit.source == Source.Apple)
     val requestIdentity = appleSourceIdentity.takeIf { hit.source == Source.Apple }
-    val country = remember(hit.source, hit.id, hit.country, hit.track?.country) {
-        hit.country.normalizedAppleCountry() ?: hit.track?.country.normalizedAppleCountry() ?: app.prefs.storefront
-    }
+    val storefront = rememberAppleCatalogStorefront(app)
+    val country = hit.country.normalizedAppleCountry() ?: hit.track?.country.normalizedAppleCountry() ?: storefront
     val credits by produceState<SongCreditsState>(SongCreditsState.Loading, hit.source, hit.id, country, requestIdentity) {
         try {
             val sections = when (hit.source) {

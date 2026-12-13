@@ -27,55 +27,44 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
-import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
-import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import java.util.Locale
 
-internal class AppleAccountRegionState {
-    var country by mutableStateOf<String?>(null)
-    var loading by mutableStateOf(false)
-    var error by mutableStateOf<String?>(null)
-    var request by mutableIntStateOf(0)
-        private set
-
-    fun retry() { request++ }
+internal class AppleAccountRegionState(
+    val country: String?,
+    val loading: Boolean,
+    val error: String?,
+    private val onRetry: () -> Unit,
+) {
+    fun retry() = onRetry()
 }
 
-/** Resolve the account default from its transport; a saved manual choice never becomes that default. */
+/** Settings and search observe the same process-owned, session-fenced account region. */
 @Composable
 internal fun rememberAppleAccountRegion(
     app: FantasticApp,
     account: AppleRuntimeSnapshot,
     active: Boolean = true,
 ): AppleAccountRegionState {
-    val result = remember(app, account) { AppleAccountRegionState() }
-    LaunchedEffect(result, active, result.request) {
-        if (!active) return@LaunchedEffect
-        if (account.login != AppleLoginState.SignedIn || account.availability != AppleRuntimeAvailability.Ready) {
-            result.error = AppText.get(R.string.settings_apple_region_account_unavailable)
-            return@LaunchedEffect
-        }
-        result.loading = true
-        result.error = null
-        try {
-            result.country = app.apple.accountSearchStorefront()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            result.country = null
-            result.error = if (BuildConfig.DEBUG) error.message else null
-            if (result.error == null) result.error = AppText.get(R.string.settings_apple_region_account_unavailable)
-        } finally {
-            result.loading = false
-        }
-    }
-    return result
+    val shared by app.apple.accountRegionState.collectAsStateWithLifecycle()
+    val region = if (shared.key == app.apple.accountRegionKey(account)) shared else app.apple.accountRegionFor(account)
+    val unavailable = app.apple.accountRegionKey(account) == null || region.failed
+    return AppleAccountRegionState(region.country, active && region.loading,
+        if (unavailable) AppText.get(R.string.settings_apple_region_account_unavailable) else null,
+        app.apple::retryAccountRegion)
+}
+
+@Composable
+internal fun rememberAppleCatalogStorefront(app: FantasticApp): String {
+    val account by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val region by app.apple.accountRegionState.collectAsStateWithLifecycle()
+    val fallback by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    return region.takeIf { it.key == app.apple.accountRegionKey(account) }?.country
+        ?: app.apple.accountRegionFor(account).country ?: fallback
 }
 
 @Composable

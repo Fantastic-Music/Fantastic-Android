@@ -140,7 +140,7 @@ fun AppShell(app: FantasticApp) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val storefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val storefront = rememberAppleCatalogStorefront(app)
     val librarySnapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val libraryAlbumEntries = remember(librarySnapshot.items) { libraryAlbums(librarySnapshot.items) }
     var librarySearchAlbum by remember { mutableStateOf<CatalogHit?>(null) }
@@ -152,7 +152,7 @@ fun AppShell(app: FantasticApp) {
     val player by playerConnection.state.collectAsStateWithLifecycle()
     val playerExpanded = player.mediaId != null && nowPlaying
     fun openCatalog(hit: CatalogHit) {
-        catalogStorefront = if (hit.source == Source.Apple) hit.country.normalizedAppleCountry() ?: app.prefs.storefront else null
+        catalogStorefront = if (hit.source == Source.Apple) hit.country.normalizedAppleCountry() ?: app.apple.catalogStorefront() else null
         catalog = hit
         catalogOpenRequest++
     }

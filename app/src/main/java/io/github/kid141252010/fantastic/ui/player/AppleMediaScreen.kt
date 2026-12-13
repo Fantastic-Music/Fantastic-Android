@@ -47,7 +47,8 @@ import kotlinx.serialization.json.contentOrNull
 @Composable
 fun AppleMediaScreen(app: FantasticApp, hit: CatalogHit, onClose: () -> Unit) {
     val appleSourceIdentity = rememberAppleSourceIdentity(app)
-    val route = remember(hit, app.prefs.storefront, appleSourceIdentity) { appleMediaRoute(hit, app.prefs.storefront) }
+    val storefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
+    val route = remember(hit, storefront, appleSourceIdentity) { appleMediaRoute(hit, storefront) }
     var showActions by remember(hit, appleSourceIdentity) { mutableStateOf(false) }
     val message = stringResource(when {
         hit.source != Source.Apple -> R.string.player_media_requires_apple

@@ -166,6 +166,17 @@ internal fun isAppleLoginStage(stage: String?, value: Int): Boolean = when (stag
 
 internal data class AppleLoginTraceEvent(val stage: String, val value: Int)
 
+internal enum class AppleLoginProgress { AwaitingCode, Submitted, SmsVerified, AccountVerified, MusicAuthorized }
+
+/** Only these non-sensitive milestones are forwarded to the release settings UI. */
+internal fun appleLoginProgress(stage: String, value: Int): AppleLoginProgress? = when (stage) {
+    "hiro_verification" -> if (value == 1) AppleLoginProgress.AwaitingCode else AppleLoginProgress.Submitted
+    "hiro_sms_verify" -> if (value == 2) AppleLoginProgress.SmsVerified else null
+    "hiro_store_login" -> if (value == 2) AppleLoginProgress.AccountVerified else null
+    "hiro_amp" -> if (value == 2) AppleLoginProgress.MusicAuthorized else null
+    else -> null
+}
+
 private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_auth_rejected", "apple_auth_flow_unavailable", "apple_login_cancelled",
     "apple_verification_invalid", "apple_auth_account_missing", "apple_login_failed",

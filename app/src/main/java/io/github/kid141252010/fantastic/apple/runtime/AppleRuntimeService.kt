@@ -183,14 +183,6 @@ class AppleRuntimeService : Service() {
         }
         override fun getRuntimeState(): Int { checkCaller(); return current().availability.wire }
         override fun sessionDiagnostics(): IntArray { checkCaller(); return recovery.diagnostics.wire() }
-        override fun rejectAccountToken(expectedEpoch: Long, expectedGeneration: Long, accountKey: String?, status: Int): String {
-            checkCaller(); require(status == 401 || status == 403)
-            return synchronized(lock) {
-                if (state.runtimeEpoch == expectedEpoch && state.loginGeneration == expectedGeneration &&
-                    !accountKey.isNullOrBlank() && state.accountKey == accountKey) invalidate(status)
-                state.publicJson()
-            }
-        }
         override fun openLease(consumer: String?): String {
             checkCaller(); require(!consumer.isNullOrBlank())
             return UUID.randomUUID().toString().also { synchronized(lock) { leases[it] = consumer } }
@@ -328,7 +320,7 @@ class AppleRuntimeService : Service() {
         next
     }
     private fun loginStage(stage: String, value: Int, g: Long) {
-        if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
+        if (!isAppleLoginStage(stage, value) || (!BuildConfig.DEBUG && appleLoginProgress(stage, value) == null)) return
         val requestId = synchronized(lock) { if (generation.get() != g || authenticating.get() != g) return; activeLoginRequest } ?: return
         val e = epoch.get()
         notifications.execute { if (generation.get() == g && !destroyed.get()) broadcast {

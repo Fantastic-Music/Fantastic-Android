@@ -147,6 +147,7 @@ class FantasticApp : Application() {
         prefs = Prefs(this)
         api = FantasticApi(prefs)
         fonts = FontRepository(this, prefs)
+        apple.startAccountRegionUpdates()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var started = 0
             override fun onActivityStarted(activity: Activity) {

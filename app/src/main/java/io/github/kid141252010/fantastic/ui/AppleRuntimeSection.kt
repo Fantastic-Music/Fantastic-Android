@@ -36,6 +36,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleChallengeKind
+import io.github.kid141252010.fantastic.apple.runtime.AppleLoginProgress
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
@@ -68,6 +69,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
     var licenseOpen by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val challenge by runtime.challenge.collectAsStateWithLifecycle()
+    val progress by runtime.loginProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     // Credentials/challenge answers deliberately never use rememberSaveable or preferences.
     var username by remember { mutableStateOf("") }
@@ -94,6 +96,10 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     accountRegion.country?.let {
                         Text(AppText.get(R.string.settings_apple_region_account, appleRegionName(it)),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (accountRegion.error != null) {
+                        Text(AppText.get(R.string.settings_apple_region_account_unavailable),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -130,7 +136,11 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 }
             }
             if (authenticating || busy) {
-                Text(AppText.get(if (loginInProgress) R.string.settings_apple_runtime_login_progress else R.string.settings_apple_runtime_action_progress),
+                Text(AppText.get(when {
+                    !loginInProgress -> R.string.settings_apple_runtime_action_progress
+                    !authenticating || challenge != null -> R.string.settings_apple_runtime_login_progress
+                    else -> progressLabel(progress) ?: R.string.settings_apple_runtime_login_progress
+                }),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (loginInProgress) TextButton(onClick = { scope.launch {
@@ -187,7 +197,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
             }) { Text(AppText.get(R.string.settings_apple_runtime_license_source)) } },
             dismissButton = { TextButton(onClick = { licenseOpen = false }) { Text(AppText.get(R.string.settings_apple_runtime_license_close)) } })
     }
-    if (BuildConfig.DEBUG) AppleLoginDiagnostics(app, state)
+    if (BuildConfig.DEBUG) AppleLoginDiagnostics(app, state, progress)
     challenge?.let { pending ->
         var values by remember(pending) { mutableStateOf(pending.fields.map { it.initialValue }) }
         var answering by remember(pending) { mutableStateOf(false) }
@@ -269,6 +279,10 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         }))
                     if (invalidCode) Text(AppText.get(R.string.settings_apple_runtime_code_six_digits),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (isVerification && !answering && !invalidCode && values[index].isNotEmpty()) {
+                        Text(AppText.get(R.string.settings_apple_runtime_code_entered),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (pending.kind == AppleChallengeKind.Verification) {
                     if (!showOptions) {
@@ -305,6 +319,15 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                     else AppText.get(R.string.settings_apple_runtime_cancel))
             } })
     }
+}
+
+private fun progressLabel(progress: AppleLoginProgress?): Int? = when (progress) {
+    AppleLoginProgress.AwaitingCode -> R.string.settings_apple_runtime_code_requested
+    AppleLoginProgress.Submitted -> R.string.settings_apple_runtime_code_submitted
+    AppleLoginProgress.SmsVerified -> R.string.settings_apple_runtime_sms_verified
+    AppleLoginProgress.AccountVerified -> R.string.settings_apple_runtime_account_verified
+    AppleLoginProgress.MusicAuthorized -> R.string.settings_apple_runtime_music_authorized
+    null -> null
 }
 
 private fun accountStateLabel(state: AppleRuntimeSnapshot): String = AppText.get(when (state.availability) {
@@ -354,7 +377,7 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
 }
 
 @Composable
-private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot) {
+private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot, progress: AppleLoginProgress?) {
     val loginTrace by app.appleRuntime.loginTrace.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     TextButton(onClick = { expanded = !expanded }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
@@ -372,11 +395,8 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
             Text(AppText.get(R.string.settings_apple_runtime_trace_title), style = MaterialTheme.typography.titleSmall)
             Text(AppText.get(R.string.settings_apple_runtime_trace_notice),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            Text(AppText.get(when {
-                loginTrace.any { it.stage == "hiro_verification" && it.value == 2 } -> R.string.settings_apple_runtime_code_submitted
-                loginTrace.any { it.stage == "hiro_verification" && it.value == 1 } -> R.string.settings_apple_runtime_code_requested
-                else -> R.string.settings_apple_runtime_code_not_requested
-            }), style = MaterialTheme.typography.bodySmall)
+            Text(AppText.get(progressLabel(progress) ?: R.string.settings_apple_runtime_code_not_requested),
+                style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
             CopyAppleLoginDiagnostics(app, R.string.settings_playback_copy)
         }

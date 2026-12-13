@@ -170,9 +170,7 @@ internal class AppleDeviceHttp(
                     httpStatus = reply.code, appleCode = if (reply.code in 200..299) 0 else appleCatalogErrorCode(reply.body),
                     session = runtime.catalogDiagnosticSession())
             }
-            if (url.encodedPath.startsWith("/v1/me/") && (reply.code == 401 || reply.code == 403)) {
-                runtime.rejectAccountToken(identity, reply.code)
-            }
+            // Personal API denials can also mean missing consent, subscription or developer authorization.
             return reply
         } finally {
             runtime.releaseLease(consumer)

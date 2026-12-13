@@ -51,11 +51,16 @@ internal class LibraryDisplay(app: FantasticApp) {
                 val track = resource.toTrack(account)
                 if (kind == "song" && track == null) continue
                 val key = LibraryKey(source, kind, id)
+                // A playlist and a library entry can carry different Apple IDs for the same catalog song.
                 entries[key] = LibraryEntry(
                     CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
                         country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
                     resource.observedAtMs,
-                    favoriteAt = if (resource.favorite) resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis() else 0,
+                    favoriteAt = when {
+                        resource.favorite -> resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis()
+                        source == Source.Apple -> entries[key]?.favoriteAt ?: 0L
+                        else -> 0L
+                    },
                 )
             }
 

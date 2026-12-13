@@ -39,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -99,7 +98,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.UUID
 
 private data class SearchTab(val kind: SearchCatalog.Kind?, @StringRes val labelRes: Int)
 private val searchTabs = listOf(
@@ -148,12 +146,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     val runtime = app.appleRuntime
     val appleAccount by runtime.state.collectAsStateWithLifecycle()
     val appleSearchActive = source == Source.Apple && !librarySelected
-    val accountConsumer = remember(runtime) { "search:${UUID.randomUUID()}" }
     val accountRegionActive = active && appleSearchActive && appleAccount.login == AppleLoginState.SignedIn
-    DisposableEffect(runtime, accountRegionActive, accountConsumer) {
-        if (accountRegionActive) runtime.retainLease(accountConsumer)
-        onDispose { if (accountRegionActive) runtime.releaseLease(accountConsumer) }
-    }
     val accountRegion = rememberAppleAccountRegion(app, appleAccount, accountRegionActive)
     val regionOverride by app.prefs.appleSearchRegionOverrideState.collectAsStateWithLifecycle()
     var regionPickerOpen by remember { mutableStateOf(false) }
@@ -378,9 +371,9 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         }
         if (term.isEmpty() && !editing && source == Source.Apple && !librarySelected) {
             Box(Modifier.weight(1f)) {
-                key(app.prefs.storefront) {
+                key(requestStorefront) {
                     AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest,
-                        onOpen = onOpen, searchLanding = true, active = active)
+                        onOpen = onOpen, searchLanding = true, active = active, searchStorefront = requestStorefront.ifEmpty { null })
                 }
             }
             return@Column

@@ -52,6 +52,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.data.AppleHomeDiagnosticSnapshot
+import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleHomeDiagnostics
 import io.github.kid141252010.fantastic.data.AppleHomeRecommendationException
 import io.github.kid141252010.fantastic.data.AppleHomeRecommendationFailure
@@ -116,27 +117,32 @@ internal fun HomeScreen(
     }
     val appleRuntime by app.appleRuntime.state.collectAsStateWithLifecycle()
     val appleSignedIn = appleRuntime.login == AppleLoginState.SignedIn && !appleRuntime.accountKey.isNullOrBlank()
-    val appleIdentity = if (appleSignedIn) "${appleRuntime.accountKey}:${appleRuntime.storefront}" else null
-    var appleFeed by remember { mutableStateOf(AppleHomeFeed()) }
-    LaunchedEffect(active, appleIdentity, appleRuntime.storefront, refresh) {
+    val accountRegion = rememberAppleAccountRegion(app, appleRuntime)
+    val appleIdentity = app.apple.accountRegionKey(appleRuntime)
+    val accountStorefront = accountRegion.country
+    var appleFeed by remember(appleIdentity) { mutableStateOf(AppleHomeFeed()) }
+    LaunchedEffect(active, appleIdentity, accountStorefront, accountRegion.loading, refresh) {
         if (!active) return@LaunchedEffect
         if (appleIdentity == null) {
             appleFeed = AppleHomeFeed()
             AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(signedOut = 1))
             return@LaunchedEffect
         }
-        if (appleFeed.identity != appleIdentity || appleFeed.storefront != appleRuntime.storefront) {
-            appleFeed = AppleHomeFeed(identity = appleIdentity, storefront = appleRuntime.storefront, loading = true)
+        if (accountRegion.loading) {
+            appleFeed = AppleHomeFeed(identity = appleIdentity, storefront = accountStorefront, loading = true)
+            return@LaunchedEffect
+        }
+        if (appleFeed.identity != appleIdentity || appleFeed.storefront != accountStorefront) {
+            appleFeed = AppleHomeFeed(identity = appleIdentity, storefront = accountStorefront, loading = true)
         } else if ((appleFeed.loaded || appleFeed.failure != null) && appleFeed.attemptedRefresh == refresh) {
             return@LaunchedEffect
         }
-        val storefront = appleRuntime.storefront
+        val storefront = accountStorefront
         val cached = appleFeed.takeIf { it.identity == appleIdentity && it.storefront == storefront }
         appleFeed = (cached ?: AppleHomeFeed(identity = appleIdentity, storefront = storefront)).copy(loading = true, failure = null, httpStatus = null)
         try {
             val hits = providerRequest(chain = 3, source = 1) { app.apple.homeRecommendations(storefront) }
-            if (app.appleRuntime.state.value.accountKey == appleRuntime.accountKey &&
-                app.appleRuntime.state.value.storefront == storefront) {
+            if (app.apple.accountRegionKey() == appleIdentity && app.apple.accountRegionFor().country == storefront) {
                 appleFeed = appleFeed.copy(hits = hits, loaded = true, loading = false, failure = null, attemptedRefresh = refresh)
                 AppleHomeDiagnostics.record(AppleHomeDiagnosticSnapshot(httpStatus = 200, successCount = hits.size))
             }
@@ -228,7 +234,7 @@ internal fun HomeScreen(
 }
 
 private data class AppleHomeFeed(
-    val identity: String? = null,
+    val identity: AppleCatalogApi.AccountRegionKey? = null,
     val storefront: String? = null,
     val hits: List<CatalogHit> = emptyList(),
     val loaded: Boolean = false,

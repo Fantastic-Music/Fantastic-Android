@@ -49,6 +49,8 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
     val state: StateFlow<AppleRuntimeSnapshot> = _state.asStateFlow()
     private val _challenge = MutableStateFlow<AppleRuntimeChallenge?>(null)
     val challenge: StateFlow<AppleRuntimeChallenge?> = _challenge.asStateFlow()
+    private val _loginProgress = MutableStateFlow<AppleLoginProgress?>(null)
+    val loginProgress = _loginProgress.asStateFlow()
     private val _loginTrace = MutableStateFlow<List<AppleLoginTraceEvent>>(emptyList())
     val loginTrace: StateFlow<List<AppleLoginTraceEvent>> = _loginTrace.asStateFlow()
     private var connection: RuntimeConnection? = null
@@ -192,14 +194,16 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             }
 
             override fun onLoginStage(stage: String?, value: Int, epoch: Long, generation: Long, requestId: String?) {
-                if (!BuildConfig.DEBUG || !isAppleLoginStage(stage, value)) return
+                if (stage == null || !isAppleLoginStage(stage, value)) return
                 synchronized(lock) {
                     if (closed || connection !== this@RuntimeConnection) return
                     val attempt = traceLogin ?: return
                     if (attempt.link.owner !== this@RuntimeConnection || attempt.requestId != requestId) return
                     val current = _state.value
                     if (current.runtimeEpoch != epoch || current.loginGeneration != generation) return
-                    appendTraceLocked(stage!!, value)
+                    if (attempt.cancelled || attempt.revision != revision.get()) return
+                    appleLoginProgress(stage, value)?.let { _loginProgress.value = it }
+                    appendTraceLocked(stage, value)
                 }
             }
         }
@@ -336,6 +340,7 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             LoginAttempt(link, UUID.randomUUID().toString(), revision.incrementAndGet()).also {
                 activeLogin = it
                 traceLogin = it
+                _loginProgress.value = null
                 _loginTrace.value = emptyList()
                 appendTraceLocked("rpc_started")
             }
@@ -526,15 +531,6 @@ internal class AppleRuntimeClient(context: Context) : AutoCloseable {
             value.loginGeneration == transport.sessionGeneration && revision.get() == transport.requestRevision) {
             "runtime_session_changed"
         }
-    }
-
-    /** Only an account-scoped response may invalidate this exact transport's persisted token. */
-    suspend fun rejectAccountToken(transport: AppleDeviceTransport, status: Int) = withRemote { link ->
-        require(status == 401 || status == 403)
-        requireCurrent(transport)
-        val result = publicRuntimeSnapshot(link.api.rejectAccountToken(transport.runtimeEpoch,
-            transport.sessionGeneration, transport.accountId, status))
-        accept(link.owner, result)
     }
 
     suspend fun playbackSession(): AppleDeviceSession = withRemote { link ->

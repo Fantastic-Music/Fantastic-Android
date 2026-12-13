@@ -201,19 +201,23 @@ internal fun CatalogDetails(
     onClose: () -> Unit,
 ) {
     val appleSourceIdentity = rememberAppleSourceIdentity(app)
-    val root = remember(source, kind, id, country, appleSourceIdentity.takeIf { source == Source.Apple }) {
+    val catalogStorefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
+    val account by app.appleRuntime.state.collectAsStateWithLifecycle()
+    val accountScope = app.apple.accountRegionKey(account).takeIf { source == Source.Apple }
+    val root = remember(source, kind, id, country, catalogStorefront, appleSourceIdentity.takeIf { source == Source.Apple }) {
         DetailTarget(source, normalizedKind(kind), id,
-            if (source == Source.Apple) country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() else null,
+            if (source == Source.Apple) country.normalizedAppleCountry() ?: catalogStorefront.normalizedAppleCountry() else null,
             appleSourceIdentity.takeIf { source == Source.Apple })
     }
-    var history by remember { mutableStateOf(listOf(DetailDestination(root))) }
+    var history by remember(accountScope) { mutableStateOf(listOf(DetailDestination(root))) }
     var handledOpenRequest by remember { mutableStateOf(openRequest) }
     if (handledOpenRequest != openRequest) {
         handledOpenRequest = openRequest
         if (root != history.last().target) history = history + DetailDestination(root)
     }
-    LaunchedEffect(appleSourceIdentity) {
-        if (history.any { it.target.source == Source.Apple && it.target.sourceIdentity != appleSourceIdentity }) {
+    LaunchedEffect(appleSourceIdentity, catalogStorefront) {
+        if (history.any { it.target.source == Source.Apple && it.target.sourceIdentity != appleSourceIdentity } ||
+            source == Source.Apple && country.normalizedAppleCountry() == null && history.first().target != root) {
             history = listOf(DetailDestination(root))
         }
     }
@@ -388,7 +392,7 @@ private fun DetailBody(
     val favoriteKeys = remember(librarySnapshot.items) {
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
-    val selectedStorefront by app.prefs.storefrontState.collectAsStateWithLifecycle()
+    val selectedStorefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
     val attemptedArtists = remember(repository) { mutableSetOf<DetailTarget>() }
     LaunchedEffect(repository, retry) {
         if (page != null) return@LaunchedEffect
@@ -1336,7 +1340,7 @@ private fun NeteaseSongControls(
 private class DetailRepository(private val app: FantasticApp, private val target: DetailTarget) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     // Keep a consistent storefront while navigating this resource's opaque pagination links.
-    private val storefront = target.country.normalizedAppleCountry() ?: app.prefs.storefront
+    private val storefront = target.country.normalizedAppleCountry() ?: app.apple.catalogStorefront()
     private var resourceCountry: String? = storefront.normalizedAppleCountry()
     private var parentAlbum: AppleCatalogResource? = null
 

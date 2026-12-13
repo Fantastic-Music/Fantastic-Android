@@ -310,6 +310,10 @@
     <string name="settings_apple_runtime_code_not_requested">本次记录尚未收到验证码请求。</string>
     <string name="settings_apple_runtime_code_requested">已收到验证码请求，尚未提交。</string>
     <string name="settings_apple_runtime_code_submitted">验证码已交给本机认证流程，不代表 Apple 已验证通过。</string>
+    <string name="settings_apple_runtime_code_entered">验证码已填好，请提交。</string>
+    <string name="settings_apple_runtime_sms_verified">短信验证码已通过，正在确认 Apple 账号。</string>
+    <string name="settings_apple_runtime_account_verified">Apple 账号验证已通过，正在获取音乐授权。</string>
+    <string name="settings_apple_runtime_music_authorized">已取得 Apple Music 授权。</string>
     <string name="settings_apple_runtime_code_six_digits">请输入 6 位数字验证码。</string>
     <string name="settings_apple_runtime_debug_details">开发者诊断（Debug）</string>
     <string name="settings_apple_region">Apple Music 搜索地区</string>

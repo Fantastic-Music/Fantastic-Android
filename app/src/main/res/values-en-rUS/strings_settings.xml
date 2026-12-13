@@ -299,6 +299,10 @@
     <string name="settings_apple_runtime_code_not_requested">No verification-code request has been recorded for this attempt.</string>
     <string name="settings_apple_runtime_code_requested">A verification code was requested and has not been submitted.</string>
     <string name="settings_apple_runtime_code_submitted">The code was handed to the isolated sign-in flow. This does not mean Apple accepted it.</string>
+    <string name="settings_apple_runtime_code_entered">Code entered. Submit to continue.</string>
+    <string name="settings_apple_runtime_sms_verified">SMS code verified. Confirming your Apple Account.</string>
+    <string name="settings_apple_runtime_account_verified">Apple Account verified. Requesting Apple Music authorization.</string>
+    <string name="settings_apple_runtime_music_authorized">Apple Music authorization received.</string>
     <string name="settings_apple_runtime_code_six_digits">Enter a six-digit verification code.</string>
     <string name="settings_apple_runtime_debug_details">Developer diagnostics (Debug)</string>
     <string name="settings_apple_region">Apple Music search region</string>
