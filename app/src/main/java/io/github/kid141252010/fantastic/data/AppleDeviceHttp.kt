@@ -70,7 +70,7 @@ internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUser
     return Request.Builder().url(url)
         .header("Authorization", "Bearer $token")
         .header("Origin", "https://music.apple.com")
-        .header("Referer", "https://music.apple.com/us/browse")
+        .header("Referer", "https://music.apple.com")
         .header("Accept", "application/json")
         .header("User-Agent", if (url.encodedPath.startsWith("/v1/me/")) "Music/5.7 Android/10" else
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
