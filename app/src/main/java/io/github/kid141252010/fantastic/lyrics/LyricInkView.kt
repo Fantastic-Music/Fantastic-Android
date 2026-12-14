@@ -259,21 +259,12 @@ internal class LyricInkView(context: Context) : View(context) {
     private var hasBackground = false
     private var backgroundVisible = false
     private var backingTargetVisible = false
-    private var backingHeightAt = 0L
+    private var backingAt = 0L
     private var backingHeightDuration = 0L
     private var backingHeightFrom = 0
-    private var backingHeightTarget = 0
-    private var backingMotionActive = false
-    private var backingMotionEnd = 0L
     private var backingAlphaFrom = 0f
-    private var backingAlphaTarget = 0f
-    private var backingAlphaAt = 0L
-    private var backingAlphaDuration = 0L
-    private var backingAlphaEntering = false
     private var backingScaleFrom = LyricMotion.backingScale
-    private var backingScaleTarget = LyricMotion.backingScale
-    private var backingScaleAt = 0L
-    private var backingScaleDuration = 0L
+    private var backingExitTravel = 0f
     private var foregroundPivotX = 0f
     private var foregroundPivotY = 0f
     private var backingPivotX = 0f
@@ -409,14 +400,7 @@ internal class LyricInkView(context: Context) : View(context) {
             backgroundVisible = hasBackground && isStatic
             backingTargetVisible = backgroundVisible
             backingHeightDuration = 0L
-            backingMotionActive = false
-            backingAlphaFrom = if (backgroundVisible) 1f else 0f
-            backingAlphaTarget = backingAlphaFrom
-            backingScaleFrom = if (backgroundVisible) 1f else LyricMotion.backingScale
-            backingScaleTarget = backingScaleFrom
-            backingAlphaDuration = 0L
-            backingScaleDuration = 0L
-            backingMotionEnd = 0L
+            backingExitTravel = 0f
             alphaDuration = 0L
         }
         if (layoutChanged) {
@@ -506,18 +490,7 @@ internal class LyricInkView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         if (width > 0 && builtWidth != width) build(width)
-        val height = if (backingHeightDuration > 0L) {
-            val fraction = LyricMotion.fraction(SystemClock.uptimeMillis() - backingHeightAt, backingHeightDuration)
-            if (fraction == 1f) {
-                backingHeightDuration = 0L
-                backingHeightFrom = backingHeightTarget
-                backingHeightTarget
-            } else {
-                val progress = LyricMotion.line.getInterpolation(fraction)
-                (backingHeightFrom + (backingHeightTarget - backingHeightFrom) * progress).roundToInt()
-            }
-        } else if (backingTargetVisible) expandedContentHeight else collapsedContentHeight
-        setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
+        setMeasuredDimension(width, resolveSize(currentBackingHeight(SystemClock.uptimeMillis()), heightMeasureSpec))
     }
 
     private fun sweepBrightEdge(row: SweepRow, feather: Float): Float =
@@ -542,6 +515,8 @@ internal class LyricInkView(context: Context) : View(context) {
         now: Long,
         focus: LyricMotion.FocusMotion,
         progress: Float,
+        focusTop: Int,
+        drawing: Boolean,
     ): Boolean {
         val state = sweepState
         if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
@@ -598,8 +573,30 @@ internal class LyricInkView(context: Context) : View(context) {
         this.emphasized = emphasized
         this.sweepActive = sourceEmphasized
 
-        // Prewarming the foreground must not expand the backing voice or consume any words.
-        setBackingVisibility(hasBackground && (isStatic || emphasized), isStatic || snap || reduceMotion, now)
+        if (hasBackground) {
+            // The layout slot is committed before the staggered row actually gets there.
+            val visualTop = top + translationY
+            val show = when {
+                isStatic -> true
+                !entering || snap || reduceMotion || focusTop < 0 -> lit
+                backingTargetVisible -> true
+                else -> drawing && progress == 1f && visualTop == focusTop.toFloat()
+            }
+            setBackingVisibility(show, isStatic || snap || reduceMotion, now)
+            if (drawing && !show && backingHeightDuration > 0L && focusTop >= 0) {
+                // Shrinking the row can rebase its top. Never reopen pixels already withdrawn.
+                val toTop = when {
+                    visualTop <= 0f -> 1f
+                    visualTop >= focusTop -> 0f
+                    else -> 1f - visualTop / focusTop
+                }
+                val travel = if (exiting) maxOf(toTop, progress) else toTop
+                if (travel > backingExitTravel) {
+                    backingExitTravel = travel
+                    invalidate()
+                }
+            }
+        }
         if (presentationChanged || oldScale != scaleTarget || oldAlpha != alphaTarget) invalidate()
         return retirementStarted || (sweepRetired && !emphasized)
     }
@@ -651,112 +648,68 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun setBackingVisibility(show: Boolean, snap: Boolean, now: Long) {
-        if (show == backingTargetVisible && (show == backgroundVisible || backingMotionActive) &&
-            (!snap || (!backingMotionActive && backingHeightDuration == 0L))) return
-        val currentHeight = currentBackingHeight(now)
-        backingTargetVisible = show
-        if (snap) {
-            backingHeightDuration = 0L
-            backingHeightFrom = if (show) expandedContentHeight else collapsedContentHeight
-            backingHeightTarget = backingHeightFrom
-            backingMotionActive = false
-            backgroundVisible = show
-            backingAlphaFrom = if (show) 1f else 0f
-            backingAlphaTarget = backingAlphaFrom
-            backingAlphaDuration = 0L
-            backingScaleFrom = if (show) 1f else LyricMotion.backingScale
-            backingScaleTarget = backingScaleFrom
-            backingScaleDuration = 0L
-            builtWidth = -1
-            updateContentDescription()
-            requestLayout()
-            invalidate()
-            return
-        }
-        backingMotionActive = true
-        if (show) {
-            val opening = !backgroundVisible
-            backingHeightFrom = currentHeight
-            backingHeightTarget = expandedContentHeight
-            backingHeightAt = now
-            backingHeightDuration = layoutMotionDuration
-            backingAlphaFrom = if (opening) 0f else currentBackingAlpha(now)
-            backingAlphaTarget = 1f
-            backingScaleFrom = if (opening) LyricMotion.backingScale else currentBackingScale(now)
-            backingScaleTarget = 1f
-            val delay = if (opening) {
-                (backingHeightDuration * LyricMotion.backingEnterDelayFraction).roundToInt().toLong()
-            } else 0L
-            backingAlphaAt = now + delay
-            backingScaleAt = backingAlphaAt
-            backingAlphaDuration = LyricMotion.backingEnterMs
-            backingScaleDuration = LyricMotion.backingEnterMs
-            backingAlphaEntering = true
-            backingMotionEnd = backingAlphaAt + backingAlphaDuration
-            if (opening) {
-                backgroundVisible = true
-                builtWidth = -1
-                updateContentDescription()
-                requestLayout()
-            }
-        } else {
-            backingHeightFrom = currentHeight
-            backingHeightTarget = collapsedContentHeight
-            backingHeightAt = now
-            backingHeightDuration = LyricMotion.backingExitScaleMs
+        if (show == backingTargetVisible && (!snap || backingHeightDuration == 0L)) return
+        // A reversal starts at the displayed height, opacity and scale of the previous transition.
+        if (!snap) {
+            backingHeightFrom = currentBackingHeight(now)
             backingAlphaFrom = currentBackingAlpha(now)
-            backingAlphaTarget = 0f
-            backingAlphaAt = now
-            backingAlphaDuration = LyricMotion.backingExitAlphaMs
-            backingAlphaEntering = false
             backingScaleFrom = currentBackingScale(now)
-            backingScaleTarget = LyricMotion.backingScale
-            backingScaleAt = now
-            backingScaleDuration = LyricMotion.backingExitScaleMs
-            backingMotionEnd = now + maxOf(backingAlphaDuration, backingScaleDuration)
         }
+        backingTargetVisible = show
+        backingAt = now
+        backingExitTravel = 0f
+        backingHeightDuration = when {
+            snap -> 0L
+            show -> layoutMotionDuration
+            else -> LyricMotion.backingExitScaleMs
+        }
+        if (show || snap) setBackgroundVisible(show)
+        requestLayout()
         invalidate()
-        postInvalidateOnAnimation()
     }
+
+    private fun setBackgroundVisible(visible: Boolean) {
+        if (backgroundVisible == visible) return
+        backgroundVisible = visible
+        builtWidth = -1
+        updateContentDescription()
+    }
+
+    private fun backingProgress(now: Long, duration: Long): Float = maxOf(
+        backingExitTravel, LyricMotion.line.getInterpolation(LyricMotion.fraction(now - backingAt, duration)),
+    )
 
     private fun currentBackingAlpha(now: Long): Float {
-        if (backingAlphaDuration == 0L) return backingAlphaTarget
-        val fraction = LyricMotion.fraction(now - backingAlphaAt, backingAlphaDuration)
-        val eased = if (backingAlphaEntering) LyricMotion.line.getInterpolation(fraction)
-            else LyricMotion.retirement.getInterpolation(fraction)
-        return backingAlphaFrom + (backingAlphaTarget - backingAlphaFrom) * eased
+        if (backingHeightDuration == 0L) return if (backingTargetVisible) 1f else 0f
+        if (backingTargetVisible) {
+            return backingAlphaFrom + (1f - backingAlphaFrom) * backingProgress(now, LyricMotion.backingEnterMs)
+        }
+        val fade = LyricMotion.retirement.getInterpolation(LyricMotion.fraction(now - backingAt, LyricMotion.backingExitAlphaMs))
+        return backingAlphaFrom * (1f - maxOf(fade, backingExitTravel))
     }
 
-    private fun currentBackingScale(now: Long): Float = if (backingScaleDuration == 0L) backingScaleTarget else
-        backingScaleFrom + (backingScaleTarget - backingScaleFrom) * LyricMotion.line.getInterpolation(
-            LyricMotion.fraction(now - backingScaleAt, backingScaleDuration))
+    private fun currentBackingScale(now: Long): Float {
+        val target = if (backingTargetVisible) 1f else LyricMotion.backingScale
+        if (backingHeightDuration == 0L) return target
+        val duration = if (backingTargetVisible) LyricMotion.backingEnterMs else LyricMotion.backingExitScaleMs
+        return backingScaleFrom + (target - backingScaleFrom) * backingProgress(now, duration)
+    }
+
     private fun currentBackingHeight(now: Long): Int {
-        if (backingHeightDuration <= 0L) {
-            return if (backingTargetVisible) expandedContentHeight else collapsedContentHeight
-        }
-        val fraction = LyricMotion.fraction(now - backingHeightAt, backingHeightDuration)
-        val progress = LyricMotion.line.getInterpolation(fraction)
-        return (backingHeightFrom + (backingHeightTarget - backingHeightFrom) * progress).roundToInt()
+        val target = if (backingTargetVisible) expandedContentHeight else collapsedContentHeight
+        if (backingHeightDuration == 0L) return target
+        return (backingHeightFrom + (target - backingHeightFrom) * backingProgress(now, backingHeightDuration)).roundToInt()
     }
 
     private fun updateBackingMotion(now: Long) {
-        if (!backingMotionActive || now < backingMotionEnd) return
-        backingMotionActive = false
-        backingAlphaFrom = if (backingTargetVisible) 1f else 0f
-        backingAlphaTarget = backingAlphaFrom
-        backingAlphaDuration = 0L
-        backingScaleFrom = if (backingTargetVisible) 1f else LyricMotion.backingScale
-        backingScaleTarget = backingScaleFrom
-        backingScaleDuration = 0L
-        if (!backingTargetVisible && backgroundVisible) {
+        if (backingHeightDuration == 0L) return
+        val duration = if (backingTargetVisible) maxOf(backingHeightDuration, LyricMotion.backingEnterMs)
+            else maxOf(backingHeightDuration, LyricMotion.backingExitAlphaMs)
+        if (backingExitTravel >= 1f || now - backingAt >= duration) {
             backingHeightDuration = 0L
-            backingHeightFrom = collapsedContentHeight
-            backingHeightTarget = collapsedContentHeight
-            backgroundVisible = false
-            builtWidth = -1
-            updateContentDescription()
-            requestLayout()
+            setBackgroundVisible(backingTargetVisible)
         }
+        requestLayout()
     }
 
     private fun currentScale(now: Long): Float {
@@ -1400,9 +1353,6 @@ internal class LyricInkView(context: Context) : View(context) {
             addVoice(model.background, backing = true, displayAgentName = true)
             (y + bottomPadding).roundToInt()
         } else collapsedContentHeight
-        if (backingHeightDuration > 0L) {
-            backingHeightTarget = if (backingTargetVisible) expandedContentHeight else collapsedContentHeight
-        }
         for (group in groups) group.glyphs.sortBy { it.index }
         var naturalEnd = Long.MIN_VALUE
         for (index in sweepRows.indices) {
@@ -1605,7 +1555,6 @@ internal class LyricInkView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         updateBackingMotion(now)
         val animatingBackingHeight = backingHeightDuration > 0L
-        if (animatingBackingHeight) requestLayout()
         val backingAlpha = currentBackingAlpha(now)
         val backingScale = currentBackingScale(now)
         val ink = currentAlpha(now)
@@ -1720,7 +1669,7 @@ internal class LyricInkView(context: Context) : View(context) {
         if (returningLift && !hasReturningLift) resetWordLift()
         if (!reduceMotion && (hasReturningLift || animatingBackingHeight ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
-                (alphaDuration > 0L && now < alphaAt + alphaDuration) || backingMotionActive)) postInvalidateOnAnimation()
+                (alphaDuration > 0L && now < alphaAt + alphaDuration))) postInvalidateOnAnimation()
     }
 
     private fun paintBand(

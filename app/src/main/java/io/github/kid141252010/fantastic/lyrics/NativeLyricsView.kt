@@ -1045,6 +1045,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val retirementStarted = view.setLinePresentation(
             emphasized, sourceEmphasized, snap || !animate, now, focus, moveProgress(view, row),
+            focusTop = if (userOwnsList()) NO_POSITION else paddingTop,
+            drawing = !isComputingLayout,
         )
         if (emphasized) {
             if (row.retiring) {
