@@ -1657,7 +1657,7 @@ internal class LyricInkView(context: Context) : View(context) {
         if (returningLift && !hasReturningLift) resetWordLift()
         if (!reduceMotion && (hasReturningLift || animatingBackingHeight ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
-                (alphaDuration > 0L && now < alphaAt + alphaDuration) || backingMotionActive)) {
+                (alphaDuration > 0L && now < alphaAt + alphaDuration))) {
             postInvalidateOnAnimation()
             // During pause HWUI can refresh just this child's display list, skipping dispatchDraw.
             if (highlight != null) (parent as? NativeLyricsView)?.postInvalidateOnAnimation()
