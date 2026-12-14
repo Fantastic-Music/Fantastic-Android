@@ -48,7 +48,7 @@ internal object LyricMotion {
     const val lineAlphaEnterDelayMs = 250L
     const val lineAlphaEnterMs = 250L
     const val lineAlphaExitMs = 150L
-    const val backingEnterMs = 500L // scale + alpha
+    const val backingEnterMs = 500L // Independent backing height, scale and alpha.
     const val backingExitScaleMs = 500L
     const val backingExitAlphaMs = 250L
     const val backingScale = .9f

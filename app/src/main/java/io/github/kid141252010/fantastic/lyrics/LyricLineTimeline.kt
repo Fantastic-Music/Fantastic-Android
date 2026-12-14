@@ -116,24 +116,14 @@ internal class LyricLineTimeline(
 
     fun contains(index: Int): Boolean = accepted[index]
 
-    // A voice that continues past the incoming onset still owns its own visual emphasis.
-    fun yieldsTo(index: Int, incoming: Int): Boolean = ends[index] <= begins[incoming]
+    // Prewarming the next ordinary row must not dim the last singer in an overlap.
+    fun yieldsTo(index: Int, incoming: Int): Boolean =
+        ends[index] <= begins[incoming] && !(overlaps[index] && accepted[index])
 
     fun beforeOnset(index: Int, position: Long): Boolean = position < begins[index]
 
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
-
-    /** Find the ordinary successor whose planned arrival closes this overlap cluster. */
-    private fun nextIndependentArrival(groupIndex: Int, frameMs: Long): Long? {
-        if (groupIndex < 0) return null
-        for (index in groupIndex + 1 until groups.size) {
-            val group = groups[index]
-            if (group.natural) return null
-            if (!group.joinsOverlap) return group.arrival(frameMs)
-        }
-        return null
-    }
 
     /** Only an ordinary gap with time to spare before the outgoing row's stagger can hold focus. */
     fun holdsPresentationFocus(index: Int, position: Long, frameMs: Long, firstVisible: Int): Boolean {
@@ -211,6 +201,7 @@ internal class LyricLineTimeline(
         val handoff = !sourceOnly && anchor >= 0 && firstSinging >= 0 && firstSinging != anchor &&
             begins[firstSinging] < ends[anchor] && begins[anchor] < ends[firstSinging]
 
+        // An incoming ordinary row may take over a running spring without waiting for it to settle.
         // An onset inside another voice is a membership event, not a prewarm target.
         var next = anchorGroup
         while (next + 1 < groups.size) {
@@ -241,12 +232,10 @@ internal class LyricLineTimeline(
         anchor = target
         duration = durations[target]
         if (overlapMove) {
-            // Keep overlap retargets on the ordinary successor's planned arrival when possible.
+            // A handoff is local to the departing row, regardless of how long the ensemble continues.
             moveStartsAt = minOf(ends[previousAnchor], position)
             moveEarliestAt = moveStartsAt
-            val nextArrival = nextIndependentArrival(groupOf[target], frameMs)
-            moveArrivesAt = nextArrival?.takeIf { it > moveStartsAt } ?: moveStartsAt + duration
-            duration = moveArrivesAt - moveStartsAt
+            moveArrivesAt = moveStartsAt + duration
             moveStartsNaturally = false
         } else {
             moveStartsAt = start(group, frameMs)
