@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -81,6 +82,7 @@ internal fun NowPlayingContent(
     lyrics: LyricsController,
     library: MusicLibrary,
     fullVisible: Boolean,
+    fullyExpanded: Boolean,
     contentFade: Modifier,
     sheetDragModifier: Modifier,
     sheetNestedScroll: NestedScrollConnection,
@@ -239,6 +241,7 @@ internal fun NowPlayingContent(
                 ) { target ->
                     val activePane = target == pane
                     val interactive = fullVisible && activePane && panel == null
+                    val paneSettled = transition.currentState == EnterExitState.Visible && !transition.isRunning
                     BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (target == PlayerPane.Queue) 32.5.dp else 32.dp)
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
                         val inset = maxHeight * PlayerControlsHeight
@@ -282,6 +285,7 @@ internal fun NowPlayingContent(
                                 lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
                                 translation, pronunciation,
                                 annotations.translation, annotations.pronunciation, onTranslationChange, onPronunciationChange,
+                                hdrPaneVisible = fullyExpanded && interactive && paneSettled && !lyricCandidateSheetVisible,
                                 blur = lyricBlur,
                                 layoutOptions = lyricLayout,
                                 phraseDictionary = lyricPhraseDictionary,

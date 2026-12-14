@@ -5,7 +5,6 @@ import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 import io.github.kid141252010.fantastic.fonts.FontSnapshot
 
-import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -21,6 +20,7 @@ import android.util.Log
 import android.util.SparseBooleanArray
 import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -70,26 +70,53 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
     }
     private val ink = InkAdapter()
-    private var hdr: LyricHdr? = null
+    private var hdr: LyricHdrOverlay? = null
+    private var hdrUnavailable = false
+    internal var hdrPaneVisible = false
+        set(value) {
+            if (field == value) return
+            field = value
+            updateHdr()
+        }
     internal var hdrEnabled = false
         set(value) {
             field = value
             updateHdr()
         }
 
-    private fun updateHdr() {
-        val enabled = hdrEnabled && isAttachedToWindow && isHardwareAccelerated &&
-            song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true && display?.isHdr == true
-        if (enabled == (hdr != null)) return
+    private fun updateHdr(visible: Boolean = canRunPlaybackFrames()) {
+        if (Build.VERSION.SDK_INT < 34) return
+        val enabled = hdrEnabled && hdrPaneVisible && visible && isHardwareAccelerated &&
+            width > 0 && height > 0 && song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true &&
+            display?.isHdr == true
+        if (!enabled) hdrUnavailable = false
+        if (hdrUnavailable || enabled == (hdr != null)) return
         if (enabled) {
-            if (Build.VERSION.SDK_INT < 34) return
-            val window = (context as? Activity)?.window ?: return
-            hdr = LyricHdr(window)
+            hdr = try {
+                LyricHdrOverlay(this)
+            } catch (error: Surface.OutOfResourcesException) {
+                Log.w("FantasticLyrics", "HDR layer allocation failed, using SDR", error)
+                hdrUnavailable = true
+                return
+            }
         } else {
-            hdr?.close()
-            hdr = null
+            releaseHdr()
+            return
         }
-        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr
+        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr?.paint
+        invalidate()
+    }
+
+    internal fun disableHdrLayer() {
+        hdrUnavailable = true
+        releaseHdr()
+    }
+
+    private fun releaseHdr() {
+        if (hdr == null) return
+        hdr?.close()
+        hdr = null
+        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = null
     }
 
     private val viewportCompositePaint = Paint().apply {
@@ -330,6 +357,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     fun setSong(value: LyricSong?) {
         generation++
+        if (Build.VERSION.SDK_INT >= 34) hdr?.clear()
         cancelBlurRestore()
         cancelFollowRestore()
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
@@ -619,6 +647,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
+        updateHdr(isVisible && canRunPlaybackFrames())
         if (isVisible && canRunPlaybackFrames()) {
             updateFramePeriod()
             updatePosition(force = true)
@@ -785,6 +814,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        releaseHdr()
+        hdrUnavailable = false
+        updateHdr()
         updateViewport()
         if (selected != NO_POSITION && mayMoveList()) layout.scrollToPositionWithOffset(selected, 0)
     }
@@ -798,6 +830,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fading)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bottomFading)
             canvas.restoreToCount(layer)
+        }
+        if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated && blurEffects != null) {
+            hdr?.draw(fading, bottomFading, blurEffects)
         }
         if (blurAnimating && isAttachedToWindow) postInvalidateOnAnimation()
     }
@@ -1488,7 +1523,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
 
         override fun onViewAttachedToWindow(holder: ViewHolder) {
-            (holder.itemView as LyricInkView).hdr = hdr
+            (holder.itemView as LyricInkView).hdr = hdr?.paint
         }
 
         override fun onViewDetachedFromWindow(holder: ViewHolder) {

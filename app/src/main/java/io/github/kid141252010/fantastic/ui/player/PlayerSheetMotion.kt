@@ -1075,6 +1075,7 @@ internal fun PlayerSheetHost(
                     lyrics = lyrics,
                     library = library,
                     fullVisible = fullVisible,
+                    fullyExpanded = frame.progress == 1f,
                     contentFade = contentFade,
                     sheetDragModifier = fullDragModifier,
                     sheetNestedScroll = sheetNestedScroll,
