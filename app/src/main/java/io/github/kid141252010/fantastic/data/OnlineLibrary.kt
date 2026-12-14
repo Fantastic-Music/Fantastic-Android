@@ -752,13 +752,25 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
     val librarySongs = if (addPlaylistSongs) songs else songs.filter {
         it.libraryMember || it.favorite || it.remoteId !in allPlaylistSongs
     }
-    val artistIds = librarySongs.flatMapTo(hashSetOf()) { it.artistIds + it.artistId + it.catalogArtistId }
+    val likedArtistsOnly = account.source == Source.QQ
+    val artistIds = hashSetOf<String>()
+    for (song in librarySongs) {
+        if (likedArtistsOnly && !song.favorite) continue
+        artistIds.addAll(song.artistIds)
+        artistIds.add(song.artistId)
+        artistIds.add(song.catalogArtistId)
+    }
     val albumIds = librarySongs.flatMapTo(hashSetOf()) { listOf(it.albumId, it.catalogAlbumId) }
     val visible = candidates.filter { resource -> when (resource.kind) {
         OnlineResourceKind.Song -> false
         OnlineResourceKind.Playlist -> resource.remoteId in playlists
-        OnlineResourceKind.Artist -> scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(artistIds) ||
-            scope.type == OnlineSyncScopeType.Artists && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
+        OnlineResourceKind.Artist -> if (likedArtistsOnly) {
+            // Older mirrors may also contain followed artists unrelated to any visible liked song.
+            resource.matches(artistIds)
+        } else {
+            scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(artistIds) ||
+                scope.type == OnlineSyncScopeType.Artists && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
+        }
         OnlineResourceKind.Album -> scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(albumIds) ||
             scope.type == OnlineSyncScopeType.Albums && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
     } } + librarySongs

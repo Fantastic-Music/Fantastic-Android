@@ -979,10 +979,6 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val collected = libraryPages(account, "music.musicasset.PlaylistFavRead", "CgiGetPlaylistFavInfo", "v_list",
             base = buildJsonObject { put("uin", euin) }).map { playlistSummary(it, account, owned = false) }
         if (collected.map { it.tid }.distinct().size != collected.size) incompleteLibrary()
-        stage(OnlineLibraryStage.Artists)
-        val followed = libraryPages(account, "music.concern.RelationList", "GetFollowSingerList", "List",
-            "Total", "HasMore", "From", "Size", buildJsonObject { put("HostUin", euin) })
-        if (followed.map { it.text("MID") }.distinct().size != followed.size) incompleteLibrary()
         stage(OnlineLibraryStage.Albums)
         val albums = libraryPages(account, "music.musicasset.AlbumFavRead", "CgiGetAlbumFavInfo", "v_list",
             base = buildJsonObject { put("euin", euin) })
@@ -1001,13 +997,15 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         fun addSong(value: JsonObject, favorite: Boolean, member: Boolean): OnlineLibraryResource {
             val song = librarySong(value, account, favorite, member)
             if (keepSong(song)) {
-                val old = resources[song.key]
-                resources[song.key] = song.copy(favorite = favorite || old?.favorite == true,
-                    libraryMember = member || old?.libraryMember == true)
-                for ((index, id) in song.artistIds.withIndex()) {
-                    val artist = OnlineLibraryResource(OnlineResourceKind.Artist, id,
-                        title = song.artistNames[index], artwork = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$id.jpg")
-                    resources.putIfAbsent(artist.key, artist)
+                // Keep the liked version's full credits when another playlist or album repeats the song.
+                val key = song.key
+                if (favorite || resources[key]?.favorite != true) resources[key] = song
+                if (favorite) {
+                    for ((index, id) in song.artistIds.withIndex()) {
+                        val artist = OnlineLibraryResource(OnlineResourceKind.Artist, id,
+                            title = song.artistNames[index], artwork = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$id.jpg")
+                        resources.putIfAbsent(artist.key, artist)
+                    }
                 }
                 if (song.albumId.isNotEmpty() && song.album.isNotBlank()) {
                     val album = OnlineLibraryResource(OnlineResourceKind.Album, song.albumId, title = song.album,
@@ -1018,17 +1016,6 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 if (resources.size > LIBRARY_LIMIT) incompleteLibrary()
             }
             return song
-        }
-        stage(OnlineLibraryStage.Artists)
-        for (artist in followed) {
-            val mid = artist.text("MID").takeIf(::songMid) ?: throw protocolError()
-            if (!artist.libraryFlag("IsFollow")) incompleteLibrary()
-            if (scope.type != OnlineSyncScopeType.Playlists && scope.type != OnlineSyncScopeType.Songs &&
-                scope.type != OnlineSyncScopeType.Albums && selected(OnlineResourceKind.Artist, mid, true)) {
-                val card = OnlineLibraryResource(OnlineResourceKind.Artist, mid, title = artist.libraryText("Name"),
-                    artwork = artworkUrl(artist.text("AvatarUrl"))?.takeIf { it.length <= 2000 }, favorite = true)
-                resources[card.key] = card
-            }
         }
         stage(OnlineLibraryStage.PlaylistSongs)
         val playlists = linkedMapOf<Long, LibraryPlaylist>()
@@ -1054,8 +1041,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val songs = libraryPlaylistSongs(account, playlist, euin, stage)
             stage(OnlineLibraryStage.PlaylistTrack)
             val added = ArrayList<OnlinePlaylistOccurrence>()
+            val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
             for ((position, raw) in songs.withIndex()) {
-                val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
                 val song = addSong(raw, favorite = isLiked, member = isLiked)
                 if (keepSong(song)) added += OnlinePlaylistOccurrence(playlist.id, "${playlist.id}:$position", song.remoteId, position)
             }

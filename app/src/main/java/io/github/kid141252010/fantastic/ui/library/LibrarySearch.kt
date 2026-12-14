@@ -28,6 +28,8 @@ internal fun searchLibrary(snapshot: MusicLibrarySnapshot, query: String): List<
     }
     songs.forEach { entry ->
         val track = entry.hit.track ?: return@forEach
+        // QQ's online artist entries already include every singer credited on liked songs.
+        if (track.source == Source.QQ && track.providerAccountId != null) return@forEach
         if (track.artistId.isNotBlank() && track.artistId != "0" && validCatalogId(track.source, "artist", track.artistId)) {
             val key = track.source to track.artistId
             artists.putIfAbsent(key, CatalogHit(track.source, "artist", track.artistId,
