@@ -1022,6 +1022,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // 移除通知之后、布局趟之前，下标可能已经指向相邻行；按稳定 id 复核。
             if (getChildViewHolder(view).itemId != row.id.toLong()) continue
             updateInk(view, row, snap, now)
+            view.updateBackingRoom(getChildAt(i + 1))
             val visualTop = view.top + view.translationY
             if (visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
                 val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
@@ -1229,7 +1230,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             row.moveSnapshot = moveLayout + 1L
             row.moveVisualTop = visualTop
             if (row.id == departingId && child is LyricInkView && child.backingSpaceToRelease > 0) {
-                // Only the visible backing adds travel. A reserved but still clipped slot does not.
+                // Only the expanded share of the reserved slot contributes to travel.
                 val visible = child.visibleContentHeight(lastClockSampleAt)
                 val extra = child.backingSpaceToRelease - (child.height - visible)
                 if (extra > 0) {
