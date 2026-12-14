@@ -53,6 +53,11 @@ internal object LyricMotion {
     const val backingExitAlphaMs = 250L
     const val backingScale = .9f
     const val interludeMinimum = 7000L
+    private const val dotPulseMs = 4000L
+    const val dotGrowMs = 550L
+    const val dotFadeMs = 250L
+    const val dotExitMs = dotGrowMs + dotFadeMs
+    val dotRowExitMs = maxOf(scaleExitDelayMs + scaleExitMs, lineAlphaEnterMs)
     const val normalScale = .98f
     const val blurTransitionMs = 300L
     const val followRestoreMs = 2_500L
@@ -302,11 +307,8 @@ internal object LyricMotion {
         .994f, .996f, .998f, .999f, .9995f, 1f,
     )
 
-    fun dotScale(elapsed: Long, duration: Long): Float {
-        val cycles = duration / 4000
-        if (cycles == 0L) return 1f
-        val period = duration / cycles
-        val index = (elapsed.coerceAtLeast(0) % period).toFloat() / period * pulse.lastIndex
+    fun dotScale(elapsed: Long): Float {
+        val index = (elapsed.coerceAtLeast(0L) % dotPulseMs).toFloat() / dotPulseMs * pulse.lastIndex
         val lower = index.toInt().coerceAtMost(pulse.lastIndex - 1)
         val sample = pulse[lower] + (pulse[lower + 1] - pulse[lower]) * (index - lower)
         return 1f + .4f * minOf(sample, 1f - sample)

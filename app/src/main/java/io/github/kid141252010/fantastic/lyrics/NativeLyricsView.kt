@@ -1048,15 +1048,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (presentationLayoutReady()) snapScaleChanges = false
     }
 
-    /**
-     * 呼吸点自身的退场（放大后缩至 .5 并淡出）占 250ms，行级退场与它同时开始，
-     * 两者都恰好在间奏窗口结束时播完，行随之移除。
-     */
-    private val dotsExitLead = LyricMotion.lineAlphaEnterMs
-
-    /** 呼吸点行复用歌词行的入场与退场：准备点之前不可见，窗口结束前完成退场。 */
-    private fun dotsPresented(row: Row): Boolean =
-        currentTime >= row.presentationAt && currentTime < row.end - dotsExitLead
+    /** Reserve the longer of the two row exits. Reduced motion keeps the original fade cutoff. */
+    private fun dotsPresented(row: Row): Boolean {
+        val lead = if (animate) LyricMotion.dotRowExitMs else LyricMotion.lineAlphaEnterMs
+        return currentTime >= row.presentationAt && currentTime < row.end - lead
+    }
 
     /** Publish a playback destination only when layout commits it, not while the move is queued. */
     private fun setMotionFocus(index: Int) {
@@ -1104,6 +1100,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             !overlapHandoff && motionFocus != NO_POSITION && row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
             else -> LyricMotion.FocusMotion.NONE
         }
+        if (row.dots) {
+            view.interludeStart = row.begin
+            view.interludeEnd = row.end
+        }
         val retirementStarted = view.setLinePresentation(
             emphasized, sourceEmphasized, snap || !animate, now, focus, moveProgress(view, row),
             focusTop = if (userOwnsList()) NO_POSITION else paddingTop,
@@ -1117,10 +1117,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         } else if (retirementStarted && !row.retiring) {
             row.retiring = true
             blurTargetsDirty = true
-        }
-        if (row.dots) {
-            view.interludeStart = row.begin
-            view.interludeEnd = row.end
         }
         if (paintChanged) view.invalidate()
     }

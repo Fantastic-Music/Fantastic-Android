@@ -193,10 +193,11 @@ internal class LyricInkView(context: Context) : View(context) {
         }
     }
     private class SweepRow(
-        val x: Float, val width: Float, val rtl: Boolean, val pronunciation: Boolean = false,
+        val x: Float, val width: Float, val rtl: Boolean, val readingLine: Int = -1,
         val ruby: Boolean = false,
         val backing: Boolean = false,
     ) {
+        val pronunciation get() = readingLine >= 0
         val sweeps = ArrayList<Sweep>()
         var frontier = if (rtl) width else 0f
         var completedAt = Long.MAX_VALUE
@@ -594,7 +595,9 @@ internal class LyricInkView(context: Context) : View(context) {
         val ink = if (lit) 1f else 0f
         if (!exiting || snap || reduceMotion) exitPosition = Long.MIN_VALUE
         if (!entering || snap || reduceMotion) followingEnter = false
-        if (snap || reduceMotion) {
+        if (interlude && !reduceMotion && interludeEnd - position <= LyricMotion.dotRowExitMs) {
+            exitDots(now, snap || !scaleInitialized)
+        } else if (snap || reduceMotion) {
             resetWordLift()
             scaleFrom = target
             scaleTarget = target
@@ -657,6 +660,24 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         if (presentationChanged || oldScale != scaleTarget || oldAlpha != alphaTarget) invalidate()
         return retirementStarted || (sweepRetired && !emphasized)
+    }
+
+    private fun exitDots(now: Long, snap: Boolean) {
+        // Backdate a late frame to the natural boundary. Let a running fade finish during pause.
+        val end = now + (interludeEnd - position)
+        if (snap || emphasized) {
+            scaleFrom = if (snap) 1f else currentScale(now)
+            alphaFrom = if (snap) 1f else currentAlpha(now)
+            scaleTarget = LyricMotion.normalScale
+            alphaTarget = 0f
+            scaleDuration = LyricMotion.scaleExitMs
+            alphaDuration = LyricMotion.lineAlphaEnterMs
+            scaleAt = end - scaleDuration
+            alphaAt = end - alphaDuration
+        } else {
+            scaleAt = minOf(scaleAt, end - scaleDuration)
+            alphaAt = minOf(alphaAt, end - alphaDuration)
+        }
     }
 
     private fun updateEmphasis(entering: Boolean, progress: Float, singing: Boolean, now: Long) {
@@ -1026,6 +1047,23 @@ internal class LyricInkView(context: Context) : View(context) {
         return result
     }
 
+    /** Columns are in physical order. A single mask works only if every reading advances in that order. */
+    private fun sharedReadingSweep(
+        row: Array<SpanColumn>, x: Float, width: Float, backing: Boolean, line: Int,
+    ): SweepRow? {
+        var previous = -1
+        var rtl = false
+        for (column in row) {
+            val layout = column.reading ?: continue
+            val direction = layout.getParagraphDirection(0) == Layout.DIR_RIGHT_TO_LEFT
+            if (previous >= 0 && (direction != rtl || (column.tokenIndex < previous) != rtl)) return null
+            previous = column.tokenIndex
+            rtl = direction
+        }
+        if (previous < 0) return null
+        return SweepRow(x, width, rtl, readingLine = line, backing = backing).also { sweepRows += it }
+    }
+
     private fun addTimedVoice(
         tokens: List<LyricToken>, size: Float, backing: Boolean, duetRightAligned: Boolean?,
         x: Float, top: Float, available: Int, paired: Boolean, animated: Boolean,
@@ -1231,23 +1269,23 @@ internal class LyricInkView(context: Context) : View(context) {
             val readingBaseline = row.maxOf { it.reading?.getLineBaseline(0) ?: 0 }
             val mainSweep = SweepRow(x, available.toFloat(), bidi.baseLevel == 1, backing = backing)
             if (animated) sweepRows += mainSweep
-            val readingText = if (paired) buildString { for (column in row) append(column.token.pronunciation) } else ""
-            val readingRtl = paired && Bidi(readingText, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1
-            val readingSweep = if (animated && row.any { it.reading != null }) {
-                SweepRow(x, available.toFloat(), readingRtl, pronunciation = true, backing = backing).also { sweepRows += it }
-            } else null
+            val readingSweep = if (paired) sharedReadingSweep(row, x, available.toFloat(), backing, rowIndex) else null
             val readingDescent = row.maxOf { it.reading?.let { layout -> layout.height - layout.getLineBaseline(0) } ?: 0 }
             val lastOffset = columns[end - 1].offset
             for (column in row) {
                 val rightToLeft = bidi.getLevelAt(column.offset) % 2 != 0
                 val gap = if (column.offset == lastOffset) 0f else column.gap
                 if (rightToLeft) left += gap
-                fun addCell(layout: StaticLayout, baseline: Float, sweep: SweepRow): Block {
-                    val reading = sweep.pronunciation
+                fun addCell(layout: StaticLayout, baseline: Float, shared: SweepRow?): Block {
+                    val reading = layout === column.reading
                     val readingInset = if (reading) (if (rightToLeft) column.readingGap else -column.readingGap) / 2f else 0f
                     val cellLeft = left + if (column.ruby.isNotEmpty()) {
                         (column.mainOffset + if (reading) column.baseCenter - layout.width / 2f + readingInset else 0f) * column.scale
                     } else if (rightToLeft) column.width - layout.width * column.scale else 0f
+                    // Conflicting reading directions keep their paired column and an independent feather.
+                    val sweep = shared ?: SweepRow(cellLeft, layout.width * column.scale,
+                        layout.getParagraphDirection(0) == Layout.DIR_RIGHT_TO_LEFT,
+                        readingLine = rowIndex, backing = backing).also { sweepRows += it }
                     val block = Block(layout.text.toString(), layout.paint, layout, cellLeft,
                         baseline - layout.getLineBaseline(0), scaleX = column.scale, rightAligned = rightAligned).apply {
                         this.backing = backing
@@ -1268,7 +1306,7 @@ internal class LyricInkView(context: Context) : View(context) {
                         var totalAdvance = 0f
                         for (advance in advances) totalAdvance += advance
                         val sign = if (sweep.rtl) -1f else 1f
-                        val origin = cellLeft - x + if (sweep.rtl) layout.width * column.scale else 0f
+                        val origin = cellLeft - sweep.x + if (sweep.rtl) layout.width * column.scale else 0f
                         var consumed = 0f
                         for (i in block.bands.indices) {
                             val bandRow = block.bands[i].sweepRow
@@ -1286,7 +1324,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     addRubyCells(column, mainBlock, left, y + rubyBaseline, backing, rightAligned, animated)
                 }
                 blocks += mainBlock
-                if (readingSweep != null) column.reading?.let {
+                column.reading?.let {
                     blocks += addCell(it, y + rubyHeight + mainBaseline + mainDescent + readingBaseline, readingSweep)
                 }
                 left += column.width + if (rightToLeft) 0f else gap
@@ -1541,7 +1579,7 @@ internal class LyricInkView(context: Context) : View(context) {
         var index = 0
         for (row in 0 until layout.lineCount) {
             val bandRow = if (row == 0) sweep else SweepRow(
-                sweep.x, sweep.width, sweep.rtl, sweep.pronunciation, ruby = sweep.ruby, backing = sweep.backing,
+                sweep.x, sweep.width, sweep.rtl, sweep.readingLine, ruby = sweep.ruby, backing = sweep.backing,
             )
                 .also { sweepRows += it }
             val band = Band(layout.getLineTop(row).toFloat(), layout.getLineBottom(row).toFloat(),
@@ -1621,19 +1659,26 @@ internal class LyricInkView(context: Context) : View(context) {
         if (voiceEnd == Long.MIN_VALUE) return
         var mainHandoff = Long.MAX_VALUE
         var readingHandoff = Long.MAX_VALUE
+        var readingLine = -1
+        var nextReadingHandoff = Long.MAX_VALUE
         for (index in sweepRows.lastIndex downTo firstRow) {
             val row = sweepRows[index]
             if (row.ruby) {
                 row.completedAt = row.sweeps.maxOfOrNull { maxOf(it.token.begin, it.token.end) } ?: Long.MAX_VALUE
                 continue
             }
+            // Independent columns on one physical line cannot clear each other in visual order.
+            if (row.pronunciation && row.readingLine != readingLine) {
+                readingLine = row.readingLine
+                readingHandoff = nextReadingHandoff
+            }
             val handoff = if (row.pronunciation) readingHandoff else mainHandoff
-            var nextHandoff = handoff
+            var nextHandoff = if (row.pronunciation) nextReadingHandoff else mainHandoff
             for (sweep in row.sweeps) {
                 if (sweep.clearsPreviousRows) nextHandoff = minOf(nextHandoff, sweep.token.begin)
             }
             row.completedAt = minOf(handoff, voiceEnd)
-            if (row.pronunciation) readingHandoff = nextHandoff else mainHandoff = nextHandoff
+            if (row.pronunciation) nextReadingHandoff = nextHandoff else mainHandoff = nextHandoff
         }
     }
 
@@ -1772,8 +1817,8 @@ internal class LyricInkView(context: Context) : View(context) {
         var hasReturningLift = false
         for (blockIndex in blocks.indices) {
             val block = blocks[blockIndex]
-            if (highlight != null && (block.translation || block.pronunciation || block.ruby ||
-                    block.writerCredit || block.attribution || block.agentName)) continue
+            if (highlight != null && (block.translation || (block.pronunciation && block.bands.isEmpty()) ||
+                    block.ruby || block.writerCredit || block.attribution || block.agentName)) continue
             if (block.backing) {
                 if (!backgroundVisible || backingAlpha <= 0f) continue
                 if (!drawingBacking) {
@@ -1808,13 +1853,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 val alpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    // Whole-line annotations stay at rest; paired readings use timed glyph bands.
-                    block.translation || block.pronunciation -> when {
-                        isStatic && block.translation -> LyricMotion.legacyTranslationAlpha
-                        isStatic -> 204
-                        else -> LyricMotion.waiting
-                    }
-                    block.agentName -> when {
+                    block.pronunciation -> if (isStatic) 204 else LyricMotion.waiting
+                    block.translation || block.agentName -> when {
                         isStatic -> LyricMotion.legacyTranslationAlpha
                         isWord -> LyricMotion.waiting
                         else -> 255
@@ -1950,19 +1990,21 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun drawDots(canvas: Canvas, now: Long) {
-        val duration = (interludeEnd - interludeStart - 800L).coerceAtLeast(1)
+        val duration = interludeEnd - interludeStart - LyricMotion.dotExitMs
         val time = position - interludeStart
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
         val pivot = if (rtl) width - dp(32f) else dp(32f)
         val sign = if (rtl) -1f else 1f
-        var scale = if (reduceMotion) 1f else LyricMotion.dotScale(time, duration)
+        // Freeze the last pulse sample at the exit boundary, even mid-cycle.
+        var scale = if (reduceMotion) 1f else LyricMotion.dotScale(minOf(time, duration))
         var opacity = 1f
         if (!reduceMotion && time >= duration) {
-            // 退出整体提前 200ms，使放大与淡出恰好在间奏窗口结束时播完，行可以随之移除。
-            val p = LyricMotion.emphasis.getInterpolation(LyricMotion.fraction(time - duration, 550))
+            val elapsed = time - duration
+            val p = LyricMotion.emphasis.getInterpolation(LyricMotion.fraction(elapsed, LyricMotion.dotGrowMs))
             scale += (1.2f - scale) * p
-            if (time >= duration + 550) {
-                val exit = LyricMotion.dotExit.getInterpolation(LyricMotion.fraction(time - duration - 550, 250))
+            if (elapsed >= LyricMotion.dotGrowMs) {
+                val exit = LyricMotion.dotExit.getInterpolation(
+                    LyricMotion.fraction(elapsed - LyricMotion.dotGrowMs, LyricMotion.dotFadeMs))
                 scale = 1.2f - .7f * exit
                 opacity = 1f - exit
             }

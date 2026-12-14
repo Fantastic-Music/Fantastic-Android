@@ -5,16 +5,11 @@ import io.github.kid141252010.fantastic.localization.AppText
 import androidx.compose.ui.res.stringResource
 
 import android.content.res.ColorStateList
-import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.accessibility.AccessibilityManager
 import android.widget.ProgressBar
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -31,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -71,10 +68,9 @@ private enum class CoverSlot { DragRegion, MetadataProbe, Metadata, Artwork, Con
 
 private enum class LyricsControlsMode { Shown, HiddenByScroll, HiddenByTimeout }
 
-private val ControlsFadeIn = fadeIn(tween(500, easing = Easing { it * it }))
-private val ControlsFadeOut = fadeOut(tween(500, easing = Easing { 1f - (1f - it) * (1f - it) }))
-private val ControlsMaskFade = tween<Float>(500,
-    easing = Easing(AccelerateDecelerateInterpolator()::getInterpolation))
+private const val ControlsFadeMs = 500
+private val ControlsFadeIn = tween<Float>(ControlsFadeMs, easing = Easing { it * it })
+private val ControlsFadeOut = tween<Float>(ControlsFadeMs, easing = Easing { 1f - (1f - it) * (1f - it) })
 
 /** The square fits between the 24dp guides and the title's −44dp barrier. */
 @Composable
@@ -215,10 +211,12 @@ internal fun LyricsPlayerPane(
     var headerHeight by remember { mutableIntStateOf(0) }
     val touchExploration = touchExplorationActive()
     val controlsVisible = controlsMode == LyricsControlsMode.Shown || status != LyricsController.Status.Ready || touchExploration
-    val controlsTransition = updateTransition(controlsVisible, label = "Lyrics controls")
-    val controlsMaskVisibility by controlsTransition.animateFloat(
-        transitionSpec = { ControlsMaskFade }, label = "Lyrics bottom fade",
-    ) { visible -> if (visible) 1f else 0f }
+    val controlsProgress by animateFloatAsState(
+        targetValue = if (controlsVisible) 1f else 0f,
+        animationSpec = if (controlsVisible) ControlsFadeIn else ControlsFadeOut,
+        label = "Lyrics controls and bottom fade",
+    )
+    val controlsHaveOpacity by remember { derivedStateOf { controlsProgress > 0f } }
     val onLyricsScroll: (() -> Unit)? = remember(interactive, touchExploration, mediaId) {
         if (interactive && !touchExploration) ({ controlsMode = LyricsControlsMode.HiddenByScroll }) else null
     }
@@ -269,7 +267,7 @@ internal fun LyricsPlayerPane(
                                 if (!interactive) view.stopNestedScroll(ViewCompat.TYPE_TOUCH)
                                 view.isNestedScrollingEnabled = interactive
                             }
-                            view.setControlsInset(controlInsetPx, controlsMaskVisibility)
+                            view.setControlsInset(controlInsetPx, controlsProgress)
                             view.onUserScroll = onLyricsScroll
                             // Only timeout-hidden transport takes priority over taps inside the transport's own area.
                             // After user scrolling, the same tap may reveal transport without blocking the row.
@@ -305,18 +303,21 @@ internal fun LyricsPlayerPane(
                 }
             }
         }
-        controlsTransition.AnimatedVisibility(visible = { it },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(controlsHeight),
-            enter = ControlsFadeIn, exit = ControlsFadeOut) {
-            controls(Modifier.fillMaxSize().panelTouchBoundary())
+        val showControls = controlsVisible || controlsHaveOpacity
+        if (showControls) {
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(controlsHeight)
+                .graphicsLayer { alpha = controlsProgress }) {
+                controls(Modifier.fillMaxSize().panelTouchBoundary())
+            }
         }
         val showAnnotations = translationAvailable || pronunciationAvailable
         val showCandidates = status == LyricsController.Status.Ready
-        controlsTransition.AnimatedVisibility(visible = { it && (showAnnotations || showCandidates) },
-            modifier = Modifier.align(Alignment.BottomStart).padding(bottom = controlsHeight + 27.dp).then(contentFade),
-            enter = ControlsFadeIn, exit = ControlsFadeOut) {
-            // 注解入口与歌词来源入口并排，起点与底边间距沿用既有布局。
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        if (showControls && (showAnnotations || showCandidates)) {
+            Row(
+                modifier = Modifier.align(Alignment.BottomStart).padding(bottom = controlsHeight + 27.dp)
+                    .then(contentFade).graphicsLayer { alpha = controlsProgress },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 if (showAnnotations) {
                     LyricsAnnotationLauncher(
                         translation = translation,
