@@ -115,7 +115,7 @@ internal object LyricMotion {
         // A height change must not apply the new destination retroactively to elapsed frames.
         private fun refit(top: Float, now: Long, end: Long) {
             sampleSpring(now)
-            progressFrom = progress(position - target)
+            progressFrom = progress(position)
             startSpring(top, now, end)
         }
 
@@ -171,11 +171,11 @@ internal object LyricMotion {
             return nextStart != Long.MAX_VALUE || (now < endAt && offset != 0.0)
         }
 
-        /** Use the displayed translation, including ordering constraints, not the layout slot alone. */
-        fun progress(translation: Float): Float = when {
+        // A collapsing backing can still occupy layout space above the playback slot.
+        fun progress(visualTop: Float): Float = when {
             nextStart != Long.MAX_VALUE -> 0f
             offset == 0.0 -> 1f
-            else -> progressFrom + (1f - progressFrom) * (1f - translation / offset.toFloat()).coerceIn(0f, 1f)
+            else -> progressFrom + (1f - progressFrom) * (1f - (visualTop - target) / offset.toFloat()).coerceIn(0f, 1f)
         }
 
         private fun beginNext() {

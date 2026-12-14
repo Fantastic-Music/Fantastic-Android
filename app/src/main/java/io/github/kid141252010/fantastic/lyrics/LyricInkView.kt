@@ -288,6 +288,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var backingScaleFrom = LyricMotion.backingScale
     private var backingEnterTravel = -1f
     private var backingExitTravel = 0f
+    private var fixedBackingSlot = false
     private var foregroundPivotX = 0f
     private var foregroundPivotY = 0f
     private var backingPivotX = 0f
@@ -430,6 +431,7 @@ internal class LyricInkView(context: Context) : View(context) {
             backingHeightDuration = 0L
             backingEnterTravel = -1f
             backingExitTravel = 0f
+            fixedBackingSlot = false
             alphaDuration = 0L
         }
         if (layoutChanged) {
@@ -490,7 +492,8 @@ internal class LyricInkView(context: Context) : View(context) {
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val inset = pressInsetFor(width)
-            touchActivationAllowed = event.x >= inset && event.x < width - inset
+            touchActivationAllowed = event.x >= inset && event.x < width - inset &&
+                (!fixedBackingSlot || event.y < visibleContentHeight(SystemClock.uptimeMillis()))
         }
         if (event.actionMasked == MotionEvent.ACTION_UP &&
             event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
@@ -519,7 +522,9 @@ internal class LyricInkView(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         if (width > 0 && builtWidth != width) build(width)
-        setMeasuredDimension(width, resolveSize(currentBackingHeight(SystemClock.uptimeMillis()), heightMeasureSpec))
+        val contentHeight = if (fixedBackingSlot) expandedContentHeight else currentBackingHeight(SystemClock.uptimeMillis())
+        setMeasuredDimension(width, resolveSize(contentHeight, heightMeasureSpec))
+        if (backingEnterTravel == 0f && backingAlphaFrom == 0f) backingHeightFrom = collapsedContentHeight
     }
 
     private fun sweepBrightEdge(row: SweepRow, feather: Float): Float =
@@ -610,16 +615,17 @@ internal class LyricInkView(context: Context) : View(context) {
             val visualTop = top + translationY
             val follow = entering && !isStatic && !snap && !reduceMotion && focusTop >= 0
             if (follow) {
-                // Layout can also commit a new motion sample after measurement.
+                // The row spring is sampled once before drawing, including its stagger.
                 if (drawing && visualTop >= focusTop && (progress < 1f || visualTop == focusTop.toFloat())) {
                     followBackingEnter(progress, now)
                 }
             } else {
                 val show = isStatic || lit
                 setBackingVisibility(show, isStatic || snap || reduceMotion || (show && backingEnterTravel >= 0f), now)
+                if (exiting && backingHeightDuration > 0L) fixedBackingSlot = true
             }
             if (drawing && !backingTargetVisible && backingHeightDuration > 0L && focusTop >= 0) {
-                // Shrinking the row can rebase its top. Never reopen pixels already withdrawn.
+                // Never reopen pixels already withdrawn, even if a new target interrupts the exit.
                 val toTop = when {
                     visualTop <= 0f -> 1f
                     visualTop >= focusTop -> 0f
@@ -690,7 +696,26 @@ internal class LyricInkView(context: Context) : View(context) {
         scaleTarget = minOf(scaleTarget, scaleFrom + (LyricMotion.normalScale - scaleFrom) * progress)
     }
 
-    fun followBackingEnter(progress: Float, now: Long) {
+    // Keep space for the complete drawing while only the visible part of the backing changes.
+    // Upper rows aim at the collapsed position from the first frame of a handoff.
+    val backingSpaceToRelease: Int
+        get() = if (hasBackground && backgroundVisible) (height - collapsedContentHeight).coerceAtLeast(0) else 0
+
+    fun visibleContentHeight(now: Long): Int =
+        if (fixedBackingSlot) currentBackingHeight(now).coerceAtMost(height) else height
+
+    fun prepareBackingEnter(now: Long, overlap: Boolean) {
+        if (!hasBackground || isStatic || fixedBackingSlot) return
+        if (!backingTargetVisible) {
+            if (overlap) return
+            setBackingVisibility(true, false, now)
+            backingEnterTravel = 0f
+        } else if (backingHeightDuration == 0L) return
+        fixedBackingSlot = true
+        if (!isLayoutRequested) requestLayout()
+    }
+
+    private fun followBackingEnter(progress: Float, now: Long) {
         if (!hasBackground || isStatic || reduceMotion || progress <= 0f || progress <= backingEnterTravel) return
         if (backingTargetVisible && backingHeightDuration == 0L) return
         if (progress == 1f) {
@@ -706,7 +731,7 @@ internal class LyricInkView(context: Context) : View(context) {
             } else setBackingVisibility(true, false, now)
         }
         backingEnterTravel = progress
-        if (!isLayoutRequested && currentBackingHeight(now) != height) requestLayout()
+        fixedBackingSlot = true
         invalidate()
     }
 
@@ -722,13 +747,17 @@ internal class LyricInkView(context: Context) : View(context) {
         backingAt = now
         backingEnterTravel = -1f
         backingExitTravel = 0f
+        fixedBackingSlot = false
         backingHeightDuration = when {
             snap -> 0L
             show -> layoutMotionDuration
             else -> LyricMotion.backingExitScaleMs
         }
-        if (show || snap) setBackgroundVisible(show)
-        requestLayout()
+        if (show || snap) {
+            val rebuild = show != backgroundVisible
+            setBackgroundVisible(show)
+            if (rebuild || currentBackingHeight(now) != height) requestLayout()
+        }
         invalidate()
     }
 
@@ -772,9 +801,10 @@ internal class LyricInkView(context: Context) : View(context) {
             else maxOf(backingHeightDuration, LyricMotion.backingExitAlphaMs)
         if (backingExitTravel >= 1f || now - backingAt >= duration) {
             backingHeightDuration = 0L
+            fixedBackingSlot = false
             setBackgroundVisible(backingTargetVisible)
-        }
-        requestLayout()
+            requestLayout()
+        } else if (!fixedBackingSlot && currentBackingHeight(now) != height) requestLayout()
     }
 
     private fun currentScale(now: Long): Float {
@@ -1624,6 +1654,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         updateBackingMotion(now)
         val animatingBackingHeight = backingHeightDuration > 0L
+        val clipHeight = visibleContentHeight(now)
         val backingAlpha = currentBackingAlpha(now)
         val backingScale = currentBackingScale(now)
         val ink = currentAlpha(now)
@@ -1662,7 +1693,7 @@ internal class LyricInkView(context: Context) : View(context) {
             wordLiftTime = if (isWord && sweepActive && !reduceMotion && ink > 0f) wordLiftClock else Long.MIN_VALUE
         }
         val scale = if (isStatic) 1f else currentScale(now)
-        val hasReturningLift = drawBlocks(canvas, scale, ink, backingAlpha, backingScale, animatingBackingHeight,
+        val hasReturningLift = drawBlocks(canvas, scale, ink, backingAlpha, backingScale, clipHeight,
             returningLift, remaining, settledBelowPx, null)
         val highlight = hdr
         if (highlight != null && canvas.isHardwareAccelerated && ink > 0f && !isStatic && line != null &&
@@ -1674,7 +1705,7 @@ internal class LyricInkView(context: Context) : View(context) {
             node.setPosition(0, 0, width, height)
             val recording = node.beginRecording()
             try {
-                drawBlocks(recording, scale, ink, backingAlpha, backingScale, animatingBackingHeight,
+                drawBlocks(recording, scale, ink, backingAlpha, backingScale, clipHeight,
                     returningLift, remaining, settledBelowPx, highlight)
             } finally {
                 node.endRecording()
@@ -1692,7 +1723,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun drawBlocks(
         canvas: Canvas, scale: Float, ink: Float, backingAlpha: Float, backingScale: Float,
-        animatingBackingHeight: Boolean, returningLift: Boolean, remaining: Float, settledBelowPx: Float,
+        clipHeight: Int, returningLift: Boolean, remaining: Float, settledBelowPx: Float,
         highlight: LyricHdr?,
     ): Boolean {
         val saved = canvas.save()
@@ -1711,10 +1742,9 @@ internal class LyricInkView(context: Context) : View(context) {
                     // Native karaoke voices are siblings; backing clip/alpha stay in row coordinates.
                     if (wordContainerMode) canvas.restoreToCount(foregroundSaved)
                     drawingBacking = true
-                    // Clip expanding and collapsing backing content to its current animated row height.
-                    if (animatingBackingHeight) canvas.clipRect(0, 0, width, height)
+                    if (backingHeightDuration > 0L) canvas.clipRect(0, 0, width, clipHeight)
                     // j0 fades the contiguous backing blocks as one group, including masks and annotations.
-                    if (backingAlpha < 1f) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(),
+                    if (backingAlpha < 1f) canvas.saveLayerAlpha(0f, 0f, width.toFloat(), clipHeight.toFloat(),
                         (255 * backingAlpha).roundToInt())
                     if (wordContainerMode) canvas.scale(backingScale, backingScale, backingPivotX, backingPivotY)
                 }
