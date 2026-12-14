@@ -124,6 +124,17 @@ internal class LyricLineTimeline(
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
 
+    /** Find the ordinary successor whose planned arrival closes this overlap cluster. */
+    private fun nextIndependentArrival(groupIndex: Int, frameMs: Long): Long? {
+        if (groupIndex < 0) return null
+        for (index in groupIndex + 1 until groups.size) {
+            val group = groups[index]
+            if (group.natural) return null
+            if (!group.joinsOverlap) return group.arrival(frameMs)
+        }
+        return null
+    }
+
     /** Only an ordinary gap with time to spare before the outgoing row's stagger can hold focus. */
     fun holdsPresentationFocus(index: Int, position: Long, frameMs: Long, firstVisible: Int): Boolean {
         if (lastSinging >= 0 || position < ends[index] || naturalEnd[index] || overlaps[index]) return false
@@ -206,7 +217,7 @@ internal class LyricLineTimeline(
             val group = groups[next + 1]
             if (position < group.begin) {
                 if (sourceOnly || group.natural || group.joinsOverlap || frameMs == 0L ||
-                    firstSinging != lastSinging || handoff || (overlapMove && position < moveArrivesAt)) break
+                    firstSinging != lastSinging || handoff) break
                 val stagger = LyricMotion.stagger(minOf(0, firstVisible - group.anchor))
                 if (position < maxOf(group.earliest(frameMs), start(group, frameMs) + stagger)) break
             }
@@ -230,10 +241,12 @@ internal class LyricLineTimeline(
         anchor = target
         duration = durations[target]
         if (overlapMove) {
-            // Clamp negative stagger and avoid replaying the survivor's original onset.
+            // Keep overlap retargets on the ordinary successor's planned arrival when possible.
             moveStartsAt = minOf(ends[previousAnchor], position)
             moveEarliestAt = moveStartsAt
-            moveArrivesAt = moveStartsAt + duration
+            val nextArrival = nextIndependentArrival(groupOf[target], frameMs)
+            moveArrivesAt = nextArrival?.takeIf { it > moveStartsAt } ?: moveStartsAt + duration
+            duration = moveArrivesAt - moveStartsAt
             moveStartsNaturally = false
         } else {
             moveStartsAt = start(group, frameMs)
