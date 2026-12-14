@@ -83,6 +83,7 @@ internal object LyricMotion {
         private var velocity = 0.0
         private var target = 0f
         private var offset = 0.0
+        private var backingShare = 0.0
         private var progressFrom = 0f
         private var initialVelocity = 0.0
         private var stiffness = 0.0
@@ -91,12 +92,14 @@ internal object LyricMotion {
         private var nextTarget = 0f
         private var nextStart = Long.MAX_VALUE
         private var nextEnd = 0L
+        private var nextBackingShare = 0.0
 
         fun reset(visualTop: Float) {
             target = visualTop
             position = visualTop
             velocity = 0.0
             offset = 0.0
+            backingShare = 0.0
             progressFrom = 0f
             startAt = Long.MIN_VALUE
             endAt = Long.MIN_VALUE
@@ -141,7 +144,7 @@ internal object LyricMotion {
         }
 
         fun retarget(
-            top: Float, visualTop: Float, start: Long, end: Long, now: Long,
+            top: Float, visualTop: Float, start: Long, end: Long, now: Long, backingShare: Double,
             keepEarlierStart: Boolean, replacePendingTiming: Boolean,
         ) {
             if (nextStart != Long.MAX_VALUE && nextTarget == top) {
@@ -156,12 +159,14 @@ internal object LyricMotion {
             if (handoff <= now) {
                 // Preserve the actual screen position captured before RecyclerView reflowed the row.
                 position = visualTop
+                this.backingShare = backingShare
                 startSpring(top, now, end)
                 progressFrom = 0f
             } else {
                 nextTarget = top
                 nextStart = handoff
                 nextEnd = end
+                nextBackingShare = backingShare
             }
         }
 
@@ -181,6 +186,7 @@ internal object LyricMotion {
         private fun beginNext() {
             val start = maxOf(nextStart, startAt)
             sampleSpring(start)
+            backingShare = nextBackingShare
             startSpring(nextTarget, start, nextEnd)
             progressFrom = 0f
             nextStart = Long.MAX_VALUE
@@ -195,9 +201,11 @@ internal object LyricMotion {
             target = top
         }
 
-        // Keep the inherited velocity. Increase damping only if it would cross the new target.
+        // Only the spring carries the inherited velocity. Bound it against its own distance.
+        private val springOffset: Double get() = offset * (1.0 - backingShare)
+
         private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else
-            maxOf(lineSettle / (endAt - startAt), -initialVelocity / offset)
+            maxOf(lineSettle / (endAt - startAt), -initialVelocity / springOffset)
 
         private fun sampleSpring(now: Long) {
             if (now >= endAt || offset == 0.0) {
@@ -211,10 +219,22 @@ internal object LyricMotion {
             val tail = ((1.0 / stiffness) - remaining).coerceAtLeast(0.0) / remaining
             val time = elapsed + tail * tail * remaining
             val decay = exp(-stiffness * time)
-            val slope = initialVelocity + stiffness * offset
-            val displacement = offset + slope * time
-            position = (target + displacement * decay).toFloat()
+            val spring = springOffset
+            val slope = initialVelocity + stiffness * spring
+            val displacement = spring + slope * time
+            var distance = displacement * decay
             velocity = (slope - stiffness * displacement) * decay * (1.0 + tail * (2.0 + tail))
+            if (backingShare > 0.0) {
+                // Spread the extra travel over the whole interval with zero speed at both ends.
+                // All staggered rows share this profile so the rows below do not catch the anchor.
+                val duration = (endAt - startAt).toDouble()
+                val u = elapsed / duration
+                val rest = remaining / duration
+                val backing = offset - spring
+                distance += backing * rest * rest * (1.0 + 2.0 * u)
+                velocity -= backing * 6.0 * u * rest / duration
+            }
+            position = (target + distance).toFloat()
         }
     }
 

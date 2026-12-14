@@ -199,6 +199,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var pendingEarliestAt = 0L
     private var pendingPlaybackMove = false
     private var pendingStaggerFrom = NO_POSITION
+    private var pendingBackingShare = 0.0
     private var snapToSelection = false
     private var pendingResize = false
     private object AnnotationChange
@@ -957,7 +958,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     val addedGap = if (gap != null && firstVisibleLyric >= gap.gapBeforeOrdinal) 1 else 0
                     val staggerFrom = if (playbackMove == null || firstVisibleLyric == Int.MAX_VALUE) selected else
                         minOf(selected, firstVisibleLyric + addedGap)
-                    moveTo(selected, snap, playbackMove, staggerFrom)
+                    val departingId = if (playbackMove != null && selectionChanged && !topologyReflow &&
+                        selectedId < displayed[selected].id) selectedId else NO_POSITION
+                    moveTo(selected, snap, playbackMove, staggerFrom, departingId)
                 }
                 snapScaleChanges = snapScaleChanges || snap || !animate
             }
@@ -1214,8 +1217,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun rowFor(child: View): Row? = rows.getOrNull(getChildViewHolder(child).itemId.toInt() - 1)
 
     /** Save screen coordinates before RecyclerView can consume the scroll during measure. */
-    private fun captureMoveLayout() {
+    private fun captureMoveLayout(departingId: Int = NO_POSITION) {
         if (pendingMovePosition != NO_POSITION || pendingResize) return
+        pendingBackingShare = 0.0
         var top = 0f
         var bottom = height.toFloat()
         for (i in 0 until childCount) {
@@ -1224,6 +1228,15 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val visualTop = child.top + child.translationY
             row.moveSnapshot = moveLayout + 1L
             row.moveVisualTop = visualTop
+            if (row.id == departingId && child is LyricInkView && child.backingSpaceToRelease > 0) {
+                // Only the visible backing adds travel. A reserved but still clipped slot does not.
+                val visible = child.visibleContentHeight(lastClockSampleAt)
+                val extra = child.backingSpaceToRelease - (child.height - visible)
+                if (extra > 0) {
+                    val pitch = visible + (child.layoutParams as LayoutParams).bottomMargin
+                    pendingBackingShare = extra.toDouble() / pitch
+                }
+            }
             if (!movesRunning || row.moveLayout != moveLayout) row.move.reset(visualTop)
             val visualBottom = visualTop + child.height
             // Ignore prior extra-layout children when sizing the retained layout envelope.
@@ -1274,10 +1287,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         applyLineMoves(lastClockSampleAt, currentTime)
     }
 
-    private fun moveTo(position: Int, snap: Boolean, playbackMove: LyricLineTimeline?, staggerFrom: Int) {
+    private fun moveTo(position: Int, snap: Boolean, playbackMove: LyricLineTimeline?, staggerFrom: Int, departingId: Int) {
         val useMotion = animate && !snap && isLaidOut && isAttachedToWindow
         if (useMotion) {
-            captureMoveLayout()
+            captureMoveLayout(departingId)
             pendingResize = false
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
@@ -1377,6 +1390,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val pivot = if (position != NO_POSITION) position else selected
         val staggerFrom = if (scheduledMove) pendingStaggerFrom else if (first == NO_POSITION) pivot else first
+        val backingShare = if (scheduledMove) pendingBackingShare else 0.0
         // The old row keeps its drawing bounds until its backing disappears. Remove that
         // space from each destination above the pivot, including the retiring row itself.
         var releasedSpace = 0
@@ -1395,8 +1409,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
                 val start = pendingMoveAt + stagger
                 val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
-                row.move.retarget(top, visualTop, start, end, now, keepEarlierStart = scheduledMove && p > pivot,
-                    replacePendingTiming = !scheduledMove)
+                row.move.retarget(top, visualTop, start, end, now, backingShare,
+                    keepEarlierStart = scheduledMove && p > pivot, replacePendingTiming = !scheduledMove)
             } else if (row.moveLayout == moveLayout - 1L) {
                 row.move.rebase(top, now)
             } else {
