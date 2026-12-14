@@ -608,11 +608,17 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         val ink = if (singing) 1f else 0f
         if (alphaTarget == ink) return
+        // The word mask already controls how much of the line is lit on the first frame.
+        if (singing && isWord && !interlude) {
+            alphaTarget = ink
+            alphaDuration = 0L
+            return
+        }
         alphaFrom = currentAlpha(now)
         alphaTarget = ink
         alphaAt = now + when {
             !singing -> LyricMotion.lineAlphaExitDelayMs
-            isWord -> LyricMotion.wordAlphaEnterDelayMs
+            isWord -> 0L
             else -> LyricMotion.lineAlphaEnterDelayMs
         }
         alphaDuration = if (singing || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
