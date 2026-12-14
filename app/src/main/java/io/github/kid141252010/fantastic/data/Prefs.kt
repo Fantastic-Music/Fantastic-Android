@@ -97,6 +97,8 @@ class Prefs(context: Context) {
             .coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET),
     ))
     internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
+    private val _lyricHdrState = MutableStateFlow(sp.getBoolean("lyricHdrEnabled", false))
+    internal val lyricHdrState = _lyricHdrState.asStateFlow()
     private val _lyricLayoutState = MutableStateFlow(LyricLayoutOptions(
         minimumFillPercent = sp.getInt("lyricMinimumFillPercent", LyricLayoutOptions.DEFAULT_FILL_PERCENT)
             .coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT),
@@ -148,6 +150,14 @@ class Prefs(context: Context) {
                 putInt("lyricBlurRadiusOffsetPx", normalized.radiusOffsetPx)
             }
             _lyricBlurState.value = normalized
+        }
+
+    internal var lyricHdrEnabled: Boolean
+        get() = _lyricHdrState.value
+        set(value) {
+            if (value == _lyricHdrState.value) return
+            sp.edit { putBoolean("lyricHdrEnabled", value) }
+            _lyricHdrState.value = value
         }
 
     internal var lyricLayout: LyricLayoutOptions

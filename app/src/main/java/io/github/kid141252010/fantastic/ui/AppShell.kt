@@ -193,6 +193,13 @@ fun AppShell(app: FantasticApp) {
     val haze = remember { HazeState() }
     val hasTrack = player.mediaId != null
     if (playerExpanded && playerPane == PlayerPane.Lyrics && !settings && appleMedia == null && !glassSheetState.value) {
+        val hdrEnabled by app.prefs.lyricHdrState.collectAsStateWithLifecycle()
+        if (hdrEnabled && lyricsStatus == LyricsController.Status.Ready) {
+            LifecycleResumeEffect(lyrics) {
+                lyrics.hdrEnabled = true
+                onPauseOrDispose { lyrics.hdrEnabled = false }
+            }
+        }
         val view = LocalView.current
         LifecycleResumeEffect(view) {
             val previouslyKeptOn = view.keepScreenOn

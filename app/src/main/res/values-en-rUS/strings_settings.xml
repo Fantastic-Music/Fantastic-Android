@@ -142,6 +142,9 @@
     <string name="settings_lyric_blur_android_requirement">Requires Android 12 or later; saved preferences are retained</string>
     <string name="settings_lyric_blur_offset">Blur Strength Offset</string>
     <string name="settings_lyric_blur_offset_a11y">Lyric blur strength offset (pixels)</string>
+    <string name="settings_lyric_hdr">HDR Lyric Highlights (Experimental)</string>
+    <string name="settings_lyric_hdr_summary">Brighten lyrics as they are sung. The effect varies with screen brightness and may use more power.</string>
+    <string name="settings_lyric_hdr_requirement">Requires Android 14 or later and an HDR display</string>
     <string name="settings_lyric_reject_pinyin">Reject Pinyin</string>
     <string name="settings_lyric_reject_pinyin_summary">Hide Chinese Pinyin transliteration</string>
     <string name="settings_provider_accounts">Music Accounts</string>

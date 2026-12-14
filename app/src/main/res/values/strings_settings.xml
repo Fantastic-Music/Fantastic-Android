@@ -142,6 +142,9 @@
     <string name="settings_lyric_blur_android_requirement">需要 Android 12 或更高版本；已保存的偏好会保留</string>
     <string name="settings_lyric_blur_offset">模糊强度偏移</string>
     <string name="settings_lyric_blur_offset_a11y">歌词模糊强度偏移（像素）</string>
+    <string name="settings_lyric_hdr">HDR 歌词高光（实验性）</string>
+    <string name="settings_lyric_hdr_summary">让唱到的歌词更亮，效果随屏幕亮度变化，可能增加耗电</string>
+    <string name="settings_lyric_hdr_requirement">需要 Android 14 或更高版本和支持 HDR 的屏幕</string>
     <string name="settings_lyric_reject_pinyin">拒绝胎教</string>
     <string name="settings_lyric_reject_pinyin_summary">屏蔽汉语拼音</string>
     <string name="settings_provider_accounts">音乐平台账号</string>
