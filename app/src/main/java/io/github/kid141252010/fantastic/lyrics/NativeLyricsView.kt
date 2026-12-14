@@ -963,9 +963,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val seekReplacesMove = explicitJump && (movesRunning || pendingMovePosition != NO_POSITION || pendingResize)
                 if (topologyReflow || snap || seekReplacesMove ||
                     (pendingMovePosition != selected && (selectionChanged || !aligned))) {
-                    val playbackMove = if (playing && !explicitJump && !returnMovePending && target?.lyric != null &&
-                        (selectionChanged || topologyReflow || moveNeedsRecovery ||
-                            (timeline != null && currentTime < timeline.moveStartsAt))) timeline else null
+                    val playbackMove = if (
+                        playing && !explicitJump && !returnMovePending && target?.lyric != null &&
+                            (selectionChanged || topologyReflow || moveNeedsRecovery ||
+                                (timeline != null && (currentTime < timeline.moveStartsAt || timeline.overlapMove)))
+                    ) timeline else null
                     val addedGap = if (gap != null && firstVisibleLyric >= gap.gapBeforeOrdinal) 1 else 0
                     val staggerFrom = if (playbackMove == null || firstVisibleLyric == Int.MAX_VALUE) selected else
                         minOf(selected, firstVisibleLyric + addedGap)
@@ -1281,6 +1283,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         pendingMoveAt = timeline.moveStartsAt
         pendingArrivalAt = timeline.moveArrivesAt
         pendingEarliestAt = timeline.moveEarliestAt
+        pendingMoveDuration = (pendingArrivalAt - maxOf(currentTime, pendingMoveAt)).coerceAtLeast(maxOf(frameMs, 1L))
     }
 
     private fun playbackStagger(position: Int, pivot: Int, first: Int, start: Long, earliest: Long): Long =
@@ -1306,10 +1309,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             pendingResize = false
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
-            val prewarm = playbackMove?.takeUnless { it.moveStartsNaturally || it.overlapMove }
-            pendingPlaybackMove = prewarm != null
+            val playbackSchedule = playbackMove?.takeUnless { it.moveStartsNaturally }
+            pendingPlaybackMove = playbackSchedule != null
             pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
-            if (prewarm != null) setPlaybackMoveTimes(prewarm)
+            if (playbackSchedule != null) setPlaybackMoveTimes(playbackSchedule)
             if (playbackMove != null && !snapScaleChanges) {
                 val incoming = findViewHolderForItemId(displayed[position].id.toLong())?.itemView as? LyricInkView
                 incoming?.prepareBackingEnter(lastClockSampleAt, playbackMove.overlapMove)
@@ -1358,23 +1361,27 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val destination = if (scheduledMove) displayed.getOrNull(position)?.lyricIndex else null
             setMotionFocus(destination ?: NO_POSITION)
         }
-        val prewarming = scheduledMove && pendingPlaybackMove
+        val playbackScheduled = scheduledMove && pendingPlaybackMove
         // A geometry-only pass must place rows at the frame already sampled by playbackFrame.
         val frameAt = if (managed) SystemClock.uptimeMillis() else lastClockSampleAt
         val sourceTime = when {
             !managed && moveInPlaybackTime -> moveSourceSample
-            moveInPlaybackTime || prewarming -> samplePlayback(frameAt)
+            moveInPlaybackTime || playbackScheduled -> samplePlayback(frameAt)
             else -> currentTime
         }
         val frameTime = maxOf(frameAt, lastClockSampleAt)
-        // A missed prewarm has no intermediate frame left. Give it the same spring as an overlap handoff.
-        val playbackMove = if (managed) prewarming && pendingArrivalAt - maxOf(sourceTime, pendingMoveAt) > frameMs
+        // If layout misses the useful source-clock window, finish the remaining scheduled travel.
+        val playbackMove = if (managed) playbackScheduled &&
+            pendingArrivalAt - maxOf(sourceTime, pendingMoveAt) > frameMs
             else moveInPlaybackTime
         if (managed && !playbackMove) {
+            if (playbackScheduled) {
+                pendingMoveDuration = (pendingArrivalAt - sourceTime).coerceAtLeast(maxOf(frameMs, 1L))
+            }
             pendingMoveAt = frameTime
             pendingEarliestAt = frameTime
             pendingArrivalAt = frameTime + pendingMoveDuration
-        } else if (prewarming) {
+        } else if (playbackScheduled) {
             // A late layout must not put an upper row's entire stagger in the past.
             pendingEarliestAt = maxOf(pendingEarliestAt, minOf(sourceTime, pendingMoveAt))
         }
