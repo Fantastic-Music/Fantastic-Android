@@ -59,6 +59,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val move = LyricMotion.LineMove()
         var moveLayout = -1L
         var moveSnapshot = -1L
+        var moveVisualTop = 0f
     }
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
@@ -150,6 +151,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var blurGapBeforeOrdinal = NO_POSITION
     private var blurTargetsDirty = true
     private var motionFocus = NO_POSITION
+    private var overlapHandoff = false
     private var blurHandoff = false
     private var lyricEndMs = 0L
     private val blurFocus = SparseBooleanArray()
@@ -811,7 +813,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun updatePosition(force: Boolean = false, now: Long = SystemClock.uptimeMillis()) {
         currentTime = samplePlayback(now)
-        val sampleAt = lastClockSampleAt
         val timeline = lineTimeline
         val refreshChanged = plannedFrameMs != frameMs
         val moveNeedsRecovery = (pendingMovePosition != NO_POSITION || pendingResize) && !isLayoutRequested
@@ -823,8 +824,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         lastDispatched = currentTime
         val selectedId = displayed.getOrNull(selected)?.id ?: NO_POSITION
         if (moveNeedsRecovery) {
-            Log.d("FantasticLyrics", "歌词位移状态过期已释放 pendingMove=$pendingMovePosition pendingResize=$pendingResize")
-            finishMoves()
+            Log.d("FantasticLyrics", "歌词位移重新请求布局 pendingMove=$pendingMovePosition pendingResize=$pendingResize")
+            requestLayout()
         }
         val timed = hasTimedLyrics()
         if (timed) timeline?.update(currentTime, frameMs, if (animate) firstVisibleLyric else Int.MAX_VALUE, explicitJump)
@@ -921,7 +922,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     val addedGap = if (gap != null && firstVisibleLyric >= gap.gapBeforeOrdinal) 1 else 0
                     val staggerFrom = if (playbackMove == null || firstVisibleLyric == Int.MAX_VALUE) selected else
                         minOf(selected, firstVisibleLyric + addedGap)
-                    moveTo(selected, snap, sampleAt, playbackMove, staggerFrom)
+                    moveTo(selected, snap, playbackMove, staggerFrom)
                 }
                 snapScaleChanges = snapScaleChanges || snap || !animate
             }
@@ -1006,7 +1007,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     /** Publish a playback destination only when layout commits it, not while the move is queued. */
     private fun setMotionFocus(index: Int) {
-        if (motionFocus == index) return
+        val overlap = index != NO_POSITION && lineTimeline?.overlapMove == true
+        if (motionFocus == index && overlapHandoff == overlap) return
+        overlapHandoff = overlap
         motionFocus = index
         blurHandoff = index != NO_POSITION
         blurTargetsDirty = true
@@ -1038,7 +1041,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         view.position = currentTime
         view.reduceMotion = !animate
         val focus = when {
-            motionFocus == NO_POSITION -> LyricMotion.FocusMotion.NONE
+            motionFocus == NO_POSITION || row.lyric == null -> LyricMotion.FocusMotion.NONE
+            // The survivor keeps its entrance and sweep; only the departing voice follows the exit.
+            overlapHandoff && row.lyricIndex < motionFocus && !emphasized -> LyricMotion.FocusMotion.EXIT
+            overlapHandoff -> LyricMotion.FocusMotion.NONE
             row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
             yieldsFocus(row) -> LyricMotion.FocusMotion.EXIT
             else -> LyricMotion.FocusMotion.NONE
@@ -1170,27 +1176,26 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun rowFor(child: View): Row? = rows.getOrNull(getChildViewHolder(child).itemId.toInt() - 1)
 
-    private fun captureMoveLayout(managed: Boolean) {
+    /** Save screen coordinates before RecyclerView can consume the scroll during measure. */
+    private fun captureMoveLayout() {
+        if (pendingMovePosition != NO_POSITION || pendingResize) return
         var top = 0f
         var bottom = height.toFloat()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val row = rowFor(child) ?: continue
             val visualTop = child.top + child.translationY
-            row.moveSnapshot = moveLayout
-            if (movesRunning && row.moveLayout == moveLayout - 1L) row.move.rebase(child.top.toFloat())
-            else row.move.reset(child.top.toFloat(), visualTop)
-            if (managed) {
-                val visualBottom = visualTop + child.height
-                // Ignore prior extra-layout children when sizing the retained layout envelope.
-                if (visualBottom > 0f && visualTop < height) {
-                    top = minOf(top, visualTop)
-                    bottom = maxOf(bottom, visualBottom)
-                }
-                child.translationY = 0f
+            row.moveSnapshot = moveLayout + 1L
+            row.moveVisualTop = visualTop
+            if (!movesRunning || row.moveLayout != moveLayout) row.move.reset(visualTop)
+            val visualBottom = visualTop + child.height
+            // Ignore prior extra-layout children when sizing the retained layout envelope.
+            if (visualBottom > 0f && visualTop < height) {
+                top = minOf(top, visualTop)
+                bottom = maxOf(bottom, visualBottom)
             }
         }
-        if (managed) moveExtraPx = maxOf(height, ceil(bottom - top).toInt())
+        moveExtraPx = maxOf(height, ceil(bottom - top).toInt())
     }
 
     private fun clearMoveSpace() {
@@ -1204,17 +1209,16 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             pendingResize || pendingMovePosition != NO_POSITION) return
         // Rebase geometry during an unfinished arrival without advancing the playback slot in frame time.
         if (movesRunning && moveInPlaybackTime && moveSourceSample < pendingArrivalAt) return
-        pendingMoveAt = SystemClock.uptimeMillis()
-        pendingEarliestAt = pendingMoveAt
+        captureMoveLayout()
         pendingResize = true
         pendingMoveDuration = selectedDuration
         schedulePlaybackFrame()
     }
 
-    private fun setPlaybackMoveTimes(timeline: LyricLineTimeline, frameOffset: Long = 0L) {
-        pendingMoveAt = timeline.moveStartsAt + frameOffset
-        pendingArrivalAt = timeline.moveArrivesAt + frameOffset
-        pendingEarliestAt = timeline.moveEarliestAt + frameOffset
+    private fun setPlaybackMoveTimes(timeline: LyricLineTimeline) {
+        pendingMoveAt = timeline.moveStartsAt
+        pendingArrivalAt = timeline.moveArrivesAt
+        pendingEarliestAt = timeline.moveEarliestAt
     }
 
     private fun playbackStagger(position: Int, pivot: Int, first: Int, start: Long, earliest: Long): Long =
@@ -1233,20 +1237,17 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         applyLineMoves(lastClockSampleAt, currentTime)
     }
 
-    private fun moveTo(position: Int, snap: Boolean, now: Long, playbackMove: LyricLineTimeline?, staggerFrom: Int) {
+    private fun moveTo(position: Int, snap: Boolean, playbackMove: LyricLineTimeline?, staggerFrom: Int) {
         val useMotion = animate && !snap && isLaidOut && isAttachedToWindow
-        pendingResize = false
         if (useMotion) {
+            captureMoveLayout()
+            pendingResize = false
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
-            pendingPlaybackMove = playbackMove != null && !playbackMove.moveStartsNaturally
+            val prewarm = playbackMove?.takeUnless { it.moveStartsNaturally || it.overlapMove }
+            pendingPlaybackMove = prewarm != null
             pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
-            if (playbackMove != null) {
-                setPlaybackMoveTimes(playbackMove, if (pendingPlaybackMove) 0L else now - currentTime)
-            } else {
-                pendingMoveAt = now
-                pendingEarliestAt = now
-            }
+            if (prewarm != null) setPlaybackMoveTimes(prewarm)
             schedulePlaybackFrame()
         } else {
             finishMoves()
@@ -1261,7 +1262,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val managed = position != NO_POSITION || pendingResize
         val tracking = managed || movesRunning
         moveLayout++
-        if (tracking) captureMoveLayout(managed)
         super.onLayout(changed, l, t, r, b)
         if (!userOwnsList() && (playing || position != NO_POSITION || snapToSelection)) {
             // Keep the requested playback offset when LinearLayoutManager closes its end gap.
@@ -1282,16 +1282,24 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
         val scheduledMove = position != NO_POSITION && pendingStaggerFrom != NO_POSITION
         if (position != NO_POSITION) {
-            // A surviving voice is already emphasized. Moving it must not replay its entrance.
-            val destination = if (scheduledMove && lineTimeline?.overlapMove != true) {
-                displayed.getOrNull(position)?.lyricIndex
-            } else null
+            val destination = if (scheduledMove) displayed.getOrNull(position)?.lyricIndex else null
             setMotionFocus(destination ?: NO_POSITION)
         }
-        val playbackMove = if (managed) scheduledMove && pendingPlaybackMove else moveInPlaybackTime
+        val prewarming = scheduledMove && pendingPlaybackMove
         val frameAt = SystemClock.uptimeMillis()
-        val sourceTime = if (moveInPlaybackTime || playbackMove) samplePlayback(frameAt) else currentTime
+        val sourceTime = if (moveInPlaybackTime || prewarming) samplePlayback(frameAt) else currentTime
         val frameTime = maxOf(frameAt, lastClockSampleAt)
+        // A missed prewarm has no intermediate frame left. Give it the same spring as an overlap handoff.
+        val playbackMove = if (managed) prewarming && pendingArrivalAt - maxOf(sourceTime, pendingMoveAt) > frameMs
+            else moveInPlaybackTime
+        if (managed && !playbackMove) {
+            pendingMoveAt = frameTime
+            pendingEarliestAt = frameTime
+            pendingArrivalAt = frameTime + pendingMoveDuration
+        } else if (prewarming) {
+            // A late layout must not put an upper row's entire stagger in the past.
+            pendingEarliestAt = maxOf(pendingEarliestAt, minOf(sourceTime, pendingMoveAt))
+        }
         lastClockSampleAt = frameTime
         val previousTime = if (moveInPlaybackTime) sourceTime else frameTime
         val now = if (playbackMove) sourceTime else frameTime
@@ -1307,13 +1315,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (row.moveSnapshot != moveLayout) continue
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
-            row.move.sample(previousTime)
-            if (!foundSnapshot || row.move.position + child.height > 0f) {
-                fallback = row.move.position - child.top
+            if (!foundSnapshot || row.moveVisualTop + child.height > 0f) {
+                fallback = row.moveVisualTop - child.top
                 first = p
                 foundSnapshot = true
             }
-            if (row.move.position + child.height > 0f) break
+            if (row.moveVisualTop + child.height > 0f) break
         }
         val pivot = if (position != NO_POSITION) position else selected
         val staggerFrom = if (scheduledMove) pendingStaggerFrom else if (first == NO_POSITION) pivot else first
@@ -1323,17 +1330,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
             val top = child.top.toFloat()
-            if (row.moveSnapshot != moveLayout) row.move.reset(top, top + fallback)
-            else if (shift != 0L) row.move.shiftTime(shift)
-            if (managed && staggerFrom != NO_POSITION) {
+            if (managed) {
+                val visualTop = if (row.moveSnapshot == moveLayout) row.moveVisualTop else top + fallback
+                if (row.moveSnapshot != moveLayout) row.move.reset(visualTop)
+                else if (shift != 0L) row.move.shiftTime(shift)
                 val stagger = if (scheduledMove) playbackStagger(p, pivot, staggerFrom, pendingMoveAt, pendingEarliestAt)
                     else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
                 val start = pendingMoveAt + stagger
                 val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
-                row.move.retarget(top, start, end, now, keepEarlierStart = scheduledMove && p > pivot,
+                row.move.retarget(top, visualTop, start, end, now, keepEarlierStart = scheduledMove && p > pivot,
                     replacePendingTiming = !scheduledMove)
+            } else if (row.moveLayout == moveLayout - 1L) {
+                row.move.rebase(top, now)
             } else {
-                row.move.rebase(top)
+                row.move.reset(top)
             }
             row.moveLayout = moveLayout
         }
@@ -1342,6 +1352,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun sampleLineMoves() {
+        if (pendingMovePosition != NO_POSITION || pendingResize) return
         if (movesRunning && (!moveInPlaybackTime || currentTime != moveSourceSample)) {
             applyLineMoves(lastClockSampleAt, currentTime)
         }

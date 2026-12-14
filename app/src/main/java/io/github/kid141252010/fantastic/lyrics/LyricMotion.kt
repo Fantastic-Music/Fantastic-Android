@@ -46,7 +46,6 @@ internal object LyricMotion {
     const val scaleExitDelayMs = 50L
     const val scaleExitMs = 350L
     const val lineAlphaEnterDelayMs = 250L
-    const val lineAlphaExitDelayMs = 0L
     const val lineAlphaEnterMs = 250L
     const val lineAlphaExitMs = 150L
     const val backingEnterMs = 500L // scale + alpha
@@ -82,7 +81,6 @@ internal object LyricMotion {
         var position = 0f
             private set
         private var velocity = 0.0
-        private var layoutTop = 0f
         private var target = 0f
         private var offset = 0.0
         private var travel = 0f
@@ -94,8 +92,7 @@ internal object LyricMotion {
         private var nextStart = Long.MAX_VALUE
         private var nextEnd = 0L
 
-        fun reset(top: Float, visualTop: Float = top) {
-            layoutTop = top
+        fun reset(visualTop: Float) {
             target = visualTop
             position = visualTop
             velocity = 0.0
@@ -106,11 +103,20 @@ internal object LyricMotion {
             nextStart = Long.MAX_VALUE
         }
 
-        fun rebase(top: Float) {
-            val delta = top - layoutTop
-            layoutTop = top
-            target += delta
-            if (nextStart != Long.MAX_VALUE) nextTarget += delta
+        fun rebase(top: Float, now: Long) {
+            if (nextStart != Long.MAX_VALUE) {
+                nextTarget = top
+                return
+            }
+            if (target == top) return
+            // Backing height changes move the destination, not the spring's screen-space origin.
+            if (now < endAt && offset != 0.0) {
+                val delta = target - top
+                offset += delta
+                travel += delta
+                stiffness = springStiffness()
+            }
+            target = top
         }
 
         fun shiftTime(delta: Long) {
@@ -135,8 +141,10 @@ internal object LyricMotion {
             }
         }
 
-        fun retarget(top: Float, start: Long, end: Long, now: Long, keepEarlierStart: Boolean, replacePendingTiming: Boolean) {
-            layoutTop = top
+        fun retarget(
+            top: Float, visualTop: Float, start: Long, end: Long, now: Long,
+            keepEarlierStart: Boolean, replacePendingTiming: Boolean,
+        ) {
             if (nextStart != Long.MAX_VALUE && nextTarget == top) {
                 if (replacePendingTiming) reschedule(start, end, now)
                 return
@@ -145,10 +153,17 @@ internal object LyricMotion {
             // A newer playback target can supersede an unstarted trailing row, but cannot keep delaying it.
             val handoff = if (keepEarlierStart) minOf(nextStart, start) else start
             nextStart = Long.MAX_VALUE
-            if (target == top) return
-            nextTarget = top
-            nextStart = maxOf(handoff, now)
-            nextEnd = end
+            if (target == top && (now < endAt || visualTop == top)) return
+            if (handoff <= now) {
+                // Preserve the actual screen position captured before RecyclerView reflowed the row.
+                position = visualTop
+                startSpring(top, now, end)
+                travel = offset.toFloat()
+            } else {
+                nextTarget = top
+                nextStart = handoff
+                nextEnd = end
+            }
         }
 
         fun sample(now: Long): Boolean {
@@ -178,11 +193,13 @@ internal object LyricMotion {
             initialVelocity = velocity
             startAt = start
             endAt = maxOf(start, end)
-            // Keep the inherited velocity. Increase damping only if it would cross the new target.
-            stiffness = if (offset == 0.0 || endAt == startAt) 0.0 else
-                maxOf(lineSettle / (endAt - startAt), -initialVelocity / offset)
+            stiffness = springStiffness()
             target = top
         }
+        // Keep the inherited velocity. Increase damping only if it would cross the new target.
+        private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else
+            maxOf(lineSettle / (endAt - startAt), -initialVelocity / offset)
+
 
         private fun sampleSpring(now: Long) {
             if (now >= endAt || offset == 0.0) {

@@ -291,6 +291,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var minimumFill = LyricLayoutOptions.DEFAULT.minimumFillFraction
     private var phraseMatches: LyricPhraseMatcher.Matches? = null
     private var scaleInitialized = false
+    private var followingEnter = false
     private var scaleFrom = LyricMotion.normalScale
     private var scaleTarget = LyricMotion.normalScale
     private var scaleAt = 0L
@@ -300,6 +301,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var alphaAt = 0L
     private var alphaDuration = 0L
     private var exitPosition = Long.MIN_VALUE
+    private var lastPaintedMaskTime = Long.MIN_VALUE
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
     private var wordLiftClock = Long.MIN_VALUE
@@ -397,7 +399,10 @@ internal class LyricInkView(context: Context) : View(context) {
 
             exitPosition = Long.MIN_VALUE
             scaleInitialized = false
+            followingEnter = false
+            lastPaintedMaskTime = Long.MIN_VALUE
             backgroundVisible = hasBackground && isStatic
+            backingExitTravel = 0f
             backingTargetVisible = backgroundVisible
             backingHeightDuration = 0L
             backingExitTravel = 0f
@@ -521,6 +526,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val state = sweepState
         if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
             resetWordLift()
+            if (emphasized || snap) lastPaintedMaskTime = Long.MIN_VALUE
             sweepPlaybackGeneration = state.playbackGeneration
         }
         if (isWord) state?.observe(position + LyricMotion.wordLeadMs)
@@ -530,8 +536,9 @@ internal class LyricInkView(context: Context) : View(context) {
         // Sweep retirement follows source membership independently of row translation.
         val sweepRetired = isWord && !sourceEmphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
         val entering = focus == LyricMotion.FocusMotion.ENTER
+        val fadingOut = alphaTarget == 0f && alphaDuration > 0L && now < alphaAt + alphaDuration
         val exiting = focus == LyricMotion.FocusMotion.EXIT &&
-            (exitPosition != Long.MIN_VALUE || (progress > 0f && (this.emphasized || emphasized)))
+            (exitPosition != Long.MIN_VALUE || (progress > 0f && (this.emphasized || emphasized || fadingOut)))
         val oldScale = scaleTarget
         val oldAlpha = alphaTarget
         val presentationChanged = !scaleInitialized || emphasized != this.emphasized ||
@@ -548,6 +555,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val target = if (lit || entering) 1f else LyricMotion.normalScale
         val ink = if (lit) 1f else 0f
         if (!exiting || snap || reduceMotion) exitPosition = Long.MIN_VALUE
+        if (!entering || snap || reduceMotion) followingEnter = false
         if (snap || reduceMotion) {
             resetWordLift()
             scaleFrom = target
@@ -566,8 +574,9 @@ internal class LyricInkView(context: Context) : View(context) {
                 wordLiftReturnElapsed = 0L
                 wordLiftReturnRate = 0.0
             }
-            if (exiting) followExit(progress, now)
-            else updateEmphasis(entering, progress, emphasized, now)
+            // A completed or absent move has no intermediate frames. Fade in place instead of snapping.
+            if (exiting && (progress < 1f || exitPosition != Long.MIN_VALUE)) followExit(progress, now)
+            else updateEmphasis(entering, progress, lit, now)
         }
         scaleInitialized = true
         this.emphasized = emphasized
@@ -602,15 +611,24 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun updateEmphasis(entering: Boolean, progress: Float, singing: Boolean, now: Long) {
-        val scale = if (singing) 1f else LyricMotion.normalScale
-        if (entering) {
-            scaleTarget = LyricMotion.normalScale + (1f - LyricMotion.normalScale) * progress
-            scaleDuration = 0L
-        } else if (scaleTarget != scale) {
+        val scale = if (singing || entering) 1f else LyricMotion.normalScale
+        if (entering && (followingEnter || (progress > 0f && progress < 1f))) {
+            if (!followingEnter) {
+                scaleFrom = currentScale(now)
+                scaleTarget = scaleFrom
+                scaleDuration = 0L
+                followingEnter = true
+            }
+            scaleTarget = maxOf(scaleTarget, scaleFrom + (1f - scaleFrom) * progress)
+        } else if ((!entering || progress > 0f) && scaleTarget != scale) {
             scaleFrom = currentScale(now)
             scaleTarget = scale
-            scaleAt = now + if (singing) LyricMotion.scaleEnterDelayMs else LyricMotion.scaleExitDelayMs
-            scaleDuration = if (singing) LyricMotion.scaleEnterMs else LyricMotion.scaleExitMs
+            scaleAt = now + when {
+                !interlude -> 0L
+                singing -> LyricMotion.scaleEnterDelayMs
+                else -> LyricMotion.scaleExitDelayMs
+            }
+            scaleDuration = if (singing || entering) LyricMotion.scaleEnterMs else LyricMotion.scaleExitMs
         }
         val ink = if (singing) 1f else 0f
         if (alphaTarget == ink) return
@@ -635,6 +653,9 @@ internal class LyricInkView(context: Context) : View(context) {
         if (exitPosition == Long.MIN_VALUE) {
             scaleFrom = currentScale(now)
             alphaFrom = currentAlpha(now)
+            // A timed fade may already be running when the first movement frame arrives.
+            scaleTarget = scaleFrom
+            alphaTarget = alphaFrom
             exitPosition = position
             scaleDuration = 0L
             alphaDuration = 0L
@@ -1514,7 +1535,11 @@ internal class LyricInkView(context: Context) : View(context) {
         val state = sweepState
         val settledThrough = state?.settledThrough ?: Long.MIN_VALUE
         val settled = settledThrough != Long.MIN_VALUE
-        val maskTime = state?.maskTime(time) ?: time
+        // Retiring settles the logical sweep immediately. Fade the last visible mask, not a flash
+        // of fully lit future words. Keep the time rather than pixels so a reflow can redraw it.
+        val releasing = !emphasized && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
+        val maskTime = if (releasing) lastPaintedMaskTime else state?.maskTime(time) ?: time
+        if (emphasized) lastPaintedMaskTime = maskTime
         for (groupIndex in groups.indices) {
             val group = groups[groupIndex]
             val glyphs = group.glyphs
@@ -1543,7 +1568,7 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         for (rowIndex in sweepRows.indices) {
             val row = sweepRows[rowIndex]
-            row.frontier = if (settled) {
+            row.frontier = if (settled && !releasing) {
                 val feather = dp(LyricMotion.featherDp)
                 if (row.rtl) -feather else row.width + feather
             } else sweepFrontier(row, maskTime)
