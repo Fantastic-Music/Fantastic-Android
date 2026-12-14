@@ -147,6 +147,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var pendingArrivalAt = 0L
     private var pendingEarliestAt = 0L
     private var pendingPlaybackMove = false
+    private var pendingFrameMove = false
     private var pendingStaggerFrom = NO_POSITION
     private var snapToSelection = false
     private var pendingResize = false
@@ -1195,13 +1196,21 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (useMotion) {
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
-            pendingPlaybackMove = playbackMove != null && !playbackMove.moveStartsNaturally
+            pendingFrameMove = playbackMove?.overlapMove == true
+            pendingPlaybackMove = playbackMove != null && !playbackMove.moveStartsNaturally && !pendingFrameMove
             pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
-            if (playbackMove != null) {
-                setPlaybackMoveTimes(playbackMove, if (pendingPlaybackMove) 0L else now - currentTime)
-            } else {
-                pendingMoveAt = now
-                pendingEarliestAt = now
+            when {
+                pendingFrameMove -> {
+                    // Start overlap travel at layout commit, not at an audio deadline that may already have passed.
+                    pendingMoveAt = now
+                    pendingEarliestAt = now
+                    pendingArrivalAt = now + pendingMoveDuration
+                }
+                playbackMove != null -> setPlaybackMoveTimes(playbackMove, if (pendingPlaybackMove) 0L else now - currentTime)
+                else -> {
+                    pendingMoveAt = now
+                    pendingEarliestAt = now
+                }
             }
             schedulePlaybackFrame()
         } else {
@@ -1245,6 +1254,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val frameAt = SystemClock.uptimeMillis()
         val sourceTime = if (moveInPlaybackTime || playbackMove) samplePlayback(frameAt) else currentTime
         val frameTime = maxOf(frameAt, lastClockSampleAt)
+        val frameTimedHandoff = scheduledMove && pendingFrameMove
+        if (frameTimedHandoff) {
+            // Keep the source-time handoff immediate; render the displacement on screen frames.
+            pendingMoveAt = frameTime
+            pendingEarliestAt = frameTime
+            pendingArrivalAt = frameTime + pendingMoveDuration
+        }
+        pendingFrameMove = false
         lastClockSampleAt = frameTime
         val previousTime = if (moveInPlaybackTime) sourceTime else frameTime
         val now = if (playbackMove) sourceTime else frameTime
@@ -1342,6 +1359,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         pendingResize = false
         snapToSelection = false
         movesRunning = false
+        pendingFrameMove = false
         moveInPlaybackTime = false
         clearMoveSpace()
         for (i in 0 until childCount) getChildAt(i).translationY = 0f
