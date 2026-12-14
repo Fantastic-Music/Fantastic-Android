@@ -207,6 +207,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var translation = true
     private var pronunciation = false
     private var showAgentNames = false
+    private var tailAccelerationEnabled = true
     private var lyricFontWeight = 0
     private var fontSnapshot = FontSnapshot.System
     private var pendingFontSnapshot: FontSnapshot? = null
@@ -342,26 +343,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         })
     }
 
-    private fun LyricVoice.hasLyricText(): Boolean =
-        text.isNotBlank() || tokens.any { it.text.isNotBlank() }
-
-    private fun hasMultipleAgentNames(value: LyricSong?): Boolean {
-        if (value == null) return false
-        val names = HashSet<String>()
-        for (line in value.lines) {
-            if (line.main.hasLyricText() && line.main.agentName.isNotBlank()) {
-                names.add(line.main.agentName)
-                if (names.size > 1) return true
-            }
-            if (line.background.hasLyricText() && line.background.agentName.isNotBlank()) {
-                names.add(line.background.agentName)
-                if (names.size > 1) return true
-            }
-        }
-        return false
-    }
-
-    fun setSong(value: LyricSong?) {
+    fun setSong(value: LyricSong?, agentNamesVisible: Boolean) {
         generation++
         releaseHdr()
         cancelBlurRestore()
@@ -373,7 +355,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         blurGapBeforeOrdinal = NO_POSITION
         blurTargetsDirty = true
         lyricEndMs = value?.lines?.maxOfOrNull { it.end } ?: 0L
-        showAgentNames = hasMultipleAgentNames(value)
+        showAgentNames = agentNamesVisible
         song = value
         updateHdr()
         phraseMatches = null
@@ -399,6 +381,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
             LyricLineTimeline(song.lines, naturalBegin, naturalEnd)
         }
+        if (!tailAccelerationEnabled) updateSweepSchedule()
         displayed = rows.filterNot { it.dots }
         selected = NO_POSITION
         selectedTailId = NO_POSITION
@@ -490,15 +473,31 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
     }
 
-    fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
-        if (this.translation == translation && this.pronunciation == pronunciation) return
+    fun showAnnotations(translation: Boolean, pronunciation: Boolean, agentNamesVisible: Boolean) {
+        if (this.translation == translation && this.pronunciation == pronunciation && showAgentNames == agentNamesVisible) return
         if (this.pronunciation != pronunciation && song?.timing == "Word") {
             for (row in lyricRows) row.sweepState.updateNaturalEnd(row.lyric ?: continue, pronunciation)
+            if (!tailAccelerationEnabled) updateSweepSchedule()
         }
         this.translation = translation
         this.pronunciation = pronunciation
+        showAgentNames = agentNamesVisible
         prepareResize()
         ink.notifyItemRangeChanged(0, displayed.size, AnnotationChange)
+    }
+
+    internal fun setTailAcceleration(enabled: Boolean) {
+        if (tailAccelerationEnabled == enabled) return
+        tailAccelerationEnabled = enabled
+        updateSweepSchedule()
+        invalidate()
+    }
+
+    private fun updateSweepSchedule() {
+        val timeline = lineTimeline ?: return
+        if (song?.timing != "Word") return
+        timeline.planSweeps(tailAccelerationEnabled) { lyricRows[it].sweepState.naturalEnd }
+        updateSweepDeadlines(timeline)
     }
 
     internal fun setBlur(enabled: Boolean, radiusOffsetPx: Int) {
@@ -984,17 +983,21 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
         }
         if (timed && value.timing == "Word" && timeline != null && (timeline.groupChanged || refreshChanged)) {
-            for (row in activeSweepRows) {
-                if (!timeline.contains(row.lyricIndex)) continue
-                val deadline = timeline.sweepCompletionAt(row.lyricIndex, frameMs)
-                row.sweepState.completeBy(if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs)
-            }
+            updateSweepDeadlines(timeline)
         }
         positionCorrectionRequested = false
         explicitJump = false
         instant = false
         updateScrollBarVisibility()
         invalidate()
+    }
+
+    private fun updateSweepDeadlines(timeline: LyricLineTimeline) {
+        for (row in activeSweepRows) {
+            if (!timeline.contains(row.lyricIndex)) continue
+            val deadline = timeline.sweepCompletionAt(row.lyricIndex, frameMs)
+            row.sweepState.completeBy(if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs)
+        }
     }
 
     private fun presentationLayoutReady() = isLaidOut && !isComputingLayout && !isLayoutRequested &&

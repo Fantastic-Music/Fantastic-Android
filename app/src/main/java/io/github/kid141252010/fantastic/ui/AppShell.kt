@@ -117,6 +117,7 @@ fun AppShell(app: FantasticApp) {
     }
     var lyricTranslation by rememberSaveable { mutableStateOf(app.prefs.lyricTranslation) }
     var lyricPronunciation by rememberSaveable { mutableStateOf(app.prefs.lyricPronunciation) }
+    var lyricAgentNames by rememberSaveable { mutableStateOf(app.prefs.lyricAgentNames) }
     var showLibrarySources by rememberSaveable { mutableStateOf(app.prefs.showLibrarySources) }
     val playerConnection = app.player
     val queueSnackbarHostState = remember { SnackbarHostState() }
@@ -301,8 +302,10 @@ fun AppShell(app: FantasticApp) {
                     },
                     translation = lyricTranslation,
                     pronunciation = lyricPronunciation,
+                    agentNames = lyricAgentNames,
                     onTranslationChange = { lyricTranslation = it; app.prefs.lyricTranslation = it },
                     onPronunciationChange = { lyricPronunciation = it; app.prefs.lyricPronunciation = it },
+                    onAgentNamesChange = { lyricAgentNames = it; app.prefs.lyricAgentNames = it },
                     onOpenCatalog = ::openCatalog,
                     relationNavigationAllowed = {
                         !settings && !(catalog?.let { it.source == Source.Apple &&

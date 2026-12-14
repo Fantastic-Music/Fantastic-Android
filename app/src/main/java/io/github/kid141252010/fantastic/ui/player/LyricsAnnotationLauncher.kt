@@ -45,15 +45,20 @@ import androidx.compose.ui.window.PopupProperties
 internal fun LyricsAnnotationLauncher(
     translation: Boolean,
     pronunciation: Boolean,
+    agentNames: Boolean,
     translationAvailable: Boolean,
     pronunciationAvailable: Boolean,
+    agentNamesAvailable: Boolean,
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
+    onAgentNamesChange: (Boolean) -> Unit,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val active = (translationAvailable && translation) || (pronunciationAvailable && pronunciation)
+    val showReading = pronunciationAvailable && pronunciation
+    val showTranslation = translationAvailable && translation
+    val showAgentNames = agentNamesAvailable && agentNames
     Box {
         HeaderAction(
             modifier = modifier,
@@ -61,7 +66,7 @@ internal fun LyricsAnnotationLauncher(
             description = stringResource(R.string.player_lyrics_annotations),
             padding = PaddingValues(start = 32.dp, end = 10.dp, top = 10.dp),
             tint = PlayerSecondary,
-            checked = active,
+            checked = showTranslation || showReading || showAgentNames,
             exactHitTarget = true,
         ) { onExpandedChange(true) }
         if (expanded) {
@@ -71,15 +76,21 @@ internal fun LyricsAnnotationLauncher(
                 properties = PopupProperties(focusable = true)) {
                 val shape = RoundedCornerShape(10.dp)
                 Column(Modifier.width(IntrinsicSize.Max).shadow(2.5.dp, shape).clip(shape).background(Color(0xCC000000))) {
-                    val showReading = pronunciationAvailable && pronunciation
                     AnnotationRow(if (showReading) stringResource(R.string.player_hide_pronunciation) else stringResource(R.string.player_show_pronunciation), true, showReading, pronunciationAvailable) {
                         onPronunciationChange(!pronunciation)
                         onExpandedChange(false)
                     }
                     Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(alpha = .4f)))
-                    val showTranslation = translationAvailable && translation
                     AnnotationRow(if (showTranslation) stringResource(R.string.player_hide_translation) else stringResource(R.string.player_show_translation), false, showTranslation, translationAvailable) {
                         onTranslationChange(!translation)
+                        onExpandedChange(false)
+                    }
+                    Box(Modifier.fillMaxWidth().height(.5.dp).background(Color.White.copy(alpha = .4f)))
+                    AnnotationRow(
+                        stringResource(if (showAgentNames) R.string.player_hide_agent_names else R.string.player_show_agent_names),
+                        reading = false, checked = showAgentNames, enabled = agentNamesAvailable,
+                    ) {
+                        onAgentNamesChange(!agentNames)
                         onExpandedChange(false)
                     }
                 }

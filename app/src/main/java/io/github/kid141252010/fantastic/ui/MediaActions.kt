@@ -97,6 +97,8 @@ internal fun MediaActionContent(
     onPronunciation: (() -> Unit)? = null,
     translation: Boolean = false,
     onTranslation: (() -> Unit)? = null,
+    agentNames: Boolean = false,
+    onAgentNames: (() -> Unit)? = null,
     resolveTracks: (suspend () -> List<Track>)? = null,
     saveParentAlbum: (suspend () -> Unit)? = null,
     onOpenRelated: ((CatalogHit) -> Unit)? = null,
@@ -399,6 +401,7 @@ internal fun MediaActionContent(
         )
         if (onPronunciation != null) SheetAction(stringResource(if (pronunciation) R.string.library_action_hide_transliteration else R.string.library_action_show_transliteration), Icons.Outlined.RecordVoiceOver, onClick = onPronunciation)
         if (onTranslation != null) SheetAction(stringResource(if (translation) R.string.library_action_hide_translation else R.string.library_action_show_translation), Icons.Outlined.Translate, onClick = onTranslation)
+        if (onAgentNames != null) SheetAction(stringResource(if (agentNames) R.string.player_hide_agent_names else R.string.player_show_agent_names), Icons.Outlined.Translate, onClick = onAgentNames)
         if (nowPlaying) SheetAction(stringResource(R.string.library_action_sleep_timer), Icons.Outlined.Timer, detail = stringResource(R.string.library_sleep_timer_unavailable))
     }
     if (localActions && favoriteEntity) {

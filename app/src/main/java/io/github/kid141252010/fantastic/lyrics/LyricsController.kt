@@ -86,7 +86,11 @@ class LyricsController(
     val diag = _diag.asStateFlow()
     private var diagnosticSummary = ""
     private val sourceDiagnostics = ArrayList<String>(10)
-    internal data class Annotations(val translation: Boolean = false, val pronunciation: Boolean = false)
+    internal data class Annotations(
+        val translation: Boolean = false,
+        val pronunciation: Boolean = false,
+        val agentNames: Boolean = false,
+    )
     private val _annotations = MutableStateFlow(Annotations())
     internal val annotations = _annotations.asStateFlow()
     private val _currentLyricMediaId = MutableStateFlow<String?>(null)
@@ -110,6 +114,8 @@ class LyricsController(
         }
     private var translation = true
     private var pronunciation = false
+    private var agentNames = prefs.lyricAgentNames
+    private val visibleAgentNames get() = agentNames && _annotations.value.agentNames
 
     private val directClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -145,14 +151,15 @@ class LyricsController(
             player.seekLyric(target)
         }
         playbackPosition = { lyricPosition(player.position()) }
-        setSong(visibleSong(currentSong))
+        setSong(displayedSong, visibleAgentNames)
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 surface?.hdrEnabled = false
                 surface = this@apply
-                setSong(visibleSong(currentSong))
+                setSong(displayedSong, visibleAgentNames)
+                setTailAcceleration(prefs.lyricTailAccelerationEnabled)
                 this@apply.hdrEnabled = this@LyricsController.hdrEnabled
-                showAnnotations(translation = this@LyricsController.translation, pronunciation = this@LyricsController.pronunciation)
+                showAnnotations(this@LyricsController.translation, this@LyricsController.pronunciation, visibleAgentNames)
                 lastSeekGeneration = -1
                 lyricSeekTarget = Long.MIN_VALUE
                 lyricSeekEchoPosition = -1L
@@ -166,10 +173,11 @@ class LyricsController(
         })
     }
 
-    fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
+    fun showAnnotations(translation: Boolean, pronunciation: Boolean, agentNames: Boolean) {
         this.translation = translation
         this.pronunciation = pronunciation
-        surface?.showAnnotations(translation, pronunciation)
+        this.agentNames = agentNames
+        surface?.showAnnotations(translation, pronunciation, visibleAgentNames)
     }
 
     internal fun onPinyinFilterChanged() {
@@ -179,6 +187,9 @@ class LyricsController(
     }
 
     init {
+        scope.launch {
+            prefs.lyricTailAccelerationState.collect { surface?.setTailAcceleration(it) }
+        }
         scope.launch {
             var first = true
             var lastPlaying = false
@@ -410,7 +421,7 @@ class LyricsController(
         currentSong = null
         displayedSong = null
         _annotations.value = Annotations()
-        surface?.setSong(null)
+        surface?.setSong(null, false)
         _error.value = null
         diagnosticSummary = ""
         sourceDiagnostics.clear()
@@ -547,19 +558,8 @@ class LyricsController(
         currentSong = song
         val visible = visibleSong(song)
         displayedSong = visible
-        if (visible != null) {
-            var translated = false
-            var pronounced = false
-            for (line in visible.lines) {
-                val main = line.main
-                val backing = line.background
-                translated = translated || main.hasTranslation() || backing.hasTranslation()
-                pronounced = pronounced || main.hasPronunciation() || backing.hasPronunciation()
-                if (translated && pronounced) break
-            }
-            _annotations.value = Annotations(translated, pronounced)
-        }
-        surface?.setSong(visible)
+        _annotations.value = visible?.availableAnnotations() ?: Annotations()
+        surface?.setSong(visible, visibleAgentNames)
         lastSeekGeneration = -1
         lyricSeekTarget = Long.MIN_VALUE
         lyricSeekEchoPosition = -1L
@@ -757,6 +757,27 @@ class LyricsController(
         return target
     }
 
+
+    private fun LyricSong.availableAnnotations(): Annotations {
+        var translated = false
+        var pronounced = false
+        var firstName: String? = null
+        var multipleNames = false
+        fun inspect(voice: LyricVoice) {
+            translated = translated || voice.hasTranslation()
+            pronounced = pronounced || voice.hasPronunciation()
+            if (!multipleNames && voice.agentName.isNotBlank() && voice.hasLyricText()) {
+                if (firstName == null) firstName = voice.agentName
+                else if (firstName != voice.agentName) multipleNames = true
+            }
+        }
+        for (line in lines) {
+            inspect(line.main)
+            inspect(line.background)
+            if (translated && pronounced && multipleNames) break
+        }
+        return Annotations(translated, pronounced, multipleNames)
+    }
 
     private fun LyricVoice.hasTranslation() = translation.isNotBlank() && !translation.equals(text, ignoreCase = true)
     private fun LyricVoice.hasPronunciation() = pronunciation.isNotBlank() || tokens.any { token ->

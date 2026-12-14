@@ -58,6 +58,8 @@ internal data class LyricRubySegment(
     val text: String,
 )
 
+internal fun LyricVoice.hasLyricText(): Boolean = text.isNotBlank() || tokens.any { it.text.isNotBlank() }
+
 private const val PINYIN_TRANSLITERATION_LANGUAGE = "zh-Latn-pinyin"
 
 private fun String.isPinyinTransliterationLanguage(): Boolean =

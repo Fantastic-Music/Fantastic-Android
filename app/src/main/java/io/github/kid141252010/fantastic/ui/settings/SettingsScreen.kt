@@ -97,6 +97,7 @@ fun SettingsScreen(
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
+    val lyricTailAcceleration by prefs.lyricTailAccelerationState.collectAsStateWithLifecycle()
     val lyricHdr by prefs.lyricHdrState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
     val addPlaylistSongs by prefs.addPlaylistSongsState.collectAsStateWithLifecycle()
@@ -381,6 +382,16 @@ fun SettingsScreen(
                             title = AppText.get(R.string.settings_lyric_phrase_dictionary),
                             summary = AppText.get(R.string.phrase_count, phraseDictionary.phrases.size),
                             onClick = { phraseDictionaryOpen = true },
+                        )
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_tail_acceleration),
+                            summary = AppText.get(R.string.settings_lyric_tail_acceleration_summary),
+                            trailing = {
+                                Switch(
+                                    checked = lyricTailAcceleration,
+                                    onCheckedChange = { prefs.lyricTailAccelerationEnabled = it },
+                                )
+                            },
                         )
                         Md3PreferenceRow(
                             title = AppText.get(R.string.settings_lyric_blur),

@@ -35,23 +35,34 @@ internal class LyricLineTimeline(
         val natural: Boolean,
         val joinsOverlap: Boolean,
     ) {
+        // An upper row's negative stagger must not start its exit before its last word.
+        var sweepFloor = 0L
+
         // A fast successor leaves the previous group its singing frame before taking the slot.
-        fun earliest(frameMs: Long): Long = when {
+        private fun firstFrame(frameMs: Long): Long = when {
             natural || frameMs == 0L -> begin
             boundary == Long.MIN_VALUE -> 0L
             else -> minOf(begin, boundary + frameMs)
         }
 
+        fun earliest(frameMs: Long): Long = maxOf(firstFrame(frameMs), sweepFloor)
+
         fun arrival(frameMs: Long): Long {
             if (natural) return begin + duration
             val beforeOnset = begin - frameMs
-            return if (beforeOnset >= earliest(frameMs)) beforeOnset else begin
+            val first = firstFrame(frameMs)
+            val planned = if (beforeOnset >= first) beforeOnset else begin
+            if (sweepFloor == 0L) return planned
+            // Shift the spring rather than squeezing it into the last few frames before onset.
+            val start = maxOf(first, planned - duration)
+            return planned + (sweepFloor - start).coerceAtLeast(0L)
         }
     }
 
     private val groups = ArrayList<MoveGroup>()
     private val groupOf = IntArray(lines.size) { -1 }
     private val overlaps = BooleanArray(lines.size)
+    private var tailAccelerationEnabled = true
 
     init {
         val ordered = lines.indices.filter { ends[it] > begins[it] }.sortedBy { begins[it] }
@@ -130,9 +141,33 @@ internal class LyricLineTimeline(
         return departureAt > ends[index]
     }
 
+    /** Replan ordinary departures only. Source membership and already committed handoffs stay intact. */
+    fun planSweeps(accelerate: Boolean, maskEndAt: (Int) -> Long) {
+        tailAccelerationEnabled = accelerate
+        for (group in groups) group.sweepFloor = 0L
+        if (accelerate) return
+
+        for (index in lines.indices) {
+            val group = groupOf[index]
+            if (group < 0 || naturalEnd[index]) continue
+            val next = groups.getOrNull(group + 1) ?: continue
+            val maskEnd = maskEndAt(index)
+            if (maskEnd == Long.MIN_VALUE) continue
+            val finish = minOf(ends[index], maskEnd - LyricMotion.wordLeadMs)
+            next.sweepFloor = maxOf(next.sweepFloor, finish)
+        }
+        // An earlier voice may outlast later voices. Only the next non-overlapping
+        // onset waits for the whole cluster; transfers within it still follow the singers.
+        var latest = 0L
+        for (group in groups) {
+            latest = if (group.natural) 0L else maxOf(latest, group.sweepFloor)
+            group.sweepFloor = if (group.joinsOverlap) 0L else latest
+        }
+    }
+
     /** Work in source time; the caller applies the word lead when entering the mask clock. */
     fun sweepCompletionAt(index: Int, frameMs: Long): Long {
-        if (naturalEnd[index]) return Long.MAX_VALUE
+        if (!tailAccelerationEnabled || naturalEnd[index]) return Long.MAX_VALUE
         val group = groupOf[index]
         val next = groups.getOrNull(group + 1)
         if (group < 0 || overlaps[index] || next == null || next.natural) return ends[index]

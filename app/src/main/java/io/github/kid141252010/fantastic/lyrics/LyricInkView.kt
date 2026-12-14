@@ -48,7 +48,8 @@ internal class LyricInkView(context: Context) : View(context) {
             private set
         var playbackGeneration = 0
             private set
-        private var naturalEnd = Long.MIN_VALUE
+        var naturalEnd = Long.MIN_VALUE
+            private set
         private var completionDeadline = Long.MAX_VALUE
         private var acceleratedThrough = Long.MIN_VALUE
         private var segmentRealStart = Long.MIN_VALUE
@@ -75,7 +76,8 @@ internal class LyricInkView(context: Context) : View(context) {
         /** Absolute mask-clock deadline; MAX_VALUE means the group has no predicted successor. */
         fun completeBy(time: Long) {
             if (!active || completionDeadline == time) return
-            reanchor(lastRealSample)
+            // Disabling mid-tail keeps the last visible frontier, but stops compression immediately.
+            if (time == Long.MAX_VALUE) liftRate = 1.0 else reanchor(lastRealSample)
             completionDeadline = time
         }
 
@@ -424,7 +426,7 @@ internal class LyricInkView(context: Context) : View(context) {
         this.minimumFill = minimumFill
         this.fontSnapshot = fontSnapshot
         this.sweepState = sweepState
-        hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
+        hasBackground = line?.background?.hasLyricText() == true
         if (!sameLine) {
             emphasized = false
             sweepActive = false
@@ -475,9 +477,6 @@ internal class LyricInkView(context: Context) : View(context) {
             else -> listOf(credits, creditsAttribution).filter(String::isNotBlank).joinToString(AppText.get(R.string.player_a11y_separator))
         }
     }
-    private fun LyricVoice.hasLyricText(): Boolean =
-        text.isNotBlank() || tokens.any { it.text.isNotBlank() }
-
 
     private fun visiblePronunciation(voice: LyricVoice): String? = if (showPronunciation) {
         voice.pronunciation.ifBlank {

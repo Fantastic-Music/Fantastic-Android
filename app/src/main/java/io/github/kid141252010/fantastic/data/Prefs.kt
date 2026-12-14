@@ -97,6 +97,8 @@ class Prefs(context: Context) {
             .coerceIn(LyricBlurOptions.MIN_OFFSET, LyricBlurOptions.MAX_OFFSET),
     ))
     internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
+    private val _lyricTailAccelerationState = MutableStateFlow(sp.getBoolean("lyricTailAccelerationEnabled", true))
+    internal val lyricTailAccelerationState = _lyricTailAccelerationState.asStateFlow()
     private val _lyricHdrState = MutableStateFlow(sp.getBoolean("lyricHdrEnabled", false))
     internal val lyricHdrState = _lyricHdrState.asStateFlow()
     private val _lyricLayoutState = MutableStateFlow(LyricLayoutOptions(
@@ -150,6 +152,14 @@ class Prefs(context: Context) {
                 putInt("lyricBlurRadiusOffsetPx", normalized.radiusOffsetPx)
             }
             _lyricBlurState.value = normalized
+        }
+
+    internal var lyricTailAccelerationEnabled: Boolean
+        get() = _lyricTailAccelerationState.value
+        set(value) {
+            if (value == _lyricTailAccelerationState.value) return
+            sp.edit { putBoolean("lyricTailAccelerationEnabled", value) }
+            _lyricTailAccelerationState.value = value
         }
 
     internal var lyricHdrEnabled: Boolean
@@ -257,6 +267,10 @@ class Prefs(context: Context) {
     internal var lyricPronunciation: Boolean
         get() = sp.getBoolean("lyricPronunciation", false)
         set(value) = sp.edit { putBoolean("lyricPronunciation", value) }
+
+    internal var lyricAgentNames: Boolean
+        get() = sp.getBoolean("lyricAgentNames", true)
+        set(value) = sp.edit { putBoolean("lyricAgentNames", value) }
 
     internal var lyricRejectPinyin: Boolean
         get() = sp.getBoolean("lyricRejectPinyin", false)
