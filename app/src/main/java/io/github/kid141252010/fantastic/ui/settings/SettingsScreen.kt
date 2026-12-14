@@ -97,6 +97,7 @@ fun SettingsScreen(
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
     val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
+    val lyricHdr by prefs.lyricHdrState.collectAsStateWithLifecycle()
     val lyricLayout by prefs.lyricLayoutState.collectAsStateWithLifecycle()
     val addPlaylistSongs by prefs.addPlaylistSongsState.collectAsStateWithLifecycle()
     var rejectPinyin by remember { mutableStateOf(prefs.lyricRejectPinyin) }
@@ -438,7 +439,19 @@ fun SettingsScreen(
                                 { Text(AppText.get(R.string.settings_lyrics_tag_error, defaultLyricsOptions.script)) }
                             } else null,
                         )
-
+                        val hdrSupported = Build.VERSION.SDK_INT >= 34 && activity.display?.isHdr == true
+                        Md3PreferenceRow(
+                            title = AppText.get(R.string.settings_lyric_hdr),
+                            summary = AppText.get(if (hdrSupported) R.string.settings_lyric_hdr_summary
+                                else R.string.settings_lyric_hdr_requirement),
+                            trailing = {
+                                Switch(
+                                    checked = lyricHdr,
+                                    onCheckedChange = { prefs.lyricHdrEnabled = it },
+                                    enabled = hdrSupported || lyricHdr,
+                                )
+                            },
+                        )
                     }
                     if (settingsSection == SettingsSection.Diagnostics) {
                         Md3SectionHeader(AppText.get(R.string.settings_diagnostics))

@@ -103,6 +103,11 @@ class LyricsController(
     private var displayedSong: LyricSong? = null
     private var surface: NativeLyricsView? = null
     internal val attachedView get() = surface
+    internal var hdrEnabled = false
+        set(value) {
+            field = value
+            surface?.hdrEnabled = value
+        }
     private var translation = true
     private var pronunciation = false
 
@@ -143,8 +148,10 @@ class LyricsController(
         setSong(visibleSong(currentSong))
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
+                surface?.hdrEnabled = false
                 surface = this@apply
                 setSong(visibleSong(currentSong))
+                this@apply.hdrEnabled = this@LyricsController.hdrEnabled
                 showAnnotations(translation = this@LyricsController.translation, pronunciation = this@LyricsController.pronunciation)
                 lastSeekGeneration = -1
                 lyricSeekTarget = Long.MIN_VALUE

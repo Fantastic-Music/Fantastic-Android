@@ -5,6 +5,7 @@ import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 import io.github.kid141252010.fantastic.fonts.FontSnapshot
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -69,6 +70,28 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
     }
     private val ink = InkAdapter()
+    private var hdr: LyricHdr? = null
+    internal var hdrEnabled = false
+        set(value) {
+            field = value
+            updateHdr()
+        }
+
+    private fun updateHdr() {
+        val enabled = hdrEnabled && isAttachedToWindow && isHardwareAccelerated &&
+            song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true && display?.isHdr == true
+        if (enabled == (hdr != null)) return
+        if (enabled) {
+            if (Build.VERSION.SDK_INT < 34) return
+            val window = (context as? Activity)?.window ?: return
+            hdr = LyricHdr(window)
+        } else {
+            hdr?.close()
+            hdr = null
+        }
+        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr
+    }
+
     private val viewportCompositePaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
     }
@@ -318,6 +341,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         lyricEndMs = value?.lines?.maxOfOrNull { it.end } ?: 0L
         showAgentNames = hasMultipleAgentNames(value)
         song = value
+        updateHdr()
         phraseMatches = null
         updateViewport()
         activeSweepRows.clear()
@@ -640,6 +664,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     override fun onDetachedFromWindow() {
+        hdrEnabled = false
         cancelPlaybackFrame()
         frameMs = 0L
         finishMoves()
@@ -1460,6 +1485,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 return
             }
             onBindViewHolder(holder, position)
+        }
+
+        override fun onViewAttachedToWindow(holder: ViewHolder) {
+            (holder.itemView as LyricInkView).hdr = hdr
+        }
+
+        override fun onViewDetachedFromWindow(holder: ViewHolder) {
+            (holder.itemView as LyricInkView).hdr = null
         }
 
         override fun onViewRecycled(holder: ViewHolder) {

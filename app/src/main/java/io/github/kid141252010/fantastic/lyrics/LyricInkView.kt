@@ -235,6 +235,12 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun dp(value: Float) = value * density
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    internal var hdr: LyricHdr? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            invalidate()
+        }
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val solid = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bounds = Rect()
@@ -514,12 +520,15 @@ internal class LyricInkView(context: Context) : View(context) {
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
     }
 
+    private fun sweepBrightEdge(row: SweepRow, feather: Float): Float =
+        if (row.rtl) minOf(row.width, row.frontier + feather) else maxOf(0f, row.frontier - feather)
+
     private fun sweepGradient(block: Block, row: SweepRow, feather: Float, fading: Boolean): LinearGradient {
         val active = if (block.backing) LyricMotion.background else LyricMotion.foreground
         val waiting = LyricMotion.waiting
         val high = if (fading) ((active - waiting) * 255f / (255 - waiting)).roundToInt() else active
         // Preserve the entry edge, but let the entire gradient travel beyond the line on exit.
-        val bright = if (row.rtl) minOf(row.width, row.frontier + feather) else maxOf(0f, row.frontier - feather)
+        val bright = sweepBrightEdge(row, feather)
         val offset = block.x - row.x
         return LinearGradient((bright - offset) / block.scaleX, 0f, (row.frontier - offset) / block.scaleX, 0f,
             Color.argb(high, 255, 255, 255), if (fading) Color.TRANSPARENT else Color.argb(waiting, 255, 255, 255),
@@ -1684,7 +1693,14 @@ internal class LyricInkView(context: Context) : View(context) {
                     attributionBadge.setBounds(badgeLeft, 0, badgeLeft + badgeWidth, dp(20f).roundToInt())
                     attributionBadge.draw(canvas)
                 }
-                block.layout.draw(canvas)
+                val highlight = hdr
+                if (highlight != null && canvas.isHardwareAccelerated && ink > 0f && !isStatic &&
+                    !block.translation && !block.pronunciation && !block.ruby && !block.writerCredit &&
+                    !block.attribution && !block.agentName) {
+                    highlight.drawLine(canvas, block.layout, ink)
+                } else {
+                    block.layout.draw(canvas)
+                }
                 block.paint.alpha = 255
             } else {
                 for (bandIndex in block.bands.indices) {
@@ -1751,6 +1767,12 @@ internal class LyricInkView(context: Context) : View(context) {
                 glyph.x, band.baseline, glyph.rtl, textPaint)
             textPaint.clearShadowLayer()
             canvas.restoreToCount(saved)
+        }
+        val highlight = hdr
+        if (highlight != null && canvas.isHardwareAccelerated && !unlit && !block.pronunciation && !block.ruby) {
+            val offset = block.x - row.x
+            highlight.tintBand(canvas, left, top, right, bottom, ink, lit,
+                (sweepBrightEdge(row, feather) - offset) / block.scaleX, (frontier - offset) / block.scaleX)
         }
         mask.shader = null
         mask.color = Color.WHITE
