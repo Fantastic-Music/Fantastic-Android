@@ -152,45 +152,51 @@ internal class LyricLineTimeline(
         anchor = -1
     }
 
-    fun update(position: Long, frameMs: Long, firstVisible: Int, seeking: Boolean) {
+    fun update(position: Long, frameMs: Long, firstVisible: Int, sourceOnly: Boolean) {
         groupChanged = false
         if (position >= nextMembershipAt) updateMembership(position)
 
-        // Hand the playback slot off in the first source-time sample after the anchor ends.
-        val departing = !seeking && anchor >= 0 && firstSinging >= 0 &&
-            begins[firstSinging] < ends[anchor] && ends[anchor] <= position
+        // A prewarmed cursor can already be ahead of the source when browsing begins.
+        // Rebuild just the movement reference, leaving the singers and their sweeps intact.
+        if (sourceOnly && anchorGroup >= 0 && position < groups[anchorGroup].begin) {
+            anchorGroup = -1
+            anchor = -1
+        }
+        val handoff = !sourceOnly && anchor >= 0 && firstSinging >= 0 && firstSinging != anchor &&
+            begins[firstSinging] < ends[anchor] && begins[anchor] < ends[firstSinging]
 
         // An onset inside another voice is a membership event, not a prewarm target.
         var next = anchorGroup
         while (next + 1 < groups.size) {
             val group = groups[next + 1]
             if (position < group.begin) {
-                if (seeking || group.natural || group.joinsOverlap || frameMs == 0L ||
-                    firstSinging != lastSinging || departing || (overlapMove && position < moveArrivesAt)) break
+                if (sourceOnly || group.natural || group.joinsOverlap || frameMs == 0L ||
+                    firstSinging != lastSinging || handoff || (overlapMove && position < moveArrivesAt)) break
                 val stagger = LyricMotion.stagger(minOf(0, firstVisible - group.anchor))
                 if (position < maxOf(group.earliest(frameMs), start(group, frameMs) + stagger)) break
             }
             next++
         }
-        if (next < 0) return
         anchorGroup = next
-        val latest = groups[next]
+        // A short intro uses the first lyric as a spatial reference only. A long
+        // intro has its own dots, and membership remains empty until the onset.
+        val latest = groups.getOrNull(next) ?: groups.firstOrNull()?.takeUnless { it.natural } ?: return
         val target = when {
             position < latest.begin -> latest.anchor
             firstSinging >= 0 -> firstSinging
             anchor >= 0 && (latest.joinsOverlap || groupOf[anchor] == next) -> anchor
             else -> latest.anchor
         }
-        if (target == anchor && (moveFrameMs == frameMs || overlapMove)) return
+        if (target == anchor && (if (overlapMove) !sourceOnly else moveFrameMs == frameMs)) return
         moveFrameMs = frameMs
         val previousAnchor = anchor
         val group = groups[groupOf[target]]
-        overlapMove = departing || (target != anchor && latest.joinsOverlap && target == firstSinging)
+        overlapMove = handoff && target == firstSinging
         anchor = target
         duration = durations[target]
         if (overlapMove) {
             // Clamp negative stagger and avoid replaying the survivor's original onset.
-            moveStartsAt = if (departing) ends[previousAnchor] else position
+            moveStartsAt = minOf(ends[previousAnchor], position)
             moveEarliestAt = moveStartsAt
             moveArrivesAt = moveStartsAt + duration
             moveStartsNaturally = false

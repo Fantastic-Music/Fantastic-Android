@@ -388,6 +388,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val naturalEnd = BooleanArray(song.lines.size)
             for ((index, row) in rows.withIndex()) {
                 if (row.lyric == null) continue
+                if (song.timing == "Word") row.sweepState.updateNaturalEnd(row.lyric, pronunciation)
                 val lyricIndex = row.lyricIndex
                 if (rows.getOrNull(index - 1)?.dots == true) naturalBegin[lyricIndex] = true
                 val next = rows.getOrNull(index + 1)
@@ -488,6 +489,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
         if (this.translation == translation && this.pronunciation == pronunciation) return
+        if (this.pronunciation != pronunciation && song?.timing == "Word") {
+            for (row in lyricRows) row.sweepState.updateNaturalEnd(row.lyric ?: continue, pronunciation)
+        }
         this.translation = translation
         this.pronunciation = pronunciation
         prepareResize()
@@ -511,6 +515,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun pauseFollowing() {
         cancelFollowRestore()
         browsing = true
+        firstVisibleLyric = Int.MAX_VALUE
         finishMoves()
     }
 
@@ -592,6 +597,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             for (row in lyricRows) row.sweepState.reset()
             emphasizedLyricIds.clear()
             lineTimeline?.resetForSeek()
+            firstVisibleLyric = Int.MAX_VALUE
             lastDispatched = Long.MIN_VALUE
             positionCorrectionRequested = true
             // A seek, a track change, a published document or a fresh surface positions the list even while paused.
@@ -864,7 +870,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             requestLayout()
         }
         val timed = hasTimedLyrics()
-        if (timed) timeline?.update(currentTime, frameMs, if (animate) firstVisibleLyric else Int.MAX_VALUE, explicitJump)
+        if (timed) timeline?.update(currentTime, frameMs, if (animate) firstVisibleLyric else Int.MAX_VALUE,
+            sourceOnly = explicitJump || browsing || returnMovePending)
         var target = if (timed) lyricRows.getOrNull(timeline?.anchor ?: -1) else null
         var tailId = lyricRows.getOrNull(timeline?.lastSinging ?: -1)?.id ?: target?.id ?: NO_POSITION
         var duration = timeline?.duration ?: 560L
@@ -944,12 +951,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             selected = targetIndex
             selectedTailId = tailId
             selectedDuration = duration
+            if (explicitJump && (selected == NO_POSITION || !mayMoveList())) finishMoves()
             if (selected != NO_POSITION && mayMoveList() &&
                 (selectionChanged || topologyReflow || snap || positionCorrectionRequested || moveNeedsRecovery)) {
                 val anchor = layout.findViewByPosition(selected)
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
                     (anchor.layoutParams as LayoutParams).topMargin == paddingTop
-                val seekReplacesMove = explicitJump && (movesRunning || pendingMovePosition != NO_POSITION)
+                val seekReplacesMove = explicitJump && (movesRunning || pendingMovePosition != NO_POSITION || pendingResize)
                 if (topologyReflow || snap || seekReplacesMove ||
                     (pendingMovePosition != selected && (selectionChanged || !aligned))) {
                     val playbackMove = if (playing && !explicitJump && !returnMovePending && target?.lyric != null &&
@@ -1013,6 +1021,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun updateVisiblePresentation(snap: Boolean) {
         val now = SystemClock.uptimeMillis()
+        // Browsing and seeks invalidate the playback viewport. Wait for realignment
+        // before using it for stagger again, even if a new move interrupts the return.
+        val trackViewport = !browsing && (firstVisibleLyric != Int.MAX_VALUE ||
+            (pendingMovePosition == NO_POSITION && !movesRunning))
         firstVisibleLyric = Int.MAX_VALUE
         for (i in 0 until childCount) {
             val view = getChildAt(i) as LyricInkView
@@ -1024,7 +1036,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             updateInk(view, row, snap, now)
             view.updateBackingRoom(getChildAt(i + 1))
             val visualTop = view.top + view.translationY
-            if (visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
+            if (trackViewport && visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
                 val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
                 if (ordinal >= 0) firstVisibleLyric = minOf(firstVisibleLyric, ordinal)
             }

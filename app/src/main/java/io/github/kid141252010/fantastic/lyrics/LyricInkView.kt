@@ -76,9 +76,28 @@ internal class LyricInkView(context: Context) : View(context) {
             completionDeadline = time
         }
 
-        fun updateNaturalEnd(time: Long, realTime: Long) {
+        // Match addTimedVoice/sealSweepRows before any holder exists. Paired readings
+        // share their base time, while each visible ruby segment has its own clock.
+        private fun voiceEnd(voice: LyricVoice, pronunciation: Boolean): Long {
+            var bodyEnd = Long.MIN_VALUE
+            var rubyEnd = Long.MIN_VALUE
+            for (token in voice.tokens) {
+                if (token.text.isBlank()) continue
+                if (token.isTimed) bodyEnd = maxOf(bodyEnd, token.begin, token.end)
+                if (pronunciation) for (ruby in token.ruby) {
+                    if ((ruby.begin != 0L || ruby.end != 0L) && ruby.text.isNotBlank()) {
+                        rubyEnd = maxOf(rubyEnd, ruby.begin, ruby.end)
+                    }
+                }
+            }
+            // A voice without a timed body never creates animated cells, even with ruby.
+            return if (bodyEnd == Long.MIN_VALUE) bodyEnd else maxOf(bodyEnd, rubyEnd)
+        }
+
+        fun updateNaturalEnd(line: LyricLine, pronunciation: Boolean) {
+            val time = maxOf(voiceEnd(line.main, pronunciation), voiceEnd(line.background, pronunciation))
             if (naturalEnd == time) return
-            if (active) reanchor(realTime)
+            if (active) reanchor(lastRealSample)
             naturalEnd = time
         }
 
@@ -1483,12 +1502,6 @@ internal class LyricInkView(context: Context) : View(context) {
             (y + bottomPadding).roundToInt()
         } else collapsedContentHeight
         for (group in groups) group.glyphs.sortBy { it.index }
-        var naturalEnd = Long.MIN_VALUE
-        for (index in sweepRows.indices) {
-            val row = sweepRows[index]
-            if (row.width > 0f && row.sweeps.isNotEmpty()) naturalEnd = maxOf(naturalEnd, row.completedAt)
-        }
-        sweepState?.updateNaturalEnd(naturalEnd, position + LyricMotion.wordLeadMs)
         updateContentDescription()
 
     }
