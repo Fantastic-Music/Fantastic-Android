@@ -316,7 +316,6 @@ internal class LyricInkView(context: Context) : View(context) {
     private var touchActivationAllowed = true
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
-    var layoutMotionDuration = 560L
     private var collapsedContentHeight = 0
     private var expandedContentHeight = 0
     private var line: LyricLine? = null
@@ -804,7 +803,7 @@ internal class LyricInkView(context: Context) : View(context) {
         fixedBackingSlot = false
         backingHeightDuration = when {
             snap -> 0L
-            show -> layoutMotionDuration
+            show -> LyricMotion.backingEnterMs
             else -> LyricMotion.backingExitScaleMs
         }
         if (show || snap) {
@@ -860,8 +859,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun currentBackingScale(now: Long): Float {
         val target = if (backingTargetVisible) 1f else LyricMotion.backingScale
         if (backingHeightDuration == 0L) return target
-        val duration = if (backingTargetVisible) LyricMotion.backingEnterMs else LyricMotion.backingExitScaleMs
-        return backingScaleFrom + (target - backingScaleFrom) * backingProgress(now, duration)
+        return backingScaleFrom + (target - backingScaleFrom) * backingProgress(now, backingHeightDuration)
     }
 
     private fun currentBackingHeight(now: Long): Int {
@@ -872,7 +870,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun updateBackingMotion(now: Long) {
         if (backingHeightDuration == 0L || backingEnterTravel >= 0f) return
-        val duration = if (backingTargetVisible) maxOf(backingHeightDuration, LyricMotion.backingEnterMs)
+        val duration = if (backingTargetVisible) backingHeightDuration
             else maxOf(backingHeightDuration, LyricMotion.backingExitAlphaMs)
         if (backingExitTravel >= 1f || backingElapsed(now) >= duration) {
             backingHeightDuration = 0L
