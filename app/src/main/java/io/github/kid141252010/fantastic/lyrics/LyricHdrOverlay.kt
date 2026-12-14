@@ -1,11 +1,13 @@
 package io.github.kid141252010.fantastic.lyrics
 
+import android.graphics.BlendMode
 import android.graphics.Color
 import android.graphics.HardwareBufferRenderer
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.RenderNode
 import android.hardware.DataSpace
 import android.hardware.HardwareBuffer
@@ -16,6 +18,14 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.window.SurfaceSyncGroup
 import androidx.annotation.RequiresApi
+import java.util.function.Consumer
+import kotlin.math.roundToInt
+
+/** Window coordinates of the Compose content drawn above the lyric list. */
+internal class LyricHdrControls {
+    val annotations = RectF()
+    val candidates = RectF()
+}
 
 /** A non-input child of the window. Only the transparent lyric layer uses extended range. */
 @RequiresApi(34)
@@ -26,10 +36,11 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
     private val location = IntArray(2)
     private val crop = Rect()
     private val slots = ArrayList<Slot>(3)
+    private val frames = ArrayDeque<Frame>(3)
+    private val occlusion = Paint().apply { blendMode = BlendMode.DST_OUT }
     private var pending: SurfaceSyncGroup? = null
     private var closed = false
-    private var visible = false
-    private var sequence = 0L
+    private var showing = false
     private var attached = false
     val paint = LyricHdr()
 
@@ -55,7 +66,7 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
             executor.execute { if (pending === sync) finishPending() }
         } else {
             sync.markSyncReady()
-            hide()
+            fail("window sync unavailable")
         }
         return true
     }
@@ -65,18 +76,13 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
         pending = null
     }
 
-    fun draw(topFade: Paint, bottomFade: Paint, effects: LyricBlurEffects) {
+    fun draw(topFade: Paint, bottomFade: Paint, effects: LyricBlurEffects, controlsInset: Int, controlsVisibility: Float) {
         val sync = pending ?: return
         pending = null
-        val frame = ++sequence
         var submitted = false
         try {
-            if (!list.getLocalVisibleRect(crop) || !hasHighlights()) {
-                hide(sync)
-                return
-            }
+            if (!list.getLocalVisibleRect(crop) || !hasHighlights()) return
             val slot = acquire() ?: run {
-                hide(sync)
                 if (!closed) list.postInvalidateOnAnimation()
                 return
             }
@@ -90,44 +96,45 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
                 }
                 canvas.drawRect(0f, 0f, list.width.toFloat(), list.height.toFloat(), topFade)
                 canvas.drawRect(0f, 0f, list.width.toFloat(), list.height.toFloat(), bottomFade)
+                val controls = list.hdrControls
+                if (controls != null && controlsVisibility > 0f) {
+                    occlusion.alpha = (255f * controlsVisibility).roundToInt()
+                    canvas.drawRect(0f, (list.height - controlsInset).toFloat(),
+                        list.width.toFloat(), list.height.toFloat(), occlusion)
+                    list.getLocationInWindow(location)
+                    canvas.translate(-location[0].toFloat(), -location[1].toFloat())
+                    canvas.drawRect(controls.annotations, occlusion)
+                    canvas.drawRect(controls.candidates, occlusion)
+                }
             } finally {
                 slot.node.endRecording()
             }
-            list.getLocationInSurface(location)
-            val x = location[0].toFloat()
-            val y = location[1].toFloat()
+            list.getLocationInSurface(slot.position)
+            slot.crop.set(crop)
+            val frame = Frame(sync, slot)
+            slot.renderer.obtainRenderRequest().setColorSpace(LyricHdr.linear).draw(executor, frame)
             slot.busy = true
-            slot.renderer.obtainRenderRequest().setColorSpace(LyricHdr.linear).draw(executor) { result ->
-                try {
-                    // A skipped frame has no compositor release callback. Keep its producer
-                    // fence until the GPU has finished writing, just like a returned buffer.
-                    if (closed || frame != sequence) {
-                        slot.returnBuffer(result.fence)
-                    } else result.fence.use { fence ->
-                        if (result.status != HardwareBufferRenderer.RenderResult.SUCCESS) {
-                            fail("render status ${result.status}")
-                        } else SurfaceControl.Transaction().use { tx ->
-                            tx.setPosition(layer, x, y).setCrop(layer, crop)
-                                .setBuffer(layer, slot.buffer, fence, slot::release).setVisibility(layer, true)
-                            sync.addTransaction(tx)
-                            visible = true
-                        }
-                    }
-                } finally {
-                    sync.markSyncReady()
-                }
-            }
+            frames.addLast(frame)
+            showing = true
             submitted = true
         } finally {
-            if (!submitted) sync.markSyncReady()
+            if (!submitted) {
+                // A blank or starved frame must remove its predecessor in the same window sync.
+                if (!closed && showing) {
+                    showing = false
+                    frames.addLast(Frame(sync, null))
+                    submitReadyFrames()
+                } else sync.markSyncReady()
+            }
         }
     }
 
     private fun hasHighlights(): Boolean {
         for (i in 0 until list.childCount) {
             val row = list.getChildAt(i) as LyricInkView
-            if (row.hasHighlight && row.visibility == View.VISIBLE && row.alpha > 0f &&
-                row.y < crop.bottom && row.y + row.height > crop.top) return true
+            // Animated backing vocals and glow can extend beyond the measured row. The
+            // recording canvas and the frame's viewport crop already clip the actual pixels.
+            if (row.hasHighlight && row.visibility == View.VISIBLE && row.alpha > 0f) return true
         }
         return false
     }
@@ -146,18 +153,48 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
         return Slot(buffer).also { slots.add(it) }
     }
 
-    fun clear() {
-        sequence++
-        hide()
+    // A later recording doesn't invalidate the preceding one. The main executor owns the queue,
+    // including hides, so even out-of-order producer callbacks finish their window syncs in order.
+    private inner class Frame(val sync: SurfaceSyncGroup, val slot: Slot?) : Consumer<HardwareBufferRenderer.RenderResult> {
+        var producer: SyncFence? = null
+
+        override fun accept(result: HardwareBufferRenderer.RenderResult) {
+            if (closed) {
+                checkNotNull(slot).returnBuffer(result.fence)
+                return
+            }
+            producer = result.fence
+            if (result.status != HardwareBufferRenderer.RenderResult.SUCCESS) {
+                fail("render status ${result.status}")
+                return
+            }
+            submitReadyFrames()
+        }
     }
 
-    private fun hide(sync: SurfaceSyncGroup? = null) {
-        if (!visible) return
-        SurfaceControl.Transaction().use { tx ->
-            tx.setVisibility(layer, false).setBuffer(layer, null)
-            if (sync == null) tx.apply() else sync.addTransaction(tx)
+    private fun submitReadyFrames() {
+        while (frames.isNotEmpty()) {
+            val frame = frames.first()
+            val slot = frame.slot
+            val fence = frame.producer
+            if (slot != null && fence == null) return
+            frames.removeFirst()
+            try {
+                SurfaceControl.Transaction().use { tx ->
+                    if (slot == null) {
+                        tx.setVisibility(layer, false).setBuffer(layer, null)
+                    } else {
+                        tx.setPosition(layer, slot.position[0].toFloat(), slot.position[1].toFloat())
+                            .setCrop(layer, slot.crop).setBuffer(layer, slot.buffer, fence, slot::release)
+                            .setVisibility(layer, true)
+                    }
+                    frame.sync.addTransaction(tx)
+                }
+            } finally {
+                fence?.close()
+                frame.sync.markSyncReady()
+            }
         }
-        visible = false
     }
 
     private fun fail(reason: String) {
@@ -168,14 +205,29 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
     fun close() {
         closed = true
         list.viewTreeObserver.removeOnPreDrawListener(this)
+        // Detaching also isolates transactions already handed off to the previous song's root
+        // sync. None of the per-frame transactions can reparent this layer.
+        SurfaceControl.Transaction().use {
+            it.setVisibility(layer, false).setBuffer(layer, null).reparent(layer, null).apply()
+        }
         finishPending()
-        SurfaceControl.Transaction().use { it.setVisibility(layer, false).reparent(layer, null).apply() }
+        while (frames.isNotEmpty()) {
+            val frame = frames.removeFirst()
+            frame.producer?.let { fence ->
+                fence.close()
+                checkNotNull(frame.slot).busy = false
+            }
+            frame.sync.markSyncReady()
+        }
         layer.release()
-        for (slot in slots) slot.close()
+        // Busy slots are still owned by the producer or compositor. Their callback closes them.
+        for (slot in slots) if (!slot.busy) slot.close()
         slots.clear()
     }
 
     private inner class Slot(val buffer: HardwareBuffer) {
+        val crop = Rect()
+        val position = IntArray(2)
         val node = RenderNode("Lyric highlights").apply { setPosition(0, 0, buffer.width, buffer.height) }
         val renderer = HardwareBufferRenderer(buffer).apply { setContentRoot(node) }
         var busy = false
@@ -188,6 +240,7 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
         fun returnBuffer(fence: SyncFence) {
             if (closed) {
                 fence.close()
+                close()
                 return
             }
             releaseFence = fence
