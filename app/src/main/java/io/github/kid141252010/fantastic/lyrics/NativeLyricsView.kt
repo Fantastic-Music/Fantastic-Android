@@ -1061,7 +1061,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // 移除通知之后、布局趟之前，下标可能已经指向相邻行；按稳定 id 复核。
             if (getChildViewHolder(view).itemId != row.id.toLong()) continue
             updateInk(view, row, snap, now)
-            view.updateBackingRoom(getChildAt(i - 1) as? LyricInkView, getChildAt(i + 1), now)
+            // Dots are still unlit when the outgoing backing needs the room below the lead.
+            val next = getChildAt(if (openingGap && position + 1 == selected) i + 2 else i + 1)
+            view.updateBackingRoom(getChildAt(i - 1) as? LyricInkView, next, now)
             val visualTop = view.top + view.translationY
             if (trackViewport && visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
                 val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
