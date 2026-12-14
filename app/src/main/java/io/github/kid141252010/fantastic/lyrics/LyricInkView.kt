@@ -603,10 +603,17 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         }
         val lit = emphasized && !exiting
+        // The lead shares the upper voice's preview clock, but its ink still follows the source.
+        val preview = when {
+            !backingAbove || entering || snap || reduceMotion -> 0f
+            // Onset can skip the last preview frame. Finish both scales together.
+            lit && backingEnterTravel > 0f -> 1f
+            else -> backingPreview
+        }
         val target = if (lit || entering) 1f else LyricMotion.normalScale
         val ink = if (lit) 1f else 0f
         if (!exiting || snap || reduceMotion) exitPosition = Long.MIN_VALUE
-        if (!entering || snap || reduceMotion) followingEnter = false
+        if ((!entering && preview == 0f) || snap || reduceMotion) followingEnter = false
         if (interlude && !reduceMotion && interludeEnd - position <= LyricMotion.dotRowExitMs) {
             exitDots(now, snap || !scaleInitialized)
         } else if (snap || reduceMotion) {
@@ -627,7 +634,7 @@ internal class LyricInkView(context: Context) : View(context) {
             }
             // A completed or absent move has no intermediate frames. Fade in place instead of snapping.
             if (exiting && (progress < 1f || exitPosition != Long.MIN_VALUE)) followExit(progress, now)
-            else updateEmphasis(entering, progress, lit, now)
+            else updateEmphasis(entering, progress, preview, lit, now)
         }
         scaleInitialized = true
         this.emphasized = emphasized
@@ -641,8 +648,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (drawing && visualTop >= focusTop && (progress < 1f || visualTop == focusTop.toFloat())) {
                     followBackingEnter(progress, now)
                 }
-            } else if (backingAbove && backingPreview > 0f && !snap && !reduceMotion) {
-                followBackingEnter(backingPreview, now, reserveSlot = false)
+            } else if (preview > 0f) {
+                followBackingEnter(preview, now, reserveSlot = false)
             } else {
                 val show = isStatic || lit
                 setBackingVisibility(show, isStatic || snap || reduceMotion || (show && backingEnterTravel >= 0f), now)
@@ -696,16 +703,17 @@ internal class LyricInkView(context: Context) : View(context) {
         }
     }
 
-    private fun updateEmphasis(entering: Boolean, progress: Float, singing: Boolean, now: Long) {
+    private fun updateEmphasis(entering: Boolean, progress: Float, preview: Float, singing: Boolean, now: Long) {
         val scale = if (singing || entering) 1f else LyricMotion.normalScale
-        if (entering && (followingEnter || (progress > 0f && progress < 1f))) {
+        if (preview > 0f || (entering && (followingEnter || (progress > 0f && progress < 1f)))) {
             if (!followingEnter) {
                 scaleFrom = currentScale(now)
                 scaleTarget = scaleFrom
                 scaleDuration = 0L
                 followingEnter = true
             }
-            scaleTarget = maxOf(scaleTarget, scaleFrom + (1f - scaleFrom) * progress)
+            val travel = if (preview > 0f) preview else progress
+            scaleTarget = maxOf(scaleTarget, scaleFrom + (1f - scaleFrom) * travel)
         } else if ((!entering || progress > 0f) && scaleTarget != scale) {
             scaleFrom = currentScale(now)
             scaleTarget = scale
