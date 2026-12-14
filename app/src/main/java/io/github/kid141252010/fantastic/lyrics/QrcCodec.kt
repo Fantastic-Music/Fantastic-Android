@@ -74,17 +74,8 @@ internal object QrcCodec {
                 if (timing != null) {
                     val start = timing.groupValues[1].toLongOrNull()?.takeIf { it.valid() }
                     val duration = timing.groupValues[2].toLongOrNull()?.takeIf { it.valid() }
-                    if (start != null && duration != null && (start + duration).valid() &&
-                        tokens.size <= MAX_SEGMENTS && segment.isNotBlank()
-                    ) {
-                        tokens.add(
-                            ParsedToken(
-                                start,
-                                start + duration,
-                                segment,
-                                spaceAfter = segment.lastOrNull()?.isLyricSpace() == true,
-                            ),
-                        )
+                    if (start != null && duration != null && (start + duration).valid() && tokens.size <= MAX_SEGMENTS) {
+                        tokens.appendQrcSegment(start, start + duration, segment)
                     }
                 } else if (',' !in value) {
                     parts.append(match.value)
@@ -164,4 +155,15 @@ internal object QrcCodec {
         }
         output.toByteArray()
     }
+}
+
+internal fun MutableList<ParsedToken>.appendQrcSegment(begin: Long, end: Long, segment: String) {
+    if (segment.isEmpty()) return
+    if (segment.isLyricBlank()) {
+        // QRC 会给词间空格单独标时。保留分隔，不让空格参与扫亮、音译配对或逐词数量限制。
+        val previous = lastOrNull() ?: return
+        if (!previous.spaceAfter) this[lastIndex] = previous.copy(text = previous.text + " ", spaceAfter = true)
+        return
+    }
+    add(ParsedToken(begin, end, segment, spaceAfter = segment.last().isLyricSpace()))
 }

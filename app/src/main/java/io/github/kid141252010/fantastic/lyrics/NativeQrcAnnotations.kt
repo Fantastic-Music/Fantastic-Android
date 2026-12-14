@@ -96,8 +96,8 @@ private suspend fun parseQrc(text: String): List<Source> {
             val value = match.groupValues[1]
             val timing = tuple.matchEntire(value)?.bounds()
             if (timing != null) {
-                if (tokens.size <= MAX_SEGMENTS && useful(segment).isNotEmpty()) {
-                    tokens.add(ParsedToken(timing.begin, timing.end, segment, spaceAfter = segment.lastOrNull()?.isLyricSpace() == true))
+                if (tokens.size <= MAX_SEGMENTS && segment.trimLyricSpace() != "//") {
+                    tokens.appendQrcSegment(timing.begin, timing.end, segment)
                 }
             } else if (',' !in value) {
                 parts.append(match.value)
