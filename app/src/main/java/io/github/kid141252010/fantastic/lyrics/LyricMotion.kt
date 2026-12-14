@@ -196,10 +196,10 @@ internal object LyricMotion {
             stiffness = springStiffness()
             target = top
         }
+
         // Keep the inherited velocity. Increase damping only if it would cross the new target.
         private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else
             maxOf(lineSettle / (endAt - startAt), -initialVelocity / offset)
-
 
         private fun sampleSpring(now: Long) {
             if (now >= endAt || offset == 0.0) {

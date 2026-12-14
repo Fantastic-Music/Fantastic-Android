@@ -402,7 +402,6 @@ internal class LyricInkView(context: Context) : View(context) {
             followingEnter = false
             lastPaintedMaskTime = Long.MIN_VALUE
             backgroundVisible = hasBackground && isStatic
-            backingExitTravel = 0f
             backingTargetVisible = backgroundVisible
             backingHeightDuration = 0L
             backingExitTravel = 0f
@@ -640,11 +639,7 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         alphaFrom = currentAlpha(now)
         alphaTarget = ink
-        alphaAt = now + when {
-            !singing -> LyricMotion.lineAlphaExitDelayMs
-            isWord -> 0L
-            else -> LyricMotion.lineAlphaEnterDelayMs
-        }
+        alphaAt = if (interlude && singing) now + LyricMotion.lineAlphaEnterDelayMs else now
         alphaDuration = if (singing || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
     }
 
