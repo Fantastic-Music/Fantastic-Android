@@ -33,22 +33,38 @@ internal class HiroCookieJar {
             val data = raw.hiroMap() ?: continue
             val value = data["value"] as? String ?: continue
             if (value.isEmpty()) continue
-            val domain = data["domain"].hiroString().ifEmpty { origin.host }.trimStart('.').lowercase(Locale.ROOT)
-            if (!HiroUrls.isAppleHost(domain) || (origin.host != domain && !origin.host.endsWith(".$domain"))) throw HiroError("apple_store_cookie_invalid")
-            val path = data["path"].hiroString().ifEmpty { "/" }
-            try {
-                val builder = Cookie.Builder().name(name).value(value).domain(domain).path(path).secure()
+            val scope = data["domain"] ?: ""
+            if (scope !is String) continue
+            val domain = scope.removePrefix(".").lowercase(Locale.ROOT)
+            if (scope.isNotEmpty()) {
+                if (!HiroUrls.isAppleHost(domain)) continue
+                if (origin.host != domain && !origin.host.endsWith(".$domain")) continue
+            }
+            val path = data["path"] ?: "/"
+            if (path !is String) continue
+            val cookie = try {
+                val builder = Cookie.Builder().name(name).value(value).path(path.ifEmpty { "/" }).secure()
+                if (scope.isEmpty()) builder.hostOnlyDomain(origin.host) else builder.domain(domain)
                 cookieTime(data["expires"].hiroString())?.let { builder.expiresAt(it) }
-                put(builder.build())
-            } catch (_: IllegalArgumentException) { throw HiroError("apple_store_cookie_invalid") }
+                builder.build()
+            } catch (_: IllegalArgumentException) {
+                // Like an invalid Set-Cookie header, reject only this entry.
+                continue
+            }
+            put(cookie)
         }
     }
 
-    private fun put(cookie: Cookie) {
-        if (cookie.name.length > 256 || cookie.value.length > 16_384) throw HiroError("apple_store_cookie_invalid")
-        cookies.removeAll { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
-        if (cookie.expiresAt > System.currentTimeMillis()) cookies.add(cookie)
-        if (cookies.size > 512) throw HiroError("apple_store_cookie_invalid")
+    private fun put(cookie: Cookie): Boolean {
+        if (!validFields(cookie.name, cookie.value)) return false
+        val now = System.currentTimeMillis()
+        cookies.removeAll {
+            it.expiresAt <= now || (it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path)
+        }
+        if (cookie.expiresAt <= now) return true
+        if (cookies.size >= MAX_COOKIES) return false
+        cookies.add(cookie)
+        return true
     }
 
     @Synchronized
@@ -73,8 +89,15 @@ internal class HiroCookieJar {
     fun clear() { cookies.clear() }
 
     companion object {
+        private const val MAX_COOKIES = 512
+
+        private fun validFields(name: String, value: String): Boolean =
+            name.length in 1..256 && value.length <= 16_384 &&
+                name.all { it in '!'..'~' && it != ';' && it != '=' } &&
+                value.all { it in ' '..'~' && it != ';' }
+
         fun fromJson(array: JSONArray): HiroCookieJar {
-            if (array.length() > 512) throw HiroError("apple_store_cookie_invalid")
+            if (array.length() > MAX_COOKIES) throw HiroError("apple_store_cookie_invalid")
             val jar = HiroCookieJar()
             try {
                 for (index in 0 until array.length()) {
@@ -86,7 +109,7 @@ internal class HiroCookieJar {
                     if (value.getBoolean("hostOnly")) builder.hostOnlyDomain(domain) else builder.domain(domain)
                     if (value.optBoolean("secure")) builder.secure()
                     if (value.optBoolean("httpOnly")) builder.httpOnly()
-                    jar.put(builder.build())
+                    if (!jar.put(builder.build())) throw HiroError("apple_store_cookie_invalid")
                 }
             } catch (failure: HiroError) { throw failure }
             catch (_: Exception) { throw HiroError("apple_store_cookie_invalid") }
