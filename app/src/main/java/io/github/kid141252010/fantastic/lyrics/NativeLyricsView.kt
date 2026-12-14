@@ -1426,6 +1426,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val visualTop = top.coerceIn(minimum, maximum)
         child.translationY = visualTop - child.top
+        // Before traversal, measure the incoming backing at the same progress as its row.
+        if (row != null && motionFocus != NO_POSITION && row.lyricIndex == motionFocus &&
+            row.moveLayout == moveLayout && !overlapHandoff && moveStaggerFrom != NO_POSITION &&
+            !snapScaleChanges && !isInLayout && visualTop >= paddingTop) {
+            (child as LyricInkView).followBackingEnter(row.move.progress(child.translationY), lastClockSampleAt)
+        }
         return visualTop
     }
 

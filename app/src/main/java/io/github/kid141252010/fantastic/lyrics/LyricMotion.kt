@@ -83,7 +83,7 @@ internal object LyricMotion {
         private var velocity = 0.0
         private var target = 0f
         private var offset = 0.0
-        private var travel = 0f
+        private var progressFrom = 0f
         private var initialVelocity = 0.0
         private var stiffness = 0.0
         private var startAt = Long.MIN_VALUE
@@ -97,7 +97,7 @@ internal object LyricMotion {
             position = visualTop
             velocity = 0.0
             offset = 0.0
-            travel = 0f
+            progressFrom = 0f
             startAt = Long.MIN_VALUE
             endAt = Long.MIN_VALUE
             nextStart = Long.MAX_VALUE
@@ -109,14 +109,14 @@ internal object LyricMotion {
                 return
             }
             if (target == top) return
-            // Backing height changes move the destination, not the spring's screen-space origin.
-            if (now < endAt && offset != 0.0) {
-                val delta = target - top
-                offset += delta
-                travel += delta
-                stiffness = springStiffness()
-            }
-            target = top
+            if (now < endAt) refit(top, now, endAt) else target = top
+        }
+
+        // A height change must not apply the new destination retroactively to elapsed frames.
+        private fun refit(top: Float, now: Long, end: Long) {
+            sampleSpring(now)
+            progressFrom = progress(position - target)
+            startSpring(top, now, end)
         }
 
         fun shiftTime(delta: Long) {
@@ -136,8 +136,7 @@ internal object LyricMotion {
                 nextStart = maxOf(start, now)
                 nextEnd = end
             } else if (now < endAt && end != endAt && offset != 0.0) {
-                sampleSpring(now)
-                startSpring(target, now, end)
+                refit(target, now, end)
             }
         }
 
@@ -158,7 +157,7 @@ internal object LyricMotion {
                 // Preserve the actual screen position captured before RecyclerView reflowed the row.
                 position = visualTop
                 startSpring(top, now, end)
-                travel = offset.toFloat()
+                progressFrom = 0f
             } else {
                 nextTarget = top
                 nextStart = handoff
@@ -175,16 +174,15 @@ internal object LyricMotion {
         /** Use the displayed translation, including ordering constraints, not the layout slot alone. */
         fun progress(translation: Float): Float = when {
             nextStart != Long.MAX_VALUE -> 0f
-            travel == 0f -> 1f
-            else -> (1f - translation / travel).coerceIn(0f, 1f)
+            offset == 0.0 -> 1f
+            else -> progressFrom + (1f - progressFrom) * (1f - translation / offset.toFloat()).coerceIn(0f, 1f)
         }
 
         private fun beginNext() {
             val start = maxOf(nextStart, startAt)
             sampleSpring(start)
             startSpring(nextTarget, start, nextEnd)
-            // A refresh-rate correction can refit the spring, but must not restart visual focus.
-            travel = offset.toFloat()
+            progressFrom = 0f
             nextStart = Long.MAX_VALUE
         }
 
