@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import android.content.res.ColorStateList
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.accessibility.AccessibilityManager
+import android.graphics.RectF
 import android.widget.ProgressBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Easing
@@ -41,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -56,6 +59,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.kid141252010.fantastic.data.LyricBlurOptions
 import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 import io.github.kid141252010.fantastic.data.LyricPhraseDictionarySnapshot
+import io.github.kid141252010.fantastic.lyrics.LyricHdrControls
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.playback.PlayerState
 import io.github.kid141252010.fantastic.ui.theme.LocalFontWeights
@@ -213,6 +217,7 @@ internal fun LyricsPlayerPane(
     var popupExpanded by remember(mediaId) { mutableStateOf(false) }
     var pointerDown by remember { mutableStateOf(false) }
     var headerHeight by remember { mutableIntStateOf(0) }
+    val hdrControls = remember(lyrics) { LyricHdrControls() }
     val touchExploration = touchExplorationActive()
     val controlsVisible = controlsMode == LyricsControlsMode.Shown || status != LyricsController.Status.Ready || touchExploration
     val controlsTransition = updateTransition(controlsVisible, label = "Lyrics controls")
@@ -257,6 +262,7 @@ internal fun LyricsPlayerPane(
                         factory = lyrics::createView,
                         modifier = Modifier.fillMaxSize(),
                         update = { view ->
+                            view.hdrControls = hdrControls
                             view.hdrPaneVisible = hdrPaneVisible && !popupExpanded
                             view.setFontSnapshot(fontSnapshot)
                             view.setFontWeight(lyricFontWeight)
@@ -319,6 +325,7 @@ internal fun LyricsPlayerPane(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showAnnotations) {
                     LyricsAnnotationLauncher(
+                        modifier = Modifier.hdrBounds(lyrics, hdrControls.annotations),
                         translation = translation,
                         pronunciation = pronunciation,
                         translationAvailable = translationAvailable,
@@ -331,6 +338,7 @@ internal fun LyricsPlayerPane(
                 }
                 if (showCandidates) {
                     HeaderAction(
+                        modifier = Modifier.hdrBounds(lyrics, hdrControls.candidates),
                         symbol = PlayerSymbol.More,
                         description = stringResource(R.string.player_lyrics_candidates),
                         padding = PaddingValues(start = if (showAnnotations) 4.dp else 32.dp, end = 10.dp, top = 10.dp),
@@ -339,6 +347,24 @@ internal fun LyricsPlayerPane(
                     ) { if (interactive) lyrics.showCandidateSheet() }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Modifier.hdrBounds(lyrics: LyricsController, bounds: RectF): Modifier {
+    DisposableEffect(lyrics, bounds) {
+        onDispose {
+            bounds.setEmpty()
+            lyrics.attachedView?.takeIf { it.hdrEnabled }?.invalidate()
+        }
+    }
+    return onGloballyPositioned { coordinates ->
+        val area = coordinates.boundsInWindow()
+        if (bounds.left != area.left || bounds.top != area.top ||
+            bounds.right != area.right || bounds.bottom != area.bottom) {
+            bounds.set(area.left, area.top, area.right, area.bottom)
+            lyrics.attachedView?.takeIf { it.hdrEnabled }?.invalidate()
         }
     }
 }

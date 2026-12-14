@@ -54,8 +54,9 @@ internal fun LyricsAnnotationLauncher(
     modifier: Modifier = Modifier,
 ) {
     val active = (translationAvailable && translation) || (pronunciationAvailable && pronunciation)
-    Box(modifier) {
+    Box {
         HeaderAction(
+            modifier = modifier,
             symbol = PlayerSymbol.Translations,
             description = stringResource(R.string.player_lyrics_annotations),
             padding = PaddingValues(start = 32.dp, end = 10.dp, top = 10.dp),

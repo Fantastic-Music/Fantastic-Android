@@ -1737,7 +1737,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 it.setClipToBounds(false)
                 highlightNode = it
             }
-            node.setPosition(0, 0, width, height)
+            // Keep the blur layer large enough for the whole voice during a height transition.
+            node.setPosition(0, 0, width, maxOf(height, expandedContentHeight))
             val recording = node.beginRecording()
             try {
                 drawBlocks(recording, scale, ink, backingAlpha, backingScale, backingOffset,

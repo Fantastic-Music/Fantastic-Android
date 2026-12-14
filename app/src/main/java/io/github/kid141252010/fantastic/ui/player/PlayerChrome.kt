@@ -77,9 +77,9 @@ internal fun HeaderAction(
     onClick: () -> Unit,
 ) {
     if (exactHitTarget) {
-        Box(modifier.padding(padding), contentAlignment = Alignment.Center) {
+        Box(Modifier.padding(padding), contentAlignment = Alignment.Center) {
             Box(
-                Modifier.size(symbol.intrinsicSize)
+                modifier.size(symbol.intrinsicSize)
                     .then(if (checked != null) Modifier.semantics { selected = checked } else Modifier)
                     .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
                 contentAlignment = Alignment.Center,

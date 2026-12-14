@@ -73,6 +73,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private val ink = InkAdapter()
     private var hdr: LyricHdrOverlay? = null
     private var hdrUnavailable = false
+    internal var hdrControls: LyricHdrControls? = null
     internal var hdrPaneVisible = false
         set(value) {
             if (field == value) return
@@ -360,7 +361,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     fun setSong(value: LyricSong?) {
         generation++
-        if (Build.VERSION.SDK_INT >= 34) hdr?.clear()
+        releaseHdr()
         cancelBlurRestore()
         cancelFollowRestore()
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
@@ -835,7 +836,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             canvas.restoreToCount(layer)
         }
         if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated && blurEffects != null) {
-            hdr?.draw(fading, bottomFading, blurEffects)
+            hdr?.draw(fading, bottomFading, blurEffects, controlsInset, controlsVisibility)
         }
         if (blurAnimating && isAttachedToWindow) postInvalidateOnAnimation()
     }
@@ -1330,7 +1331,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (!tracking) {
             // A clock correction can finish the entire batch before the final collapse layout.
             if (compensatingBacking) {
-                for (i in 0 until childCount) getChildAt(i).translationY = 0f
+                resetLineTranslations()
                 compensatingBacking = false
             }
             return
@@ -1437,6 +1438,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val anchor = layout.findViewByPosition(selected)
         val pivot = (if (anchor == null) 0 else indexOfChild(anchor)).coerceAtLeast(0)
         lineMovesInFrame = false
+        hdrRowsMoved = false
         if (pivot < childCount) {
             // Keep the playback slot fixed and resolve any crossing outward from it.
             val top = placeMovingRow(pivot, now, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
@@ -1445,6 +1447,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             var lowerLimit = top
             for (i in pivot + 1 until childCount) lowerLimit = placeMovingRow(i, now, lowerLimit + 1f, Float.POSITIVE_INFINITY)
         }
+        // Translation changes can bypass dispatchDraw even on the last, already settled sample.
+        if (hdrRowsMoved) invalidate()
         movesRunning = lineMovesInFrame
         if (!movesRunning) {
             moveInPlaybackTime = false
@@ -1453,6 +1457,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private var lineMovesInFrame = false
+    private var hdrRowsMoved = false
     private var compensatingBacking = false
 
     private fun placeMovingRow(index: Int, now: Long, minimum: Float, maximum: Float): Float {
@@ -1464,8 +1469,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             top = row.move.position
         }
         val visualTop = top.coerceIn(minimum, maximum)
-        child.translationY = visualTop - child.top
+        setLineTranslation(child, visualTop - child.top)
         return visualTop
+    }
+
+    private fun setLineTranslation(child: View, offset: Float) {
+        if (child.translationY == offset) return
+        child.translationY = offset
+        if (hdr != null) hdrRowsMoved = true
+    }
+
+    private fun resetLineTranslations() {
+        hdrRowsMoved = false
+        for (i in 0 until childCount) setLineTranslation(getChildAt(i), 0f)
+        if (hdrRowsMoved) invalidate()
     }
 
     private fun finishMoves() {
@@ -1477,7 +1494,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         moveInPlaybackTime = false
         compensatingBacking = false
         clearMoveSpace()
-        for (i in 0 until childCount) getChildAt(i).translationY = 0f
+        resetLineTranslations()
     }
 
     private fun isActiveVisible(): Boolean {
