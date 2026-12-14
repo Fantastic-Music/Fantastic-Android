@@ -231,7 +231,7 @@ internal object LyricMotion {
             velocity = (slope - stiffness * displacement) * decay * (1.0 + tail * (2.0 + tail))
             if (backingShare > 0.0) {
                 // Spread the extra travel over the whole interval with zero speed at both ends.
-                // All staggered rows share this profile so the rows below do not catch the anchor.
+                // The incoming row and its followers share this profile to preserve their spacing.
                 val duration = (endAt - startAt).toDouble()
                 val u = elapsed / duration
                 val rest = remaining / duration

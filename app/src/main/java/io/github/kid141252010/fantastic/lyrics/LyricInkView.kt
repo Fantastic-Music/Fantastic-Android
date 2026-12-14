@@ -2071,7 +2071,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 opacity = 1f - exit
             }
         }
-        val y = height / 2f
+        // Extra space below the dots holds the next verse in place, not a taller dot glyph box.
+        val y = minOf(height, collapsedContentHeight) / 2f
         val save = canvas.save()
         val rowScale = currentScale(now)
         canvas.scale(scale * rowScale, scale * rowScale, pivot, y)
