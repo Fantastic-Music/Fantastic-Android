@@ -245,6 +245,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (canRunPlaybackFrames()) {
             updateFramePeriod()
             updatePosition(now = nanos / 1_000_000L)
+            // A frame-clock handoff continues during a pause or a wait for audio synchronization.
+            if (movesRunning && !moveInPlaybackTime && motionFocus != NO_POSITION) invalidate()
             sampleLineMoves()
             schedulePlaybackFrame()
         }
@@ -901,7 +903,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         // The last movement sample can precede drawing. Let the destination draw at full size
         // even when the onset and the end of motion fall in the same frame.
         if (motionFocus != NO_POSITION && timeline != null && !timeline.contains(motionFocus) &&
-            !timeline.beforeOnset(motionFocus, currentTime)) {
+            !timeline.beforeOnset(motionFocus, currentTime) && !emphasizedLyricIds[lyricRows[motionFocus].id]) {
             setMotionFocus(NO_POSITION)
         }
         if (gapAnchors && gap != null) {
@@ -1258,8 +1260,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun prepareResize() {
         if (!animate || !isLaidOut || !isAttachedToWindow || !hasPlaybackAnchor || displayed.isEmpty() ||
             pendingResize || pendingMovePosition != NO_POSITION) return
-        // Rebase geometry during an unfinished arrival without advancing the playback slot in frame time.
-        if (movesRunning && moveInPlaybackTime && moveSourceSample < pendingArrivalAt) return
+        // Keep both playback and frame-clock handoffs on the geometry-only rebase path.
+        if (movesRunning && motionFocus != NO_POSITION) return
         captureMoveLayout()
         pendingResize = true
         pendingMoveDuration = selectedDuration
@@ -1316,8 +1318,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val position = pendingMovePosition
         val managed = position != NO_POSITION || pendingResize
         val tracking = managed || movesRunning
-        moveLayout++
         super.onLayout(changed, l, t, r, b)
+        moveLayout++
         if (!userOwnsList() && (playing || position != NO_POSITION || snapToSelection)) {
             // Keep the requested playback offset when LinearLayoutManager closes its end gap.
             val anchor = layout.findViewByPosition(selected)
