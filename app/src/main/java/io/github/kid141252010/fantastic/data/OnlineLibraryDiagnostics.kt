@@ -8,7 +8,6 @@ internal enum class OnlineLibraryStage(val code: String) {
     CreatedPlaylists("qq_created_playlists"),
     FavoriteIdentity("qq_favorite_identity"),
     CollectedPlaylists("qq_collected_playlists"),
-    Artists("qq_artists"),
     Albums("qq_albums"),
     PlaylistSongs("qq_playlist_songs"),
     PlaylistMetadata("qq_playlist_metadata"),
