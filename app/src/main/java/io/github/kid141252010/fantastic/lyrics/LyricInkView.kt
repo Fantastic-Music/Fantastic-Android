@@ -642,18 +642,12 @@ internal class LyricInkView(context: Context) : View(context) {
                 }
                 if (exiting && backingHeightDuration > 0L) fixedBackingSlot = true
             }
-            if (drawing && !backingTargetVisible && backingHeightDuration > 0L && focusTop >= 0) {
-                // Keep the exit monotonic even if a new target interrupts the move.
-                val toTop = when {
-                    visualTop <= 0f -> 1f
-                    visualTop >= focusTop -> 0f
-                    else -> 1f - visualTop / focusTop
-                }
-                val travel = if (exiting) maxOf(toTop, progress) else toTop
-                if (travel > backingExitTravel) {
-                    backingExitTravel = travel
-                    invalidate()
-                }
+            // The lead can cross the viewport edge while the entire backing is still visible.
+            // Bound its own fade and contraction by the handoff, not the lead's screen coordinate.
+            if (drawing && exitPosition != Long.MIN_VALUE && !backingTargetVisible &&
+                backingHeightDuration > 0L && progress > backingExitTravel) {
+                backingExitTravel = progress
+                invalidate()
             }
         }
         if (presentationChanged || oldScale != scaleTarget || oldAlpha != alphaTarget) invalidate()
@@ -1411,12 +1405,13 @@ internal class LyricInkView(context: Context) : View(context) {
         val frameLeft = x - padding
         val frameRight = x + available + padding
         var y = if (isStatic && model != null) 0f else dp(2f)
+        var collapsedNameHeight = 0f
 
         fun addText(
             text: String, size: Float, backing: Boolean,
             weight: Int = 700, translation: Boolean = false, pronunciation: Boolean = false,
             writerCredit: Boolean = false, attribution: Boolean = false, agentName: Boolean = false,
-            rightAligned: Boolean? = null,
+            rightAligned: Boolean? = null, measureOnly: Boolean = false,
         ) {
             if (text.isBlank()) return
             val spaced = LyricTextAutospace.apply(text)
@@ -1435,6 +1430,10 @@ internal class LyricInkView(context: Context) : View(context) {
                 phraseMatches?.spans(text) ?: LyricPhraseMatcher.EMPTY_SPANS)
             val layout = textLayout(wrappedText, paint, layoutWidth,
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
+            if (measureOnly) {
+                y += layout.height
+                return
+            }
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
             val block = Block(layout.text.toString(), paint, layout, textX, y, rightAligned = rightAligned).apply {
                 this.backing = backing
@@ -1491,7 +1490,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 addText(voice.translation, size, backing,
                     if (isStatic) 500 else 700, translation = true, rightAligned = rightAligned)
             }
-            if (showAgentNames && displayAgentName && voice.hasLyricText() && voice.agentName.isNotBlank()) {
+            if (showAgentNames && (displayAgentName || !isStatic) && voice.hasLyricText() && voice.agentName.isNotBlank()) {
                 val size = when {
                     isStatic -> LyricMotion.legacyTranslationSp
                     backing -> LyricMotion.backgroundTranslationSp
@@ -1502,8 +1501,15 @@ internal class LyricInkView(context: Context) : View(context) {
                     backing -> LyricMotion.backgroundTranslationMarginDp
                     else -> LyricMotion.karaokeTranslationMarginDp
                 }
+                val nameTop = y
                 y += dp(margin)
-                addText(voice.agentName, size, backing, agentName = true, rightAligned = rightAligned)
+                addText(voice.agentName, size, backing, agentName = true, rightAligned = rightAligned,
+                    measureOnly = !displayAgentName)
+                if (!displayAgentName) {
+                    // A shared name moves back under the lead when the backing disappears.
+                    collapsedNameHeight = y - nameTop
+                    y = nameTop
+                }
             }
             sealSweepRows(firstSweepRow)
             if (backing) {
@@ -1532,7 +1538,7 @@ internal class LyricInkView(context: Context) : View(context) {
             foregroundPivotY = y
         }
         val bottomPadding = if (isStatic && model != null) dp(11f) else rowBottomPaddingPx
-        collapsedContentHeight = (y + bottomPadding).roundToInt()
+        collapsedContentHeight = (y + collapsedNameHeight + bottomPadding).roundToInt()
         expandedContentHeight = if (!interlude && model != null && hasBackground && backgroundVisible) {
             y += backingGapPx
             addVoice(model.background, backing = true, displayAgentName = true)
@@ -2007,7 +2013,8 @@ internal class LyricInkView(context: Context) : View(context) {
                 opacity = 1f - exit
             }
         }
-        val y = height / 2f
+        // Extra space below the dots holds the next verse in place, not a taller dot glyph box.
+        val y = minOf(height, collapsedContentHeight) / 2f
         val save = canvas.save()
         val rowScale = currentScale(now)
         canvas.scale(scale * rowScale, scale * rowScale, pivot, y)
