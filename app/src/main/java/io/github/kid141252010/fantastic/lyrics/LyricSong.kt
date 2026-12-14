@@ -26,7 +26,26 @@ internal data class LyricLine(
     val narrow: Boolean = false,
     val paragraphBegin: Long? = null,
     val paragraphEnd: Long? = null,
-)
+    val backgroundBegin: Long? = null,
+) {
+    // A paragraph can start with either voice. Compare sung text, never the paragraph or its annotations.
+    @kotlinx.serialization.Transient
+    val upperBackingBegin: Long? = if (background.hasLyricText()) {
+        val backing = background.firstSpanBegin() ?: backgroundBegin
+        val lead = main.firstSpanBegin()
+        if (backing != null && lead != null && backing < lead) backing else null
+    } else null
+
+    fun entryBegin(sourceBegin: Long = begin): Long = minOf(sourceBegin, upperBackingBegin ?: sourceBegin)
+}
+
+private fun LyricVoice.firstSpanBegin(): Long? {
+    var first = Long.MAX_VALUE
+    for (token in tokens) {
+        if (token.isTimed && token.text.isNotBlank()) first = minOf(first, token.begin)
+    }
+    return first.takeUnless { it == Long.MAX_VALUE }
+}
 
 @Serializable
 internal data class LyricVoice(

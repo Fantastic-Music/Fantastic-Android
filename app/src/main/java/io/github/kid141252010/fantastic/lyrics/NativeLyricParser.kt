@@ -51,6 +51,7 @@ internal class ParsedLine(
     val paragraphEnd: Long? = null,
     val key: String = "",
     val agent: String = "",
+    val backgroundBegin: Long? = null,
 )
 
 internal class ParsedSection(val begin: Long, val end: Long, val type: String, val lines: List<ParsedLine>)
@@ -183,6 +184,7 @@ internal suspend fun ParsedSong.toLyricSong(): LyricSong {
                 narrow = duet?.narrow == true,
                 paragraphBegin = line.paragraphBegin,
                 paragraphEnd = line.paragraphEnd,
+                backgroundBegin = line.backgroundBegin,
             )
         },
         credits = credits,

@@ -1042,7 +1042,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             // 移除通知之后、布局趟之前，下标可能已经指向相邻行；按稳定 id 复核。
             if (getChildViewHolder(view).itemId != row.id.toLong()) continue
             updateInk(view, row, snap, now)
-            view.updateBackingRoom(getChildAt(i + 1))
+            view.updateBackingRoom(getChildAt(i - 1) as? LyricInkView, getChildAt(i + 1), now)
             val visualTop = view.top + view.translationY
             if (trackViewport && visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
                 val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
@@ -1113,6 +1113,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             emphasized, sourceEmphasized, snap || !animate, now, focus, moveProgress(view, row),
             focusTop = if (userOwnsList()) NO_POSITION else paddingTop,
             drawing = !isComputingLayout,
+            backingPreview = if (row.lyric?.upperBackingBegin != null && !emphasized && !userOwnsList() &&
+                !returnMovePending && !explicitJump && focus == LyricMotion.FocusMotion.NONE) {
+                lineTimeline?.backingPreview(row.lyricIndex, currentTime, frameMs) ?: 0f
+            } else 0f,
         )
         if (emphasized) {
             if (row.retiring) {
@@ -1546,6 +1550,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         for (line in song.lines) {
             starts.add(line.begin)
+            line.upperBackingBegin?.let { starts.add(it) }
             val paragraphBegin = line.paragraphBegin
             val paragraphEnd = line.paragraphEnd
             if (paragraphBegin != null && paragraphEnd != null && paragraphEnd > paragraphBegin) {
@@ -1562,12 +1567,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var end = 0L
         var id = 1
         for ((index, lyric) in song.lines.withIndex()) {
-            val gap = lyric.begin - end
+            val entry = lyric.entryBegin()
+            val gap = entry - end
             if (song.timing != "None" && gap >= LyricMotion.interludeMinimum) {
                 val gapPresentationAt = if (index == 0) end else end + 300L
-                add(Row(id++, end, lyric.begin, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
+                add(Row(id++, end, entry, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
             }
-            add(Row(id++, lyric.begin, lyric.end, lyric = lyric, lyricIndex = index))
+            add(Row(id++, entry, lyric.end, lyric = lyric, lyricIndex = index))
             end = maxOf(end, lyric.end)
         }
         val creditNames = song.credits.filter { it.isNotBlank() }

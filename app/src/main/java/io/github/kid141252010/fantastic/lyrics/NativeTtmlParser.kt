@@ -493,8 +493,10 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 mainTimingNode.hasInferredWordTiming(begin, end) ||
                     backgroundTimingNode.hasInferredWordTiming(begin, end),
             )
-            ParsedLine(begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming }, key, paragraph.attr("agent", META_NS))
-                .also(lines::add)
+            ParsedLine(
+                begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming },
+                key, paragraph.attr("agent", META_NS), backgroundTimingNode?.let { optionalTime(it.attr("begin")) },
+            ).also(lines::add)
         }
         ParsedSection(sectionBegin, sectionEnd, section.attr("songPart", APPLE_NS, "Verse").lowercase(), sectionLines)
     }

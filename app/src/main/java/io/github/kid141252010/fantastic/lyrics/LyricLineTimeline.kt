@@ -15,7 +15,7 @@ internal class LyricLineTimeline(
         val line = lines[index]
         val begin = line.paragraphBegin
         val end = line.paragraphEnd
-        if (begin != null && end != null && end > begin) begin else line.begin
+        line.entryBegin(if (begin != null && end != null && end > begin) begin else line.begin)
     }
     private val ends = LongArray(lines.size) { index ->
         val line = lines[index]
@@ -121,6 +121,18 @@ internal class LyricLineTimeline(
         ends[index] <= begins[incoming] && !(overlaps[index] && accepted[index])
 
     fun beforeOnset(index: Int, position: Long): Boolean = position < begins[index]
+
+    // Only voices without an incoming spring need a separate clock. Do not change focus or membership.
+    fun backingPreview(index: Int, position: Long, frameMs: Long): Float {
+        if (frameMs <= 0L || position >= begins[index]) return 0f
+        val ordinal = groupOf[index]
+        val group = groups.getOrNull(ordinal) ?: return 0f
+        if (ordinal != 0 && !group.natural && !group.joinsOverlap && index == group.anchor) return 0f
+        val arrival = (group.begin - frameMs).coerceAtLeast(0L)
+        val start = (arrival - LyricMotion.backingEnterMs).coerceAtLeast(0L)
+        if (position < start) return 0f
+        return LyricMotion.line.getInterpolation(LyricMotion.fraction(position - start, arrival - start))
+    }
 
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
