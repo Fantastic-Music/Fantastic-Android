@@ -199,6 +199,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var pendingEarliestAt = 0L
     private var pendingPlaybackMove = false
     private var pendingStaggerFrom = NO_POSITION
+    private var pendingBackingShare = 0.0
     private var snapToSelection = false
     private var pendingResize = false
     private object AnnotationChange
@@ -957,7 +958,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     val addedGap = if (gap != null && firstVisibleLyric >= gap.gapBeforeOrdinal) 1 else 0
                     val staggerFrom = if (playbackMove == null || firstVisibleLyric == Int.MAX_VALUE) selected else
                         minOf(selected, firstVisibleLyric + addedGap)
-                    moveTo(selected, snap, playbackMove, staggerFrom)
+                    val departingId = if (playbackMove != null && selectionChanged && !topologyReflow &&
+                        selectedId < displayed[selected].id) selectedId else NO_POSITION
+                    moveTo(selected, snap, playbackMove, staggerFrom, departingId)
                 }
                 snapScaleChanges = snapScaleChanges || snap || !animate
             }
@@ -1020,7 +1023,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (getChildViewHolder(view).itemId != row.id.toLong()) continue
             updateInk(view, row, snap, now)
             val visualTop = view.top + view.translationY
-            if (visualTop < height && visualTop + view.height > 0f) {
+            if (visualTop < height && visualTop + view.visibleContentHeight(now) > 0f) {
                 val ordinal = if (row.dots) row.gapBeforeOrdinal else row.lyricIndex
                 if (ordinal >= 0) firstVisibleLyric = minOf(firstVisibleLyric, ordinal)
             }
@@ -1066,7 +1069,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun moveProgress(view: LyricInkView, row: Row): Float =
         if (motionFocus != NO_POSITION && movesRunning && moveStaggerFrom != NO_POSITION && row.moveLayout == moveLayout)
-            row.move.progress(view.translationY) else 1f
+            row.move.progress(view.top + view.translationY) else 1f
+
+    private fun leavingFocus(row: Row): Boolean = when {
+        motionFocus == NO_POSITION || row.lyric == null -> false
+        overlapHandoff -> row.lyricIndex < motionFocus && !emphasizedLyricIds[row.id]
+        else -> yieldsFocus(row)
+    }
 
     private fun updateInk(view: LyricInkView, row: Row, snap: Boolean, now: Long) {
         val sourceEmphasized = row.lyric != null && lineTimeline?.contains(row.lyricIndex) == true
@@ -1076,12 +1085,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         view.position = currentTime
         view.reduceMotion = !animate
         val focus = when {
-            motionFocus == NO_POSITION || row.lyric == null -> LyricMotion.FocusMotion.NONE
-            // The survivor keeps its entrance and sweep; only the departing voice follows the exit.
-            overlapHandoff && row.lyricIndex < motionFocus && !emphasized -> LyricMotion.FocusMotion.EXIT
-            overlapHandoff -> LyricMotion.FocusMotion.NONE
-            row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
-            yieldsFocus(row) -> LyricMotion.FocusMotion.EXIT
+            leavingFocus(row) -> LyricMotion.FocusMotion.EXIT
+            !overlapHandoff && motionFocus != NO_POSITION && row.lyricIndex == motionFocus -> LyricMotion.FocusMotion.ENTER
             else -> LyricMotion.FocusMotion.NONE
         }
         val retirementStarted = view.setLinePresentation(
@@ -1212,8 +1217,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun rowFor(child: View): Row? = rows.getOrNull(getChildViewHolder(child).itemId.toInt() - 1)
 
     /** Save screen coordinates before RecyclerView can consume the scroll during measure. */
-    private fun captureMoveLayout() {
+    private fun captureMoveLayout(departingId: Int = NO_POSITION) {
         if (pendingMovePosition != NO_POSITION || pendingResize) return
+        pendingBackingShare = 0.0
         var top = 0f
         var bottom = height.toFloat()
         for (i in 0 until childCount) {
@@ -1222,6 +1228,15 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val visualTop = child.top + child.translationY
             row.moveSnapshot = moveLayout + 1L
             row.moveVisualTop = visualTop
+            if (row.id == departingId && child is LyricInkView && child.backingSpaceToRelease > 0) {
+                // Only the visible backing adds travel. A reserved but still clipped slot does not.
+                val visible = child.visibleContentHeight(lastClockSampleAt)
+                val extra = child.backingSpaceToRelease - (child.height - visible)
+                if (extra > 0) {
+                    val pitch = visible + (child.layoutParams as LayoutParams).bottomMargin
+                    pendingBackingShare = extra.toDouble() / pitch
+                }
+            }
             if (!movesRunning || row.moveLayout != moveLayout) row.move.reset(visualTop)
             val visualBottom = visualTop + child.height
             // Ignore prior extra-layout children when sizing the retained layout envelope.
@@ -1272,10 +1287,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         applyLineMoves(lastClockSampleAt, currentTime)
     }
 
-    private fun moveTo(position: Int, snap: Boolean, playbackMove: LyricLineTimeline?, staggerFrom: Int) {
+    private fun moveTo(position: Int, snap: Boolean, playbackMove: LyricLineTimeline?, staggerFrom: Int, departingId: Int) {
         val useMotion = animate && !snap && isLaidOut && isAttachedToWindow
         if (useMotion) {
-            captureMoveLayout()
+            captureMoveLayout(departingId)
             pendingResize = false
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
@@ -1283,6 +1298,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             pendingPlaybackMove = prewarm != null
             pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
             if (prewarm != null) setPlaybackMoveTimes(prewarm)
+            if (playbackMove != null && !snapScaleChanges) {
+                val incoming = findViewHolderForItemId(displayed[position].id.toLong())?.itemView as? LyricInkView
+                incoming?.prepareBackingEnter(lastClockSampleAt, playbackMove.overlapMove)
+            }
             schedulePlaybackFrame()
         } else {
             finishMoves()
@@ -1307,7 +1326,14 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
         }
         snapToSelection = false
-        if (!tracking) return
+        if (!tracking) {
+            // A clock correction can finish the entire batch before the final collapse layout.
+            if (compensatingBacking) {
+                for (i in 0 until childCount) getChildAt(i).translationY = 0f
+                compensatingBacking = false
+            }
+            return
+        }
         pendingMovePosition = NO_POSITION
         pendingResize = false
         if (userOwnsList()) {
@@ -1321,8 +1347,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             setMotionFocus(destination ?: NO_POSITION)
         }
         val prewarming = scheduledMove && pendingPlaybackMove
-        val frameAt = SystemClock.uptimeMillis()
-        val sourceTime = if (moveInPlaybackTime || prewarming) samplePlayback(frameAt) else currentTime
+        // A geometry-only pass must place rows at the frame already sampled by playbackFrame.
+        val frameAt = if (managed) SystemClock.uptimeMillis() else lastClockSampleAt
+        val sourceTime = when {
+            !managed && moveInPlaybackTime -> moveSourceSample
+            moveInPlaybackTime || prewarming -> samplePlayback(frameAt)
+            else -> currentTime
+        }
         val frameTime = maxOf(frameAt, lastClockSampleAt)
         // A missed prewarm has no intermediate frame left. Give it the same spring as an overlap handoff.
         val playbackMove = if (managed) prewarming && pendingArrivalAt - maxOf(sourceTime, pendingMoveAt) > frameMs
@@ -1359,22 +1390,27 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val pivot = if (position != NO_POSITION) position else selected
         val staggerFrom = if (scheduledMove) pendingStaggerFrom else if (first == NO_POSITION) pivot else first
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
+        val backingShare = if (scheduledMove) pendingBackingShare else 0.0
+        // The old row keeps its drawing bounds until its backing disappears. Remove that
+        // space from each destination above the pivot, including the retiring row itself.
+        var releasedSpace = 0
+        for (i in childCount - 1 downTo 0) {
+            val child = getChildAt(i) as LyricInkView
             val row = rowFor(child) ?: continue
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
-            val top = child.top.toFloat()
+            if (p < pivot && leavingFocus(row)) releasedSpace += child.backingSpaceToRelease
+            val top = (child.top + releasedSpace).toFloat()
             if (managed) {
-                val visualTop = if (row.moveSnapshot == moveLayout) row.moveVisualTop else top + fallback
+                val visualTop = if (row.moveSnapshot == moveLayout) row.moveVisualTop else child.top + fallback
                 if (row.moveSnapshot != moveLayout) row.move.reset(visualTop)
                 else if (shift != 0L) row.move.shiftTime(shift)
                 val stagger = if (scheduledMove) playbackStagger(p, pivot, staggerFrom, pendingMoveAt, pendingEarliestAt)
                     else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
                 val start = pendingMoveAt + stagger
                 val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
-                row.move.retarget(top, visualTop, start, end, now, keepEarlierStart = scheduledMove && p > pivot,
-                    replacePendingTiming = !scheduledMove)
+                row.move.retarget(top, visualTop, start, end, now, backingShare,
+                    keepEarlierStart = scheduledMove && p > pivot, replacePendingTiming = !scheduledMove)
             } else if (row.moveLayout == moveLayout - 1L) {
                 row.move.rebase(top, now)
             } else {
@@ -1382,6 +1418,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             }
             row.moveLayout = moveLayout
         }
+        compensatingBacking = releasedSpace != 0
         applyLineMoves(frameTime, sourceTime)
         schedulePlaybackFrame()
     }
@@ -1415,6 +1452,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private var lineMovesInFrame = false
+    private var compensatingBacking = false
 
     private fun placeMovingRow(index: Int, now: Long, minimum: Float, maximum: Float): Float {
         val child = getChildAt(index)
@@ -1426,12 +1464,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val visualTop = top.coerceIn(minimum, maximum)
         child.translationY = visualTop - child.top
-        // Before traversal, measure the incoming backing at the same progress as its row.
-        if (row != null && motionFocus != NO_POSITION && row.lyricIndex == motionFocus &&
-            row.moveLayout == moveLayout && !overlapHandoff && moveStaggerFrom != NO_POSITION &&
-            !snapScaleChanges && !isInLayout && visualTop >= paddingTop) {
-            (child as LyricInkView).followBackingEnter(row.move.progress(child.translationY), lastClockSampleAt)
-        }
         return visualTop
     }
 
@@ -1442,6 +1474,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         snapToSelection = false
         movesRunning = false
         moveInPlaybackTime = false
+        compensatingBacking = false
         clearMoveSpace()
         for (i in 0 until childCount) getChildAt(i).translationY = 0f
     }
@@ -1581,6 +1614,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 view.isClickable = false
             }
             updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
+            if (position == pendingMovePosition && pendingStaggerFrom != NO_POSITION && !snapScaleChanges) {
+                view.prepareBackingEnter(lastClockSampleAt, lineTimeline?.overlapMove == true)
+            }
         }
     }
 }
