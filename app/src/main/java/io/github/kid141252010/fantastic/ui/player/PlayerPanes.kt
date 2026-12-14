@@ -197,6 +197,7 @@ internal fun LyricsPlayerPane(
     pronunciationAvailable: Boolean,
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
+    hdrPaneVisible: Boolean,
     blur: LyricBlurOptions,
     layoutOptions: LyricLayoutOptions,
     phraseDictionary: LyricPhraseDictionarySnapshot,
@@ -256,6 +257,7 @@ internal fun LyricsPlayerPane(
                         factory = lyrics::createView,
                         modifier = Modifier.fillMaxSize(),
                         update = { view ->
+                            view.hdrPaneVisible = hdrPaneVisible && !popupExpanded
                             view.setFontSnapshot(fontSnapshot)
                             view.setFontWeight(lyricFontWeight)
                             view.setLayoutOptions(layoutOptions)
