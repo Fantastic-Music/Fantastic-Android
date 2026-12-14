@@ -850,19 +850,35 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private suspend fun libraryPlaylistSongs(
         account: OnlineAccountKey, playlist: LibraryPlaylist, euin: String,
         stage: ((OnlineLibraryStage) -> Unit)? = null,
+        restartOnTotalChange: Boolean = false,
     ): List<JsonObject> {
         val songs = ArrayList<JsonObject>()
+        val ownFavorites = playlist.owner.accountId == account.accountId && playlist.dirId == 201L
+        var canRestart = restartOnTotalChange
         var total: Int? = null
-        do {
+        while (true) {
             stage?.invoke(OnlineLibraryStage.PlaylistSongs)
-            val ownFavorites = playlist.owner.accountId == account.accountId && playlist.dirId == 201L
             val page = playlistPage(account, if (ownFavorites) 0 else playlist.tid,
                 if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
             stage?.invoke(OnlineLibraryStage.PlaylistMetadata)
             playlistInfo(page, account, ownFavorites, expected = playlist)
             stage?.invoke(OnlineLibraryStage.PlaylistPageTotal)
             val count = page.libraryTotal("total_song_num")
-            if (total != null && total != count) incompleteLibrary()
+            if (total != null && total != count) {
+                if (!canRestart) {
+                    stage?.invoke(when {
+                        ownFavorites -> OnlineLibraryStage.LikedTotalChanged
+                        playlist.ownedByCurrentAccount -> OnlineLibraryStage.OwnedTotalChanged
+                        else -> OnlineLibraryStage.CollectedTotalChanged
+                    })
+                    incompleteLibrary()
+                }
+                // A changed playlist shifts offsets. Never mix pages from different reads.
+                canRestart = false
+                songs.clear()
+                total = null
+                continue
+            }
             total = count
             stage?.invoke(OnlineLibraryStage.PlaylistPage)
             val entries = page.array("songlist")
@@ -877,9 +893,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             stage?.invoke(OnlineLibraryStage.PlaylistPageEnd)
             val more = if (page.containsKey("hasmore")) page.libraryFlag("hasmore") else songs.size < count
             // A full count is complete even if the continuation hint remains set; an early end is not.
-            if (!more && songs.size < count) incompleteLibrary()
-        } while (songs.size < total!!)
-        return songs
+            if (songs.size == count) return songs
+            if (!more) incompleteLibrary()
+        }
     }
 
     private suspend fun libraryPages(
@@ -1038,7 +1054,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         for (playlist in playlists.values) {
             if (scope.type == OnlineSyncScopeType.Playlists && !selected(OnlineResourceKind.Playlist, playlist.id, playlist.favorite)) continue
             if (scope.type == OnlineSyncScopeType.Favorites && !playlist.favorite) continue
-            val songs = libraryPlaylistSongs(account, playlist, euin, stage)
+            val songs = libraryPlaylistSongs(account, playlist, euin, stage, restartOnTotalChange = true)
             stage(OnlineLibraryStage.PlaylistTrack)
             val added = ArrayList<OnlinePlaylistOccurrence>()
             val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
