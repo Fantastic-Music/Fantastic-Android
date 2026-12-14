@@ -289,7 +289,12 @@
     <string name="settings_apple_runtime_error_session">Apple 登入工作階段已失效，請重新登入。</string>
     <string name="settings_apple_runtime_error_reply">無法讀取 Apple 的登入回應，請稍後再試。</string>
     <string name="settings_apple_runtime_error_connection">Apple 登入要求未完成，請檢查網路連線或稍後再試。</string>
-    <string name="settings_apple_runtime_error_store">Apple 帳號登入未完成，請確認帳號資訊後重試。</string>
+    <string name="settings_apple_runtime_error_store">Apple 商店未確認登入，也未傳回可識別的錯誤碼。</string>
+    <string name="settings_apple_runtime_error_unconfirmed">驗證碼已送出，但 Apple 商店尚未確認登入。</string>
+    <string name="settings_apple_runtime_error_mismatch">簡訊驗證的帳號與 Apple 商店傳回的帳號不一致，已停止登入。</string>
+    <string name="settings_apple_runtime_error_incomplete">無法使用 Apple 商店傳回的工作階段資訊完成登入。</string>
+    <string name="settings_apple_runtime_error_action">Apple 要求執行此 App 尚未支援的登入操作。請在受信任裝置上查看帳號提示。</string>
+    <string name="settings_apple_runtime_error_storage">無法在此裝置儲存 Apple 登入工作階段。</string>
     <string name="settings_apple_runtime_error_amp">Apple 音樂權杖暫未就緒。已保留加密登入工作階段，可稍後點檢查重試。</string>
     <string name="settings_apple_runtime_error_deferred">暫時無法唯讀驗證 Apple 工作階段，已保留加密記錄。請檢查連線後重試。</string>
     <string name="settings_apple_runtime_error_fps">無法驗證 Apple 內容金鑰。</string>

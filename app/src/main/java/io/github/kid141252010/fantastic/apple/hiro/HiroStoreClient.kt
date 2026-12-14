@@ -158,7 +158,7 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
         verification: (HiroPrompt) -> HiroAnswer,
         stage: (String, Int) -> Unit,
     ): HiroStoreSession {
-        if (username.isEmpty() || password.isEmpty()) throw HiroError("apple_store_login_failed")
+        if (username.isEmpty() || password.isEmpty()) throw HiroError("apple_auth_credentials_failed")
         val signer = sap ?: throw HiroError("apple_sap_failed")
         val loginUrl = loadBag()["authenticateAccount"] as? String ?: throw HiroError("apple_store_bag_failed")
         HiroUrls.requireApple(loginUrl)
@@ -227,7 +227,7 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
             val acceptedAction = action?.get("kind") == "SetUserAndReset" || result["action"] == null || action?.isEmpty() == true
             if (allowed && acceptedAction && result["dsPersonId"].hiroString().isNotEmpty() && result["passwordToken"].hiroString().isNotEmpty()) {
                 if (credential != null) {
-                    hiroCheck(result["dsPersonId"].hiroString() == credential.dsid, "apple_store_login_failed")
+                    hiroCheck(result["dsPersonId"].hiroString() == credential.dsid, "apple_store_account_mismatch")
                     stage("hiro_sms_store", 2)
                 }
                 jar.mergeBodyCookies(url, result["cookies"])
@@ -286,7 +286,15 @@ internal class HiroStoreClient(val http: HiroHttp, initialProfile: HiroDevicePro
             }
             if (credential == null && failure == "-5000" && !retried && code.isEmpty()) { retried = true; continue }
             val reason = error.toIntOrNull() ?: failure.toIntOrNull()
-            throw HiroError(if (reason == null) "apple_store_login_failed" else "apple_auth_rejected_$reason")
+            // Keep the failed step when Apple supplies no numeric reason. Never pass through reply text.
+            throw HiroError(when {
+                reason != null -> "apple_auth_rejected_$reason"
+                !acceptedAction -> "apple_auth_action_unsupported"
+                allowed -> "apple_store_session_incomplete"
+                credential != null -> "apple_store_sms_unconfirmed"
+                code.isNotEmpty() -> "apple_store_verification_unconfirmed"
+                else -> "apple_store_login_unconfirmed"
+            })
         }
     }
 

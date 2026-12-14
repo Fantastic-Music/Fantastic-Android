@@ -285,7 +285,12 @@
     <string name="settings_apple_runtime_error_session">Your Apple session is no longer valid. Sign in again.</string>
     <string name="settings_apple_runtime_error_reply">Could not read the Apple sign-in response. Try again later.</string>
     <string name="settings_apple_runtime_error_connection">Apple sign-in request failed. Check your connection or try again later.</string>
-    <string name="settings_apple_runtime_error_store">Apple Account sign-in did not complete. Check your account details and retry.</string>
+    <string name="settings_apple_runtime_error_store">The Apple Store did not confirm sign-in or return a recognized error code.</string>
+    <string name="settings_apple_runtime_error_unconfirmed">The verification code was submitted, but the Apple Store has not confirmed sign-in.</string>
+    <string name="settings_apple_runtime_error_mismatch">Sign-in stopped because the account verified by SMS differs from the account returned by the Apple Store.</string>
+    <string name="settings_apple_runtime_error_incomplete">The app could not complete sign-in with the session information returned by the Apple Store.</string>
+    <string name="settings_apple_runtime_error_action">Apple requested a sign-in step this app does not support. Check your trusted device for account prompts.</string>
+    <string name="settings_apple_runtime_error_storage">Could not save the Apple sign-in session on this device.</string>
     <string name="settings_apple_runtime_error_amp">Apple Music tokens are not ready. The encrypted store session is retained; use Check to retry later.</string>
     <string name="settings_apple_runtime_error_deferred">Read-only Apple session validation is unavailable. The encrypted record is retained; check your connection and retry.</string>
     <string name="settings_apple_runtime_error_fps">Unable to verify the Apple content key.</string>

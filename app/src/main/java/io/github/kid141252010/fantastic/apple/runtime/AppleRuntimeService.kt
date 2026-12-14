@@ -363,7 +363,7 @@ class AppleRuntimeService : Service() {
         failure.diagnostic.startsWith("apple_fps_") -> "apple_fps_failed"
         failure.diagnostic == "apple_cbc_error" -> "apple_cbc_error"
         failure.diagnostic == "apple_download_authorization_rejected" -> failure.diagnostic
-        else -> "apple_store_login_failed"
+        else -> "apple_login_failed"
     }
     private fun loginFailure(failure: Throwable): String {
         if (failure is HiroError) return runtimeDiagnostic(failure)

@@ -40,6 +40,7 @@ import io.github.kid141252010.fantastic.apple.runtime.AppleLoginProgress
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeAvailability
 import io.github.kid141252010.fantastic.apple.runtime.AppleRuntimeSnapshot
+import io.github.kid141252010.fantastic.apple.runtime.isAppleLoginDiagnostic
 import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -104,6 +105,12 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                 }
             }
             accountErrorLabel(state)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (!BuildConfig.DEBUG && state.login == AppleLoginState.Failed && !busy) {
+                state.diagnostic?.takeIf { it != "apple_login_cancelled" && isAppleLoginDiagnostic(it) }?.let { code ->
+                    Text(AppText.get(R.string.settings_apple_runtime_diagnostic, code), style = MaterialTheme.typography.bodySmall)
+                    CopyAppleLoginDiagnostics(R.string.apple_sms_copy_diagnostics) { "diagnostic=$code" }
+                }
+            }
             if (failed && state.login != AppleLoginState.Failed)
                 Text(AppText.get(R.string.settings_apple_runtime_action_failed), color = MaterialTheme.colorScheme.error)
             if (state.login != AppleLoginState.SignedIn && !authenticating) {
@@ -250,7 +257,7 @@ internal fun AppleRuntimeSection(app: FantasticApp) {
                         val reason = if (pending.message == "sms_init_denied") R.string.apple_sms_init_denied
                             else R.string.apple_sms_fallback
                         Text(AppText.get(reason))
-                        if (BuildConfig.DEBUG) CopyAppleLoginDiagnostics(app, R.string.apple_sms_copy_diagnostics)
+                        if (BuildConfig.DEBUG) CopyAppleLoginDiagnostics(R.string.apple_sms_copy_diagnostics, runtime::loginDiagnostics)
                     }
                     else -> if (pending.message.isNotBlank()) Text(pending.message)
                 }
@@ -359,7 +366,14 @@ private fun accountErrorLabel(state: AppleRuntimeSnapshot): String? {
             R.string.settings_apple_runtime_error_reply
         diagnostic.startsWith("apple_store_http_") || diagnostic.startsWith("apple_http_") ->
             R.string.settings_apple_runtime_error_connection
-        diagnostic == "apple_store_login_failed" -> R.string.settings_apple_runtime_error_store
+        diagnostic == "apple_store_login_unconfirmed" -> R.string.settings_apple_runtime_error_store
+        diagnostic == "apple_store_sms_unconfirmed" || diagnostic == "apple_store_verification_unconfirmed" ->
+            R.string.settings_apple_runtime_error_unconfirmed
+        diagnostic == "apple_store_account_mismatch" -> R.string.settings_apple_runtime_error_mismatch
+        diagnostic == "apple_store_cookie_invalid" || diagnostic == "apple_store_session_incomplete" ->
+            R.string.settings_apple_runtime_error_incomplete
+        diagnostic == "apple_auth_action_unsupported" -> R.string.settings_apple_runtime_error_action
+        diagnostic == "apple_session_storage_failed" -> R.string.settings_apple_runtime_error_storage
         diagnostic == "apple_amp_token_failed" -> R.string.settings_apple_runtime_error_amp
         diagnostic == "apple_session_validation_deferred" -> R.string.settings_apple_runtime_error_deferred
         diagnostic == "apple_fps_failed" -> R.string.settings_apple_runtime_error_fps
@@ -398,18 +412,18 @@ private fun AppleLoginDiagnostics(app: FantasticApp, state: AppleRuntimeSnapshot
             Text(AppText.get(progressLabel(progress) ?: R.string.settings_apple_runtime_code_not_requested),
                 style = MaterialTheme.typography.bodySmall)
             Text(loginTrace.joinToString("\n") { "${it.stage}=${it.value}" }, style = MaterialTheme.typography.bodySmall)
-            CopyAppleLoginDiagnostics(app, R.string.settings_playback_copy)
+            CopyAppleLoginDiagnostics(R.string.settings_playback_copy, app.appleRuntime::loginDiagnostics)
         }
     }
 }
 
 @Composable
-private fun CopyAppleLoginDiagnostics(app: FantasticApp, @androidx.annotation.StringRes label: Int) {
+private fun CopyAppleLoginDiagnostics(@androidx.annotation.StringRes label: Int, diagnostics: () -> String) {
     val clipboard = LocalClipboardManager.current
     TextButton(onClick = {
         clipboard.setText(AnnotatedString(buildString {
             appendLine("Fantastic Apple login ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})")
-            append(app.appleRuntime.loginDiagnostics())
+            append(diagnostics())
         }))
     }) { Text(AppText.get(label)) }
 }

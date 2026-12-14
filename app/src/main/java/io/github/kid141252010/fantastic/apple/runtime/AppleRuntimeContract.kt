@@ -187,7 +187,11 @@ private val APPLE_LOGIN_DIAGNOSTICS = setOf(
     "apple_store_bag_failed", "apple_store_response_invalid", "apple_store_region_failed",
     "apple_profile_challenge_unexpected", "apple_verification_rejected", "apple_store_session_rejected",
     "apple_http_failed", "apple_http_redirect_invalid", "apple_http_url_invalid", "apple_http_body_invalid",
-    "apple_store_login_failed", "apple_amp_token_failed", "apple_fps_failed", "apple_cbc_error",
+    "apple_store_login_unconfirmed", "apple_store_verification_unconfirmed", "apple_store_sms_unconfirmed",
+    "apple_store_account_mismatch", "apple_store_session_incomplete", "apple_store_cookie_invalid",
+    "apple_store_request_failed", "apple_http_request_invalid", "apple_http_method_invalid",
+    "apple_plist_invalid", "apple_profile_invalid", "apple_session_storage_failed",
+    "apple_amp_token_failed", "apple_fps_failed", "apple_cbc_error",
 )
 private val APPLE_STORE_HTTP = Regex("apple_store_http_[1-5][0-9]{2}")
 private val APPLE_AUTH_REJECTION_CODE = Regex("apple_auth_rejected_(?:-?\\d+|response_-?\\d+)")
