@@ -44,11 +44,13 @@
     <string name="player_media_load_failed">Fantastic 媒體頁面載入失敗。</string>
     <string name="player_media_http_error">Fantastic 媒體頁面傳回 HTTP %1$d。</string>
     <string name="player_media_secure_connection_failed">Fantastic 媒體頁面的安全連線失敗。</string>
-    <string name="player_lyrics_annotations">歌詞翻譯與發音</string>
+    <string name="player_lyrics_annotations">歌詞翻譯、發音與聲部名稱</string>
     <string name="player_hide_pronunciation">隱藏發音</string>
     <string name="player_show_pronunciation">顯示發音</string>
     <string name="player_hide_translation">隱藏翻譯</string>
     <string name="player_show_translation">顯示翻譯</string>
+    <string name="player_hide_agent_names">隱藏聲部名稱</string>
+    <string name="player_show_agent_names">顯示聲部名稱</string>
     <string name="player_open_now_playing">開啟「播放中」</string>
     <string name="player_playback_failed">播放失敗：%1$s</string>
     <string name="player_read_failed">讀取失敗</string>

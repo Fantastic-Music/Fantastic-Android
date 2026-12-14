@@ -93,8 +93,10 @@ internal fun NowPlayingContent(
     onPaneChange: (PlayerPane) -> Unit,
     translation: Boolean,
     pronunciation: Boolean,
+    agentNames: Boolean,
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
+    onAgentNamesChange: (Boolean) -> Unit,
     onOpenCatalog: (CatalogHit) -> Unit,
     canCommitRelationNavigation: () -> Boolean,
     onOpenSettings: () -> Unit,
@@ -214,7 +216,9 @@ internal fun NowPlayingContent(
     val lyricCandidatesLoading by lyrics.candidatesLoading.collectAsStateWithLifecycle()
     val lyricManualSelection by lyrics.manualSelection.collectAsStateWithLifecycle()
     val lyricCandidateSheetVisible by lyrics.candidateSheetVisible.collectAsStateWithLifecycle()
-    LaunchedEffect(translation, pronunciation) { lyrics.showAnnotations(translation, pronunciation) }
+    LaunchedEffect(lyrics, translation, pronunciation, agentNames) {
+        lyrics.showAnnotations(translation, pronunciation, agentNames)
+    }
     LaunchedEffect(state.mediaId) { lyrics.hideCandidateSheet() }
 
     fun togglePane(target: PlayerPane) = onPaneChange(if (preferredPane == target) PlayerPane.Cover else target)
@@ -283,8 +287,8 @@ internal fun NowPlayingContent(
                             )
                             PlayerPane.Lyrics -> LyricsPlayerPane(
                                 lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
-                                translation, pronunciation,
-                                annotations.translation, annotations.pronunciation, onTranslationChange, onPronunciationChange,
+                                translation, pronunciation, agentNames, annotations,
+                                onTranslationChange, onPronunciationChange, onAgentNamesChange,
                                 hdrPaneVisible = fullyExpanded && interactive && paneSettled && !lyricCandidateSheetVisible,
                                 blur = lyricBlur,
                                 layoutOptions = lyricLayout,
@@ -317,6 +321,8 @@ internal fun NowPlayingContent(
                         onPronunciation = if (pane == PlayerPane.Lyrics && annotations.pronunciation) ({ onPronunciationChange(!pronunciation); changePanel(null) }) else null,
                         translation = translation,
                         onTranslation = if (pane == PlayerPane.Lyrics && annotations.translation) ({ onTranslationChange(!translation); changePanel(null) }) else null,
+                        agentNames = agentNames,
+                        onAgentNames = if (pane == PlayerPane.Lyrics && annotations.agentNames) ({ onAgentNamesChange(!agentNames); changePanel(null) }) else null,
                         onDismiss = { changePanel(null) })
                 }
             },

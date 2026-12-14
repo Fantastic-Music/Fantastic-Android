@@ -137,6 +137,8 @@
         <item quantity="one">%1$d second</item>
         <item quantity="other">%1$d seconds</item>
     </plurals>
+    <string name="settings_lyric_tail_acceleration">Lyric Tail Acceleration</string>
+    <string name="settings_lyric_tail_acceleration_summary">Speed up highlighting and word lift before a line moves up. Turn off to let the highlight finish at its normal pace.</string>
     <string name="settings_lyric_blur">Lyric Blur</string>
     <string name="settings_lyric_blur_summary">Blur lyrics by their distance from the current line</string>
     <string name="settings_lyric_blur_android_requirement">Requires Android 12 or later; saved preferences are retained</string>

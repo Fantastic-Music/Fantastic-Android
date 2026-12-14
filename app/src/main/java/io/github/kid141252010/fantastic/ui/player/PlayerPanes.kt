@@ -193,10 +193,11 @@ internal fun LyricsPlayerPane(
     interactive: Boolean,
     translation: Boolean,
     pronunciation: Boolean,
-    translationAvailable: Boolean,
-    pronunciationAvailable: Boolean,
+    agentNames: Boolean,
+    annotations: LyricsController.Annotations,
     onTranslationChange: (Boolean) -> Unit,
     onPronunciationChange: (Boolean) -> Unit,
+    onAgentNamesChange: (Boolean) -> Unit,
     hdrPaneVisible: Boolean,
     blur: LyricBlurOptions,
     layoutOptions: LyricLayoutOptions,
@@ -210,7 +211,8 @@ internal fun LyricsPlayerPane(
     val lyricFontWeight = LocalFontWeights.current.lyrics
     val fontSnapshot = LocalFontSnapshot.current
     var controlsMode by remember(mediaId) { mutableStateOf(LyricsControlsMode.Shown) }
-    var popupExpanded by remember(mediaId) { mutableStateOf(false) }
+    val showAnnotations = annotations.translation || annotations.pronunciation || annotations.agentNames
+    var popupExpanded by remember(mediaId, showAnnotations) { mutableStateOf(false) }
     var pointerDown by remember { mutableStateOf(false) }
     var headerHeight by remember { mutableIntStateOf(0) }
     val hdrControls = remember(lyrics) { LyricHdrControls() }
@@ -316,7 +318,6 @@ internal fun LyricsPlayerPane(
                 controls(Modifier.fillMaxSize().panelTouchBoundary())
             }
         }
-        val showAnnotations = translationAvailable || pronunciationAvailable
         val showCandidates = status == LyricsController.Status.Ready
         if (showControls && (showAnnotations || showCandidates)) {
             Row(
@@ -329,10 +330,13 @@ internal fun LyricsPlayerPane(
                         modifier = Modifier.hdrBounds(lyrics, hdrControls.annotations),
                         translation = translation,
                         pronunciation = pronunciation,
-                        translationAvailable = translationAvailable,
-                        pronunciationAvailable = pronunciationAvailable,
+                        agentNames = agentNames,
+                        translationAvailable = annotations.translation,
+                        pronunciationAvailable = annotations.pronunciation,
+                        agentNamesAvailable = annotations.agentNames,
                         onTranslationChange = onTranslationChange,
                         onPronunciationChange = onPronunciationChange,
+                        onAgentNamesChange = onAgentNamesChange,
                         expanded = popupExpanded && interactive,
                         onExpandedChange = { if (interactive) popupExpanded = it },
                     )

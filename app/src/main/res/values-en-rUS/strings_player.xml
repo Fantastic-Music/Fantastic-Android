@@ -44,11 +44,13 @@
     <string name="player_media_load_failed">The Fantastic media page failed to load.</string>
     <string name="player_media_http_error">The Fantastic media page returned HTTP %1$d.</string>
     <string name="player_media_secure_connection_failed">The secure connection to the Fantastic media page failed.</string>
-    <string name="player_lyrics_annotations">Lyrics Translation and Pronunciation</string>
+    <string name="player_lyrics_annotations">Lyrics Translation, Pronunciation, and Singer Names</string>
     <string name="player_hide_pronunciation">Hide Pronunciation</string>
     <string name="player_show_pronunciation">Show Pronunciation</string>
     <string name="player_hide_translation">Hide Translation</string>
     <string name="player_show_translation">Show Translation</string>
+    <string name="player_hide_agent_names">Hide Singer Names</string>
+    <string name="player_show_agent_names">Show Singer Names</string>
     <string name="player_open_now_playing">Open Now Playing</string>
     <string name="player_playback_failed">Playback failed: %1$s</string>
     <string name="player_read_failed">Unable to load</string>

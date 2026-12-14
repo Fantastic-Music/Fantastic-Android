@@ -136,6 +136,8 @@
     <plurals name="settings_seconds">
         <item quantity="other">%1$d 秒</item>
     </plurals>
+    <string name="settings_lyric_tail_acceleration">甩尾效果</string>
+    <string name="settings_lyric_tail_acceleration_summary">換行前加快句尾掃光和文字上浮。關閉後，等掃光收尾再上移。</string>
     <string name="settings_lyric_blur">歌詞模糊</string>
     <string name="settings_lyric_blur_summary">依與目前行的距離模糊非焦點歌詞</string>
     <string name="settings_lyric_blur_android_requirement">需要 Android 12 或以上版本；已儲存的偏好會保留</string>
