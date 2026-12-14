@@ -7,7 +7,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
@@ -171,11 +170,17 @@ internal class LyricInkView(context: Context) : View(context) {
     }
     private class Sweep(
         val token: LyricToken, val start: Float, val end: Float, val extension: Float,
-        val rush: Boolean, val order: Int, val nextBegin: Long, val clearsPreviousRows: Boolean,
+        val order: Int, val nextBegin: Long, val clearsPreviousRows: Boolean,
         val geometryOffset: Float,
     ) {
         var from = start
         var target = end
+
+        fun frontierAt(time: Long): Float {
+            if (time >= nextBegin || time >= token.end) return target + geometryOffset
+            val fraction = LyricMotion.fraction(time - token.begin, token.end - token.begin)
+            return geometryOffset + from + (target - from) * fraction
+        }
     }
     private class SweepRow(
         val x: Float, val width: Float, val rtl: Boolean, val pronunciation: Boolean = false,
@@ -219,7 +224,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val readingGap: Float,
         val ruby: List<RubyCell>, val baseCenter: Float, val mainOffset: Float,
         var width: Float, var gap: Float, var scale: Float, val offset: Int, val tokenIndex: Int,
-        val grouped: Boolean, val total: Int, val sourceEnd: Int, var wrapped: Boolean = false,
+        val grouped: Boolean, val total: Int, val sourceEnd: Int,
     )
 
     private class RubyCell(val token: LyricToken, val layout: StaticLayout, val gapAfter: Float) {
@@ -232,7 +237,6 @@ internal class LyricInkView(context: Context) : View(context) {
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val solid = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val matrix = Matrix()
     private val bounds = Rect()
     private val glyphPath = Path()
     private val glyphRowClip = Path()
@@ -510,29 +514,16 @@ internal class LyricInkView(context: Context) : View(context) {
         setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
     }
 
-    private fun maskPalette(backing: Boolean, rtl: Boolean): IntArray {
-        val active = if (backing) 0x59FFFFFF.toInt() else 0xF0FFFFFF.toInt()
-        val resting = 0x2EFFFFFF.toInt()
-        return if (rtl) intArrayOf(resting, resting, active, active)
-        else intArrayOf(active, active, resting, resting)
-    }
-
-    private fun maskStops(frontier: Float, width: Float, rtl: Boolean, feather: Float): FloatArray {
-        val safeWidth = width.coerceAtLeast(1f)
-        val p = frontier / safeWidth
-        val f = (feather / safeWidth).coerceAtLeast(0f)
-        val leading = if (!rtl) (p - f).coerceIn(0f, 1f) else p.coerceIn(0f, 1f)
-        val trailing = if (!rtl) p.coerceIn(0f, 1f) else (p + f).coerceIn(0f, 1f)
-        return floatArrayOf(0f, leading, trailing, 1f)
-    }
-
-    private fun releasePalette(backing: Boolean, rtl: Boolean): IntArray {
-        val active = if (backing) LyricMotion.background else LyricMotion.foreground
-        val releaseAlpha = ((active - LyricMotion.waiting) * 255f /
-            (255 - LyricMotion.waiting)).roundToInt().coerceIn(0, 255)
-        val release = Color.argb(releaseAlpha, 255, 255, 255)
-        return if (rtl) intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, release, release)
-        else intArrayOf(release, release, Color.TRANSPARENT, Color.TRANSPARENT)
+    private fun sweepGradient(block: Block, row: SweepRow, feather: Float, fading: Boolean): LinearGradient {
+        val active = if (block.backing) LyricMotion.background else LyricMotion.foreground
+        val waiting = LyricMotion.waiting
+        val high = if (fading) ((active - waiting) * 255f / (255 - waiting)).roundToInt() else active
+        // Preserve the entry edge, but let the entire gradient travel beyond the line on exit.
+        val bright = if (row.rtl) minOf(row.width, row.frontier + feather) else maxOf(0f, row.frontier - feather)
+        val offset = block.x - row.x
+        return LinearGradient((bright - offset) / block.scaleX, 0f, (row.frontier - offset) / block.scaleX, 0f,
+            Color.argb(high, 255, 255, 255), if (fading) Color.TRANSPARENT else Color.argb(waiting, 255, 255, 255),
+            Shader.TileMode.CLAMP)
     }
 
     fun setLinePresentation(
@@ -787,24 +778,13 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun hasActiveTextSweep(row: SweepRow, time: Long): Boolean {
         if (time >= row.completedAt || row.width <= 0f) return false
         val feather = dp(LyricMotion.featherDp)
-        val exit = if (row.rtl) -feather else row.width + feather
         var frontier = if (row.rtl) row.width else 0f
         var active = false
         for (index in row.sweeps.indices) {
             val sweep = row.sweeps[index]
-            val elapsed = time - sweep.token.begin
-            if (elapsed < 0L) continue
-            val duration = (sweep.token.end - sweep.token.begin).coerceAtLeast(0L)
-            val target = sweep.target + sweep.geometryOffset
-            val rushing = sweep.rush && elapsed >= duration && sweep.target != sweep.from
-            // Follow the same frontier/handoffs as drawing, without touching cached geometry.
-            val ordinary = if (time >= sweep.nextBegin) target else sweep.geometryOffset +
-                sweep.from + (sweep.target - sweep.from) * LyricMotion.fraction(elapsed, duration)
-            val next = if (rushing) {
-                target + (exit - target) * LyricMotion.fraction(elapsed - duration, LyricMotion.rushMs)
-            } else ordinary
-            val moving = if (rushing) elapsed - duration < LyricMotion.rushMs && target != exit else
-                elapsed < duration && time < sweep.nextBegin && sweep.target != sweep.from
+            if (time < sweep.token.begin) continue
+            val next = sweep.frontierAt(time)
+            val moving = time < sweep.token.end && time < sweep.nextBegin && sweep.target != sweep.from
             val ahead = if (row.rtl) next < frontier else next > frontier
             if (ahead) {
                 frontier = next
@@ -828,13 +808,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (ruby.text.isNotBlank() && time >= ruby.begin && time < ruby.end) return true
             }
             if (!token.isTimed) continue
-            val elapsed = time - token.begin
-            if (elapsed >= 0L) {
-                val duration = (token.end - token.begin).coerceAtLeast(0L)
-                if (elapsed < duration && time < nextBegin) return true
-                // Row terminals are unknown until layout; bound the conservative CJK tail.
-                if (containsCjk(token.text) && elapsed >= duration && elapsed - duration < LyricMotion.rushMs) return true
-            }
+            if (time >= token.begin && time < token.end && time < nextBegin) return true
             nextBegin = token.begin
         }
         return false
@@ -1095,9 +1069,6 @@ internal class LyricInkView(context: Context) : View(context) {
                 }
                 groupWidth = available.toFloat()
             }
-            for (index in groupStart until groupEnd) {
-                columns[index].wrapped = groupEnd - groupStart > 1
-            }
             groupEnds += groupEnd
             wrapColumns += LyricLineBreakPlanner.Column(
                 width = groupWidth,
@@ -1170,11 +1141,9 @@ internal class LyricInkView(context: Context) : View(context) {
                     if (animated && token.isTimed) {
                         val word = (if (reading) token.pronunciation else token.text).trim()
                         val cjk = containsCjk(word)
-                        val terminal = column.offset == lastOffset
-                        val extension = LyricMotion.featherExtension(cjk, terminal, !reading && column.grouped,
+                        val extension = LyricMotion.featherExtension(cjk, !reading && column.grouped,
                             word.length, if (reading) word.length else column.total,
-                            pairedExpansion = column.reading != null && column.width > layout.width,
-                            flexParent = column.reading == null && !column.wrapped) * dp(LyricMotion.featherDp)
+                            pairedExpansion = column.reading != null && column.width > layout.width) * dp(LyricMotion.featherDp)
                         val advances = FloatArray(layout.lineCount) {
                             (if (layout.lineCount == 1) layout.width.toFloat() else layout.getLineWidth(it)) * column.scale
                         }
@@ -1185,10 +1154,9 @@ internal class LyricInkView(context: Context) : View(context) {
                         var consumed = 0f
                         for (i in block.bands.indices) {
                             val bandRow = block.bands[i].sweepRow
-                            val rush = terminal && i == block.bands.lastIndex && cjk && !reading
                             // One source word/fraction; wrapping changes only the measured coordinate offset.
                             bandRow.sweeps += Sweep(token, origin, origin + sign * totalAdvance, extension,
-                                rush, column.tokenIndex, nextBegins[column.tokenIndex], i == 0 && (!cjk || reading),
+                                column.tokenIndex, nextBegins[column.tokenIndex], i == 0 && (!cjk || reading),
                                 geometryOffset = -sign * consumed)
                             consumed += advances[i]
                         }
@@ -1260,7 +1228,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 // Each segment retains its own time interval, including pauses between readings.
                 // It uses the same feather, lead time and playback position as the main word mask.
                 sweep.sweeps += Sweep(token, origin, origin + sign * cellWidth,
-                    dp(LyricMotion.featherDp), rush = false, order = 0, nextBegin = Long.MAX_VALUE,
+                    dp(LyricMotion.featherDp), order = 0, nextBegin = Long.MAX_VALUE,
                     clearsPreviousRows = false, geometryOffset = 0f)
             }
             blocks += block
@@ -1523,15 +1491,19 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun sealSweepRows(firstRow: Int) {
         var voiceEnd = Long.MIN_VALUE
         if (firstRow == sweepRows.size) return
+        val feather = dp(LyricMotion.featherDp)
         for (index in firstRow until sweepRows.size) {
             val row = sweepRows[index]
             row.sweeps.sortBy { it.order }
             var frontier = if (row.rtl) row.width else 0f
             val sign = if (row.rtl) -1f else 1f
+            val last = row.sweeps.lastOrNull() ?: continue
+            var edge = frontier
             for (sweep in row.sweeps) {
-                // W ends the preceding ordinary sweep before e0 captures the next start.
+                // The final timed word carries the feather past all text, even in a mixed-direction row.
+                edge = if (row.rtl) minOf(edge, sweep.end) else maxOf(edge, sweep.end)
                 sweep.from = if (row.rtl) minOf(frontier, sweep.start) else maxOf(frontier, sweep.start)
-                val target = sweep.end + sign * sweep.extension
+                val target = if (sweep === last) edge + sign * feather else sweep.end + sign * sweep.extension
                 sweep.target = if (row.rtl) minOf(sweep.from, target) else maxOf(sweep.from, target)
                 frontier = sweep.target
                 voiceEnd = maxOf(voiceEnd, sweep.token.begin, sweep.token.end)
@@ -1547,36 +1519,26 @@ internal class LyricInkView(context: Context) : View(context) {
                 continue
             }
             val handoff = if (row.pronunciation) readingHandoff else mainHandoff
-            var rushEnd = Long.MIN_VALUE
             var nextHandoff = handoff
             for (sweep in row.sweeps) {
-                if (sweep.rush) rushEnd = maxOf(rushEnd, maxOf(sweep.token.begin, sweep.token.end) + LyricMotion.rushMs)
                 if (sweep.clearsPreviousRows) nextHandoff = minOf(nextHandoff, sweep.token.begin)
             }
-            // The local player holds finished voices on screen. Settle the mask at the real
-            // voice end, or after its CJK rush, not at a wrap or in a gap between words.
-            row.completedAt = minOf(handoff, maxOf(voiceEnd, rushEnd))
+            row.completedAt = minOf(handoff, voiceEnd)
             if (row.pronunciation) readingHandoff = nextHandoff else mainHandoff = nextHandoff
         }
     }
 
 
     private fun sweepFrontier(row: SweepRow, time: Long): Float {
-        val feather = dp(LyricMotion.featherDp)
-        val exit = if (row.rtl) -feather else row.width + feather
-        if (time >= row.completedAt) return exit
+        if (time >= row.completedAt) {
+            val feather = dp(LyricMotion.featherDp)
+            return if (row.rtl) -feather else row.width + feather
+        }
         var frontier = if (row.rtl) row.width else 0f
         for (i in row.sweeps.indices) {
             val sweep = row.sweeps[i]
-            val elapsed = time - sweep.token.begin
-            if (elapsed < 0) continue
-            val duration = (sweep.token.end - sweep.token.begin).coerceAtLeast(0L)
-            val target = sweep.target + sweep.geometryOffset
-            val ordinary = if (time >= sweep.nextBegin) target else sweep.geometryOffset +
-                sweep.from + (sweep.target - sweep.from) * LyricMotion.fraction(elapsed, duration)
-            val next = if (sweep.rush && elapsed >= duration && sweep.target != sweep.from) {
-                target + (exit - target) * LyricMotion.fraction(elapsed - duration, LyricMotion.rushMs)
-            } else ordinary
+            if (time < sweep.token.begin) continue
+            val next = sweep.frontierAt(time)
             frontier = if (row.rtl) minOf(frontier, next) else maxOf(frontier, next)
         }
         return frontier
@@ -1752,24 +1714,9 @@ internal class LyricInkView(context: Context) : View(context) {
         val row = band.sweepRow
         val rtl = row.rtl
         val feather = dp(LyricMotion.featherDp)
-        val rawRowWidth = row.width
-        val rowWidth = rawRowWidth.coerceAtLeast(1f)
         val frontier = row.frontier
-        val hasWidth = rawRowWidth > 0f
-        val highEdge = if (hasWidth) {
-            (frontier + if (rtl) feather else -feather).coerceIn(0f, rawRowWidth)
-        } else 0f
-        val lowEdge = if (hasWidth) frontier.coerceIn(0f, rawRowWidth) else 0f
-        val unlit = !hasWidth || ink <= 0f || if (rtl) frontier >= rawRowWidth else frontier <= 0f
-        val lit = hasWidth && !unlit &&
-            ((if (rtl) frontier <= -feather else frontier >= rawRowWidth + feather) || highEdge == lowEdge)
-        if (!unlit && !lit) {
-            val scale = block.scaleX
-            val offset = block.x - row.x
-            matrix.reset()
-            matrix.setScale(rowWidth / scale, 1f)
-            matrix.postTranslate(-offset / scale, 0f)
-        }
+        val unlit = row.width <= 0f || ink <= 0f || if (rtl) frontier >= row.width else frontier <= 0f
+        val lit = if (rtl) frontier <= -feather else frontier >= row.width + feather
         val glow = dp(LyricMotion.glowDp)
         val pad = dp(12f)
         val left = -pad
@@ -1819,27 +1766,20 @@ internal class LyricInkView(context: Context) : View(context) {
                 canvas.drawRect(left, top, right, bottom, mask)
             }
             ink < 1f -> {
-                val stops = maskStops(frontier, rowWidth, rtl, feather)
-                val shader = LinearGradient(0f, 0f, 1f, 0f, releasePalette(block.backing, rtl), stops,
-                    Shader.TileMode.CLAMP)
-                shader.setLocalMatrix(matrix)
                 // Keep the unsung mask at waiting alpha while fading only the sung portion.
                 val retiring = canvas.saveLayer(left, top, right, bottom, mask)
                 solid.shader = null
                 solid.color = Color.WHITE
                 solid.alpha = LyricMotion.waiting
                 canvas.drawRect(left, top, right, bottom, solid)
-                solid.shader = shader
+                solid.shader = sweepGradient(block, row, feather, fading = true)
                 solid.alpha = (255 * ink).roundToInt()
                 canvas.drawRect(left, top, right, bottom, solid)
                 solid.shader = null
                 canvas.restoreToCount(retiring)
             }
             else -> {
-                val shader = LinearGradient(0f, 0f, 1f, 0f, maskPalette(block.backing, rtl),
-                    maskStops(frontier, rowWidth, rtl, feather), Shader.TileMode.CLAMP)
-                shader.setLocalMatrix(matrix)
-                mask.shader = shader
+                mask.shader = sweepGradient(block, row, feather, fading = false)
                 canvas.drawRect(left, top, right, bottom, mask)
                 mask.shader = null
             }

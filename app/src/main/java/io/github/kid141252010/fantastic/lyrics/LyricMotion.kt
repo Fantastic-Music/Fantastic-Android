@@ -16,7 +16,6 @@ internal object LyricMotion {
     val dotProgress = PathInterpolator(0f, .25f, 1f, .58f)
     val dotExit = PathInterpolator(.25f, 0f, 1f, .2f)
     const val wordLeadMs = 100L
-    const val rushMs = 500L
     const val featherDp = 30f
     const val glowDp = 5f
     const val liftDp = -.75f
@@ -247,13 +246,11 @@ internal object LyricMotion {
         return start * (1f - emphasis.getInterpolation(fraction(t - release, attack)))
     }
 
-    /** Width to add to the main sweep, before the end-of-wrapped-band rush. */
-    fun featherExtension(cjk: Boolean, terminal: Boolean, grouped: Boolean, length: Int, total: Int,
-        pairedExpansion: Boolean, flexParent: Boolean): Float = when {
+    /** Fraction of the feather carried into the next word on the same row. */
+    fun featherExtension(cjk: Boolean, grouped: Boolean, length: Int, total: Int,
+        pairedExpansion: Boolean): Float = when {
         cjk && !pairedExpansion -> 0f
-        flexParent && grouped && terminal -> 1f
         grouped -> if (length <= 2) .25f else .12f
-        terminal -> 1f
         total <= 2 -> .5f
         else -> .25f
     }
