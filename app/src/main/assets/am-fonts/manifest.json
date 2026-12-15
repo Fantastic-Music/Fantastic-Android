@@ -1,11 +1,19 @@
 {
   "schema": 1,
-  "count": 24,
-  "provenance": "Recovered byte-for-byte from previously audited local release asset payload; not a new first-party download.",
+  "version": 1,
+  "count": 25,
+  "provenance": "24 previously audited APK assets plus the original PingFang UI VF 21.4d1e1 collection supplied at build time.",
   "licenseBoundary": "Embedded name-table notices are reproduced verbatim; project AGPL-3.0-only does not grant rights to third-party fonts; no additional redistribution license is asserted.",
   "fonts": [
     {
+      "file": "pingfang_ui_vf.ttc",
+      "bytes": 70100384,
+      "sha256": "d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7",
+      "faces": [0, 1, 2]
+    },
+    {
       "file": "apple_sd_gothic_neo.ttc",
+      "faces": [0, 1, 2, 3, 4, 5, 6, 7, 8],
       "bytes": 28368024,
       "sha256": "52d35d8705713438e5d243fee94f8613899cd2134aa8f6d8960da0379ceaf738",
       "nameTable": {
@@ -61,6 +69,7 @@
     },
     {
       "file": "hiragino_sans.ttc",
+      "faces": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
       "bytes": 56116256,
       "sha256": "92ca51b558ec307e6e060a36501027121b09b8e5c5695ae4ed986045af0a49ad",
       "nameTable": {

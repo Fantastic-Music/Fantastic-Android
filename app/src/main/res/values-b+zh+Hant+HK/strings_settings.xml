@@ -200,7 +200,7 @@
     <string name="settings_category_application_title">App</string>
     <string name="settings_category_server_summary">音樂平台帳號、伺服器位址與連線狀態</string>
     <string name="settings_category_playback_summary">各音源音質、曲目切換、快取與下載音質</string>
-    <string name="settings_category_appearance_summary">蘋方下載、字體粗幼、歌詞顯示和歌詞語言選項</string>
+    <string name="settings_category_appearance_summary">字體粗幼、歌詞顯示和歌詞語言選項</string>
     <string name="settings_category_library_summary">資料庫中歌曲音源標記的顯示方式</string>
     <string name="settings_category_application_summary">App 介面語言設定</string>
     <string name="settings_category_diagnostics_summary">播放狀態與診斷記錄</string>

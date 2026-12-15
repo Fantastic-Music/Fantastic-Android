@@ -1,3 +1,7 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import java.util.HexFormat
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -13,6 +17,9 @@ kotlin {
 
 val generatedLicenseAssets = layout.buildDirectory.dir("generated/licenseAssets")
 val privateMemoryJniPath = providers.gradleProperty("privateAppleMemoryJniDir").orNull
+val generatedFontAssets = layout.buildDirectory.dir("generated/fullFonts")
+val pingFangFile = rootProject.file(providers.gradleProperty("pingFangFile")
+    .getOrElse(".gradle/font-input/pingfang_ui_vf.ttc"))
 
 android {
     namespace = "io.github.kid141252010.fantastic"
@@ -35,20 +42,13 @@ android {
         sourceSets.getByName("main").jniLibs.srcDir(memoryJni)
         packaging.jniLibs.keepDebugSymbols += libraries.map { "**/${it.relativeTo(memoryJni).invariantSeparatorsPath}" }
     }
-    // Fonts are versioned application assets; no ignored local directory is required.
-    val bundledFonts = file("src/main/assets/am-fonts")
-    val requiredFonts = listOf(
-        "sf_pro_android_ui.ttf", "sf_pro_rounded_android_ui.ttf",
-        "hiragino_sans.ttc", "apple_sd_gothic_neo.ttc",
-    )
-    require(requiredFonts.all { bundledFonts.resolve(it).isFile }) { "Bundled font assets are incomplete" }
-    // Share read-only APK mappings across font sizes and weights.
+    flavorDimensions += "fonts"
+    productFlavors {
+        create("full") { dimension = "fonts" }
+        create("lite") { dimension = "fonts" }
+    }
+    sourceSets.getByName("full").assets.srcDir(generatedFontAssets.get().asFile)
     androidResources.noCompress += listOf("ttc", "ttf")
-    // Preserve AGP's standard ignores and exclude every legacy/local PingFang collection.
-    androidResources.ignoreAssetsPatterns += listOf(
-        "!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*", "!CVS",
-        "!thumbs.db", "!picasa.ini", "!*~", "!pingfang_ui_vf.ttc", "!pingfang_ui.ttc", "!pingfang.ttc",
-    )
 
     defaultConfig {
         applicationId = "io.github.kid141252010.fantastic"
@@ -92,6 +92,42 @@ android {
         buildConfig = true
         aidl = true
     }
+}
+// Lite builds need only the shared manifest, never the private build input.
+val prepareFullFonts by tasks.registering {
+    val manifest = file("src/main/assets/am-fonts/manifest.json")
+    val fonts = file("src/full/assets/am-fonts")
+    val output = generatedFontAssets.map { it.file("am-fonts/pingfang_ui_vf.ttc") }
+    inputs.files(manifest, pingFangFile)
+    inputs.dir(fonts)
+    outputs.file(output)
+    doLast {
+        val pack = JsonSlurper().parse(manifest) as Map<*, *>
+        val specs = pack["fonts"] as List<*>
+        val sources = fonts.listFiles()!!.associateBy { it.name } + ("pingfang_ui_vf.ttc" to pingFangFile)
+        check(specs.size == pack["count"] && sources.size == specs.size &&
+            specs.map { (it as Map<*, *>)["file"] }.toSet() == sources.keys) { "Incomplete Full font pack" }
+        val buffer = ByteArray(64 * 1024)
+        for (spec in specs) {
+            spec as Map<*, *>
+            val source = sources.getValue(spec["file"] as String)
+            val digest = MessageDigest.getInstance("SHA-256")
+            source.inputStream().use { input ->
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count == -1) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            check(source.length() == (spec["bytes"] as Number).toLong() &&
+                HexFormat.of().formatHex(digest.digest()) == spec["sha256"]) { "Invalid font: ${source.name}" }
+        }
+        pingFangFile.copyTo(output.get().asFile, overwrite = true)
+    }
+}
+
+tasks.matching { it.name.startsWith("preFull") && it.name.endsWith("Build") }.configureEach {
+    dependsOn(prepareFullFonts)
 }
 
 val verifyAppleMemoryTransport by tasks.registering {
@@ -139,7 +175,6 @@ dependencies {
     val media3 = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
-    implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

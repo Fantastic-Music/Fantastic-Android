@@ -37,6 +37,11 @@ import io.github.kid141252010.fantastic.data.LibraryDisplay
 import io.github.kid141252010.fantastic.data.writeBlocks
 import io.github.kid141252010.fantastic.lyrics.LyricsController
 import io.github.kid141252010.fantastic.fonts.FontRepository
+import io.github.kid141252010.fantastic.fonts.FontState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import io.github.kid141252010.fantastic.playback.AudioFileTransfer
 import io.github.kid141252010.fantastic.playback.NativeAudioHttp
 import io.github.kid141252010.fantastic.playback.OfflineDownloads
@@ -152,7 +157,6 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
 
     internal fun onAppLanguageChanged() {
         if (lyricsDelegate.isInitialized()) lyrics.onAppLanguageChanged()
-        fonts.onAppLanguageChanged()
     }
 
     internal fun providerClient(provider: MusicProvider): ProviderAccountClient = when (provider) {
@@ -168,19 +172,15 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
         AppText.refresh(this)
         prefs = Prefs(this)
         api = FantasticApi(prefs)
-        fonts = FontRepository(this, prefs)
-        apple.startAccountRegionUpdates()
+        fonts = FontRepository(this)
+        var started = 0
+        var ready = false
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            private var started = 0
             override fun onActivityStarted(activity: Activity) {
-                if (++started == 1) {
-                    fonts.foregroundChanged(true)
-                    onlineLibrarySync.foregroundChanged(true)
-                }
+                if (++started == 1 && ready) onlineLibrarySync.foregroundChanged(true)
             }
             override fun onActivityStopped(activity: Activity) {
-                if (--started == 0 && !activity.isChangingConfigurations) {
-                    fonts.foregroundChanged(false)
+                if (--started == 0 && ready && !activity.isChangingConfigurations) {
                     onlineLibrarySync.foregroundChanged(false)
                 }
             }
@@ -190,7 +190,14 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
         })
-        serverRegions.start(prefs.baseUrl)
+        // Do not create account or library data while Lite is deciding whether this is a fresh install.
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            fonts.state.first { it is FontState.Ready }
+            ready = true
+            apple.startAccountRegionUpdates()
+            serverRegions.start(prefs.baseUrl)
+            if (started > 0) onlineLibrarySync.foregroundChanged(true)
+        }
     }
 
     private fun isAppleRuntimeProcess(): Boolean {

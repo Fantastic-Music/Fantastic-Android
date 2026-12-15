@@ -25,7 +25,7 @@
 
 - `ui/Design.kt`：集中式 token。`Dimens.Page = 20dp`、`Dimens.Player = 32dp`、`MiniPlayerHeight = 48dp`、`TabBarHeight = 60dp`、`BarGap = 8dp`、`BarBottom = 12dp`（`Design.kt:59-69`）；`Motion` 用 Material emphasized 曲线，Enter 400ms / Exit 250ms（`Design.kt:71-77`）；`LocalBarsPadding` 给悬浮条留白（`Design.kt:80`）。`Glass()` 是唯一玻璃入口，基于 `LocalHaze`，全仓约 9 处引用。
 - `ui/theme/Theme.kt`：`FantasticTheme`，品牌红 `AppleRed #FA2D48`；`LocalFontWeights` 支持用户字重覆盖；Material You 动态色仅用于标签栏强调。
-- `ui/theme/LocalAmFonts.kt` + `fonts/`：内置 SF Pro 字体系统（`app/src/main/assets/am-fonts/`），许可边界见 `docs/fonts.md`。
+- `ui/theme/LocalAmFonts.kt` + `fonts/`：Full 与 Lite 共用持久化字体，打包方式与许可边界见 `docs/fonts.md`。
 - 形状：Material 默认圆角；`Glass()` 用 `MaterialTheme.shapes.extraLarge`。
 
 ### 1.3 导航与页面

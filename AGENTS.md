@@ -55,16 +55,14 @@ Paths below are relative to `app/src/main/java/io/github/kid141252010/fantastic/
 There is no Gradle wrapper. Use Gradle 9.6.0, JDK 25, and Android SDK 37 from the repository root:
 
 ```sh
-gradle :app:assembleDebug
+gradle :app:assembleFullDebug :app:assembleLiteDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni -PpingFangFile="$PINGFANG_TTC"
 ```
 
-The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. Set `sdk.dir` in ignored `local.properties` or configure the Android SDK through the environment; do not commit machine-specific paths.
+Debug APKs are under `app/build/outputs/apk/{full,lite}/debug/`. Set `sdk.dir` in ignored `local.properties` or configure the Android SDK through the environment; do not commit machine-specific paths.
 
 ### Local release APKs
 
-Build the unsigned release APK with `gradle :app:assembleRelease`. Align `app/build/outputs/apk/release/app-release-unsigned.apk` with `zipalign`, then sign it with `apksigner` and the existing release key. The signing certificate must match the previous release for an in-place update.
-
-For local SF/other language assets and runtime PingFang downloads, see [Fonts and local packaging](docs/fonts.md). Keep local font assets and private catalog-signing keys out of Git; public CI retains system-font fallback and may download PingFang only at runtime with user confirmation.
+Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs in [Fonts and local packaging](docs/fonts.md). Align both unsigned APKs with `zipalign`, then sign them with `apksigner` and the existing release key. The certificate must match the previous release for an in-place update.
 
 ## 提交与 APK 交付
 
@@ -76,14 +74,14 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 - 仅涉及文档或日常维护的任务（如本规则调整），合入 `main` 时不升级 `versionName`／`versionCode`，不构建、签署或交付 Release／Debug APK；仍须将 `main` 同步到本地 Debug 分支。若混入功能、修复等需发行的改动，按实际改动适用升版与出包规则，不以分支前缀豁免。
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
 - 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
-- 本机交付使用上文固定的工具链和独立构建目录。Release APK 从 `main` 构建并用既有发行密钥签署。仅在用户明确要求 Debug APK 时，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。
-- 本机交付的每个 APK 均显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体则停止交付；苹方仅运行时下载，必须从 APK 排除。其余本地字体打包方式不变；不提交私有字体、目录签名私钥和发行签名材料，公开 CI 继续使用系统字体回退。
+- 本机交付使用上文固定的工具链和独立构建目录。Release APK 从 `main` 构建并用既有发行密钥签署。仅在用户明确要求 Debug APK 时，从本地 Debug 分支对相应变体执行 `:app:compileFullDebugKotlin`、`:app:compileLiteDebugKotlin`（`--offline --rerun-tasks --console=plain`）和对应的离线 assemble 任务。
+- 每次正式发行同时提供同包名、同签名、同版本的 Full 完整版和 Lite 升级包。Full 构建传 `-PpingFangFile`，必须包含清单内全部字体；Lite 必须零字体。禁止提交本机苹方、私有字体或签名材料。两包均不在运行时下载字体。
 - 功能、修复等需发行的任务合入 `main` 时，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒；仅文档／日常维护任务保持版本不变。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
 - 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化等，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。仅文档／日常维护不升级版本；不要因普通合入自动升级主版本（major）。
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及本地 Release、Debug 各自最近一次交付的 `versionCode`，两者不必来自同一版本。保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
 - 将该 `main` 同步到本地 `fix/debug-side-by-side` 时使用相同的版本，不为同步、重建或重新签名再次升级；保留两线各自的应用 ID 和签名。打包后用 `aapt2 dump badging` 核对最终 `versionName`/`versionCode`，交付时说明本次采用 patch 或 minor 的依据。
-- 仅对本次实际交付的 APK 逐一核对应用 ID、签名、本地字体资产、苹方未入包、可信苹方目录及 SHA-256，并给出对应路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
-- 需要出包的任务合入 `main` 后，将签名的 Release APK 放到主仓库根目录以 `versionName` 命名的文件夹下（如 `2.1.5/fantastic-2.1.5.apk`）。仅在用户明确要求配套 Debug APK 时，才将 `fantastic-2.1.5-debug.apk` 放入同一目录。该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
+- 仅对本次实际交付的 APK 逐一核对应用 ID、签名、字体清单、字体文件及 SHA-256，使用 `tools/check_font_packages.py` 核对 Full 与 Lite，并给出对应路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
+- 需要出包的任务合入 `main` 后，将签名的 Release APK 放到主仓库根目录以 `versionName` 命名的文件夹下，分别命名为 `fantastic-<版本>-full.apk`、`fantastic-<版本>-lite.apk`。仅在用户明确要求配套 Debug APK 时，才将对应的 `fantastic-<版本>-debug-full.apk`、`fantastic-<版本>-debug-lite.apk` 放入同一目录。该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
 
 ## Code Conventions & Common Patterns
 

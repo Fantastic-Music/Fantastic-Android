@@ -34,13 +34,19 @@ jobs:
           sdkmanager "ndk;26.3.11579264"
           python3 tools/build_apple_memory.py --ndk "$ANDROID_HOME/ndk/26.3.11579264" --output .work/apple-memory-jni
 
-      - name: Build
-        run: gradle :app:assembleDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni --stacktrace
+      - name: Build Full and Lite with the same install identity
+        run: |
+          curl -fLsS -o "$RUNNER_TEMP/pingfang.ttc" https://github.com/ACT-02/PingFangUI-VF/releases/download/21.4d1e1/PingFangUI.tahoe.26.4.1.wght.wdth.ttc
+          gradle :app:assembleFullDebug :app:assembleLiteDebug -PpingFangFile="$RUNNER_TEMP/pingfang.ttc" -PprivateAppleMemoryJniDir=.work/apple-memory-jni --stacktrace
+          mkdir packages
+          cp app/build/outputs/apk/full/debug/app-full-debug.apk packages/fantastic-debug-full.apk
+          cp app/build/outputs/apk/lite/debug/app-lite-debug.apk packages/fantastic-debug-lite.apk
+          python3 tools/check_font_packages.py packages/fantastic-debug-full.apk packages/fantastic-debug-lite.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: fantastic-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/*.apk
+          path: packages/*.apk
 
   # main 上的每次构建都更新 nightly 预发布，手机上直接下载 APK
   nightly:
@@ -66,8 +72,7 @@ jobs:
             echo "main 已前进到 $head，跳过发布"
             exit 0
           fi
-          cp app-debug.apk fantastic-debug.apk
           gh release delete nightly --yes --cleanup-tag || true
-          gh release create nightly fantastic-debug.apk --prerelease \
+          gh release create nightly fantastic-debug-full.apk fantastic-debug-lite.apk --prerelease \
             --title "Nightly #${{ github.run_number }}" \
-            --notes "main @ ${GITHUB_SHA::7}" --target "$GITHUB_SHA"
+            --notes "main @ ${GITHUB_SHA::7} · 首次安装或从旧版迁移请先安装并打开 Full，以后可用 Lite 覆盖升级。" --target "$GITHUB_SHA"

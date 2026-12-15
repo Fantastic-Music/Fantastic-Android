@@ -3,7 +3,7 @@ package io.github.kid141252010.fantastic.ui.player
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
-import android.view.LayoutInflater
+import android.graphics.Matrix
 import android.view.TextureView
 import android.view.View
 import androidx.annotation.OptIn
@@ -42,11 +42,10 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.ui.PlayerView
+import androidx.media3.common.VideoSize
 import coil3.compose.AsyncImage
 import io.github.kid141252010.fantastic.BuildConfig
 import io.github.kid141252010.fantastic.FantasticApp
-import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.data.AppleMotionVariant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -89,7 +88,8 @@ internal fun PlayerMotionArtwork(
             }
             var firstFrame by remember(player) { mutableStateOf(false) }
             var failed by remember(player) { mutableStateOf(false) }
-            var playerView by remember { mutableStateOf<PlayerView?>(null) }
+            var playerView by remember { mutableStateOf<MotionTexture?>(null) }
+            var videoSize by remember(player) { mutableStateOf(VideoSize.UNKNOWN) }
             val notifyFrame by rememberUpdatedState(onMotionFrame)
             val notifyError by rememberUpdatedState(onMotionError)
             val shapeName by rememberUpdatedState(if (videoAspectRatio < 1f) "tall" else "square")
@@ -112,6 +112,10 @@ internal fun PlayerMotionArtwork(
 
             DisposableEffect(player) {
                 val listener = object : Player.Listener {
+                    override fun onVideoSizeChanged(size: VideoSize) {
+                        videoSize = size
+                    }
+
                     override fun onRenderedFirstFrame() {
                         if (firstFrame || failed) return
                         firstFrame = true
@@ -163,7 +167,11 @@ internal fun PlayerMotionArtwork(
                     }
                 }
             }
-            val texture = playerView?.videoSurfaceView as? TextureView
+            val texture = playerView
+            DisposableEffect(player, texture) {
+                if (texture != null) player.setVideoTextureView(texture)
+                onDispose { if (texture != null) player.clearVideoTextureView(texture) }
+            }
             val sampling = captureMotionFrame && videoVisible && motionEnabled && firstFrame
             LaunchedEffect(player, lifecycle, texture, sampling, onMotionFrame) {
                 if (!sampling || texture == null) return@LaunchedEffect
@@ -198,16 +206,15 @@ internal fun PlayerMotionArtwork(
                 modifier = Modifier.fillMaxSize(),
                 content = {
                     AndroidView(
-                        factory = { viewContext -> motionPlayerView(viewContext, player).also { playerView = it } },
+                        factory = { viewContext -> MotionTexture(viewContext).also { playerView = it } },
                         modifier = Modifier.fillMaxSize().alpha(videoAlpha),
                         update = {
                             it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             it.isClickable = false
                             it.visibility = if (videoVisible) View.VISIBLE else View.INVISIBLE
-                            it.player = player
+                            it.videoSize = videoSize
                         },
                         onRelease = {
-                            it.player = null
                             if (playerView === it) {
                                 playerView = null
                                 notifyFrame(null)
@@ -269,11 +276,33 @@ private fun createMotionPlayer(context: Context, url: String, dataSource: DataSo
     }
 }
 
-private fun motionPlayerView(context: Context, player: ExoPlayer): PlayerView =
-    (LayoutInflater.from(context).inflate(R.layout.view_motion_video, null, false) as PlayerView).apply {
-        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-        this.player = player
+// The artwork has no playback controls. Bind the texture directly so Media3 UI's bundled
+// numeric font is not packaged. Preserve center-crop when the stream differs from its preview.
+private class MotionTexture(context: Context) : TextureView(context) {
+    var videoSize = VideoSize.UNKNOWN
+        set(value) {
+            if (field == value) return
+            field = value
+            updateCrop()
+        }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateCrop()
     }
+
+    private fun updateCrop() {
+        if (width == 0 || height == 0) return
+        val size = videoSize
+        val ratio = if (size.width > 0 && size.height > 0) {
+            size.width * size.pixelWidthHeightRatio / size.height * height / width
+        } else 1f
+        setTransform(Matrix().apply {
+            setScale(maxOf(1f, ratio), maxOf(1f, 1f / ratio), width * .5f, height * .5f)
+        })
+    }
+}
+
 private fun PlaybackException.motionHttpStatusCode(): Int? {
     var current: Throwable? = this
     var depth = 0

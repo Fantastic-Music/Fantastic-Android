@@ -1,9 +1,9 @@
 BUNDLED FONT NOTICES
 
-24 fixed-version font assets; PingFang binaries excluded.
-Recovered from previously verified local APK assets, not newly downloaded from a first-party source.
+Full contains 25 fonts. Lite contains no font files and uses the same installed set.
+24 fonts were recovered from previously verified local APK assets. PingFang UI VF 21.4d1e1 is the original collection from https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1.
 These font files retain their own copyright and license terms. The project AGPL-3.0-only license does not relicense them. Inclusion in version control is not evidence of a general redistribution grant, and Apple public downloads do not by themselves grant such a right. The operator must hold the applicable rights for distribution.
-Embedded name-table copyright, trademark, vendor, designer and license notices follow verbatim; manifest.json records every file hash and all available name fields.
+The following name-table notices cover the 24 recovered assets. The shared manifest.json records all 25 file hashes.
 
 apple_sd_gothic_neo.ttc
 Copyright © 2014 Sandoll Communications Inc. All rights reserved.

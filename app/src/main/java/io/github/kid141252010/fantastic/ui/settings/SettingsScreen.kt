@@ -95,7 +95,6 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var baseUrl by remember { mutableStateOf(prefs.baseUrl) }
     val fontWeights by prefs.fontWeightsState.collectAsStateWithLifecycle()
-    val fonts by app.fonts.state.collectAsStateWithLifecycle()
     val lyricBlur by prefs.lyricBlurState.collectAsStateWithLifecycle()
     val lyricTailAcceleration by prefs.lyricTailAccelerationState.collectAsStateWithLifecycle()
     val lyricHdr by prefs.lyricHdrState.collectAsStateWithLifecycle()
@@ -126,7 +125,6 @@ fun SettingsScreen(
     var choicePanel by rememberSaveable { mutableStateOf<SettingsChoicePanel?>(null) }
     var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var phraseDictionaryOpen by remember { mutableStateOf(false) }
-    var fontManagement by rememberSaveable { mutableStateOf(false) }
     var serverRequestGeneration by remember { mutableStateOf(0) }
     val serverRequestBusy = checking
 
@@ -196,9 +194,7 @@ fun SettingsScreen(
     }
 
     val panel = choicePanel
-    if (fontManagement) {
-        FontManagementScreen(app, onBack = { fontManagement = false })
-    } else if (panel == null) {
+    if (panel == null) {
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -292,12 +288,6 @@ fun SettingsScreen(
                         ProviderAccountsSection(app)
                     }
                     if (settingsSection == SettingsSection.Appearance) {
-                        Md3SectionHeader(AppText.get(R.string.fonts_section))
-                        Md3PreferenceRow(
-                            title = AppText.get(R.string.fonts_title),
-                            summary = fontSettingsSummary(fonts, context),
-                            onClick = { fontManagement = true },
-                        )
                         Md3SectionHeader(AppText.get(R.string.settings_font_weights))
                         FontWeightPreference(AppText.get(R.string.settings_body), fontWeights.body, 400) {
                             prefs.fontWeights = prefs.fontWeights.copy(body = it)
@@ -655,7 +645,7 @@ fun SettingsScreen(
             }
         }
     }
-    BackHandler(enabled = !fontManagement && (choicePanel != null || settingsSection != null)) {
+    BackHandler(enabled = choicePanel != null || settingsSection != null) {
         if (choicePanel != null) choicePanel = null else settingsSection = null
     }
 }

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/kid141252010/Fantastic-Android/releases/latest"><img src="https://img.shields.io/github/v/release/kid141252010/Fantastic-Android?style=flat-square&color=B0C1D5&labelColor=1C1C1C" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-EFEBE0?style=flat-square&logo=android&logoColor=EFEBE0&labelColor=1C1C1C" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Android-12%2B-EFEBE0?style=flat-square&logo=android&logoColor=EFEBE0" alt="Android 12+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-B0C1D5?style=flat-square&logo=kotlin&logoColor=B0C1D5&labelColor=1C1C1C" alt="Kotlin & Jetpack Compose" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-EFEBE0?style=flat-square&amp;labelColor=1C1C1C" alt="AGPL-3.0-only License" /></a>
 </p>
@@ -38,13 +38,14 @@
 
 ## 安装
 
-- **系统要求**：Android 8.0（API 26）及以上。
-- **下载方式**：前往 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 下载最新安装包（APK）直接安装即可。
+- **系统要求**：Android 12（API 31）及以上。
+- **首次安装、换机或从旧版迁移**：在 [Releases](https://github.com/kid141252010/Fantastic-Android/releases/latest) 选择 **Full 完整版**。打开一次，等待准备字体完成。已有安装请直接覆盖，不要卸载。
+- **日常更新**：用 **Lite 升级包** 覆盖安装。它不含字体，复用 Full 保存的资源。若提示修复，请用同一渠道、同版本或更新的 Full 覆盖安装。
 
 ## 文档与相关项目
 
 - [使用指南](docs/usage.md) — 设置说明与日常操作指南
-- [字体说明](docs/fonts.md) — 可选字体配置与本地打包说明
+- [字体说明](docs/fonts.md) — Full 和 Lite 的安装、修复与打包
 - [更新日志](CHANGELOG.md) — 版本迭代记录
 - [Fantastic（Web / 桌面端）](https://github.com/kid141252010/Fantastic) · [在线版](https://music.1412520.xyz)
 

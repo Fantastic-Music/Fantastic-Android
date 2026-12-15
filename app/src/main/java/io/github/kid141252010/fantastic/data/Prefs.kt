@@ -5,9 +5,6 @@ import androidx.core.content.edit
 import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
-import io.github.kid141252010.fantastic.fonts.FontPreferences
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,12 +82,6 @@ class Prefs(context: Context) {
         lyrics = savedFontWeight("lyricsFontWeight"),
     ))
     internal val fontWeightsState: StateFlow<FontWeights> = _fontWeightsState.asStateFlow()
-    private val _fontPreferencesState = MutableStateFlow(try {
-        Json.decodeFromString<FontPreferences>(sp.getString("downloadedPingFang", "{}")!!)
-    } catch (_: IllegalArgumentException) {
-        FontPreferences()
-    })
-    internal val fontPreferencesState: StateFlow<FontPreferences> = _fontPreferencesState.asStateFlow()
     private val _lyricBlurState = MutableStateFlow(LyricBlurOptions(
         enabled = sp.getBoolean("lyricBlurEnabled", true),
         radiusOffsetPx = sp.getInt("lyricBlurRadiusOffsetPx", 0)
@@ -132,13 +123,6 @@ class Prefs(context: Context) {
                 putInt("lyricsFontWeight", value.lyrics)
             }
             _fontWeightsState.value = value
-        }
-    internal var fontPreferences: FontPreferences
-        get() = _fontPreferencesState.value
-        set(value) {
-            if (value == _fontPreferencesState.value) return
-            sp.edit { putString("downloadedPingFang", Json.encodeToString(value)) }
-            _fontPreferencesState.value = value
         }
 
     internal var lyricBlur: LyricBlurOptions

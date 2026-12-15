@@ -201,7 +201,7 @@
     <string name="settings_category_application_title">应用</string>
     <string name="settings_category_server_summary">音乐平台账号、服务器地址与连接状态</string>
     <string name="settings_category_playback_summary">各音源音质、曲目切换、缓存与下载音质</string>
-    <string name="settings_category_appearance_summary">苹方下载、字体字重、歌词显示和歌词语言选项</string>
+    <string name="settings_category_appearance_summary">字体字重、歌词显示和歌词语言选项</string>
     <string name="settings_category_library_summary">资料库中歌曲音源标记的显示方式</string>
     <string name="settings_category_application_summary">应用界面语言设置</string>
     <string name="settings_category_diagnostics_summary">播放状态与诊断日志</string>

@@ -1,20 +1,13 @@
 package io.github.kid141252010.fantastic.fonts
 
-import android.annotation.TargetApi
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
-import java.io.File
-import java.io.FileInputStream
-import java.nio.channels.FileChannel
+import java.nio.ByteBuffer
 
 /** Created on the repository's IO owner from the verified, immutable original TTC. */
-@TargetApi(29)
-internal class PingFangFont(file: File) {
-    private val data = FileInputStream(file).use { stream ->
-        stream.channel.map(FileChannel.MapMode.READ_ONLY, 0, stream.channel.size())
-    }
+internal class PingFangFont(data: ByteBuffer, faces: List<Int>) {
     // SC / TC / HK (also Macau). Every derived font shares these mapped sources.
-    private val sources = Array(3) { index -> Font.Builder(data).setTtcIndex(index).build() }
+    private val sources = faces.map { index -> Font.Builder(data).setTtcIndex(index).build() }
     private val families = object : LinkedHashMap<Int, FontFamily>(32, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, FontFamily>?): Boolean = size > 32
     }

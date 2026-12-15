@@ -201,7 +201,7 @@
     <string name="settings_category_application_title">App</string>
     <string name="settings_category_server_summary">Music accounts, server address, and connection status</string>
     <string name="settings_category_playback_summary">Source quality, track transitions, cache, and download quality</string>
-    <string name="settings_category_appearance_summary">PingFang downloads, font weights, lyric display, and lyrics language options</string>
+    <string name="settings_category_appearance_summary">Font weights, lyric display, and lyrics language options</string>
     <string name="settings_category_library_summary">Show or hide source labels in the library</string>
     <string name="settings_category_application_summary">App interface language</string>
     <string name="settings_category_diagnostics_summary">Playback state and diagnostic log</string>
