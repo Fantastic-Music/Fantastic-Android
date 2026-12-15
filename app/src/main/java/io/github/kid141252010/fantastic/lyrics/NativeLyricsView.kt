@@ -1133,11 +1133,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             view.interludeStart = row.begin
             view.interludeEnd = row.end
         }
+        val manual = userOwnsList()
         val retirementStarted = view.setLinePresentation(
             emphasized, sourceEmphasized, snap || !animate, now, focus, moveProgress(view, row),
-            focusTop = if (userOwnsList()) NO_POSITION else paddingTop,
+            focusTop = if (manual) NO_POSITION else paddingTop,
             drawing = !isComputingLayout,
-            backingPreview = if (row.lyric?.upperBackingBegin != null && !emphasized && !userOwnsList() &&
+            backingPreview = if (view.canAnimateBacking && hasPlaybackAnchor && !snap && !emphasized && !manual &&
                 !returnMovePending && !explicitJump && focus == LyricMotion.FocusMotion.NONE) {
                 lineTimeline?.backingPreview(row.lyricIndex, currentTime, frameMs) ?: 0f
             } else 0f,

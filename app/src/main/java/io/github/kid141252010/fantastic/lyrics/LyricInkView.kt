@@ -374,6 +374,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var sweepActive = false
 
     var reduceMotion = false
+    internal val canAnimateBacking: Boolean get() = hasBackground && !isStatic && !reduceMotion
     var interludeStart = 0L
     var interludeEnd = 0L
 
@@ -603,9 +604,9 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         }
         val lit = emphasized && !exiting
-        // The lead shares the upper voice's preview clock, but its ink still follows the source.
+        // Both placements share the lead's preview clock. Ink still follows the source.
         val preview = when {
-            !backingAbove || entering || snap || reduceMotion -> 0f
+            !canAnimateBacking || entering || snap -> 0f
             // Onset can skip the last preview frame. Finish both scales together.
             lit && backingEnterTravel > 0f -> 1f
             else -> backingPreview
@@ -808,7 +809,7 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun followBackingEnter(progress: Float, now: Long, reserveSlot: Boolean = true) {
-        if (!hasBackground || isStatic || reduceMotion || progress <= 0f || progress <= backingEnterTravel) return
+        if (!canAnimateBacking || progress <= 0f || progress <= backingEnterTravel) return
         if (backingTargetVisible && backingHeightDuration == 0L) return
         if (progress == 1f) {
             setBackingVisibility(true, true, now)
