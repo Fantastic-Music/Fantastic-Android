@@ -19,13 +19,17 @@ internal object QrcCodec {
     private val marker = Regex("\\(([^()]*)\\)")
     private val tuple = Regex("([0-9]+),([0-9]+)")
     private val cdata = Regex("<!\\[CDATA\\[([\\s\\S]*?)]]>")
-    private val productionCredit = Regex(
-        "^(?:(?:作词|作曲|词曲|编曲|制作人|制作|监制|出品人?|发行人?|演唱|统筹|企划|录音(?:师|棚)?|混音(?:师)?|母带(?:处理)?|配唱|和声|人声|吉他|贝斯|鼓|钢琴|键盘|弦乐|製作人|監製|編曲|作詞|詞曲|錄音|混音|母帶)|(?:(?:Lyrics|Words|Composed|Music|Arranged|Produced|Mixed|Mastered|Recorded|Performed|Executive\\s+Producer|Vocal\\s+Producer)\\s+by|Producer|Production|Arrangement|Recording|Mixing|Mastering))\\s*[:：]\\s*\\S",
-        RegexOption.IGNORE_CASE,
-    )
-
-    /** QRC credits are explicit role-labelled lines; singer-name prefixes are intentionally untouched. */
-    internal fun isQrcProductionInfo(text: String): Boolean = productionCredit.containsMatchIn(text.trimStart())
+    /** QRC production rows use a synthetic, uniform word clock rather than sung timing. */
+    internal fun isUniformQrcTiming(tokens: List<ParsedToken>): Boolean {
+        if (tokens.size < 3 || tokens.any { it.text.isBlank() || it.end <= it.begin }) return false
+        val durations = tokens.map { it.end - it.begin }
+        val reference = durations.sorted()[durations.lastIndex / 2].toDouble()
+        if (reference <= 0.0) return false
+        for (index in 0 until tokens.lastIndex) {
+            if (tokens[index].end != tokens[index + 1].begin) return false
+        }
+        return durations.all { kotlin.math.abs(it - reference) <= maxOf(1.0, reference * 0.08) }
+    }
 
     private val tag = Regex("<[^>]*>")
 
@@ -99,7 +103,7 @@ internal object QrcCodec {
             val value = parts.toString().collapseLyricSpace().trimLyricSpace()
             if (value.isEmpty()) continue
             val kept = if (tokens.size > MAX_SEGMENTS) emptyList() else tokens
-            if (isQrcProductionInfo(value)) continue
+            if (isUniformQrcTiming(kept)) continue
             rows.add(ParsedLine(begin, end, ParsedVoice(value, kept)))
             lastEnd = maxOf(lastEnd, end)
         }

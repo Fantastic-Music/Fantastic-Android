@@ -487,7 +487,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     }
                 }
             }
-            if (qrcBackgroundTiming && QrcCodec.isQrcProductionInfo(main.text)) {
+            if (qrcBackgroundTiming && QrcCodec.isUniformQrcTiming(main.tokens)) {
                 null
             } else {
                 if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
