@@ -1530,8 +1530,9 @@ internal class LyricInkView(context: Context) : View(context) {
             val plain = voice.text
             val rightAligned = when {
                 isWord -> wordRightAligned
-                !isStatic -> startsRtl(voice.text)
-                else -> duetRightAligned ?: (Bidi(plain, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1)
+                duetRightAligned != null -> duetRightAligned
+                !isStatic -> startsRtl(plain)
+                else -> Bidi(plain, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1
             }
             val mainSize = if (isStatic) LyricMotion.legacyMainSp else if (backing) LyricMotion.backgroundSp else LyricMotion.karaokeMainSp
             val timed = isWord && hasTimed
