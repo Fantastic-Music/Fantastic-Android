@@ -20,25 +20,12 @@ internal object QrcCodec {
     private val tuple = Regex("([0-9]+),([0-9]+)")
     private val cdata = Regex("<!\\[CDATA\\[([\\s\\S]*?)]]>")
     private val productionCredit = Regex(
-        "^(?:作词|作曲|词曲|编曲|制作人|制作|监制|出品人?|发行人?|演唱|统筹|企划|录音(?:师|棚)?|混音(?:师)?|母带(?:处理)?|配唱|和声|人声|吉他|贝斯|鼓|钢琴|键盘|弦乐|製作人|監製|編曲|作詞|詞曲|錄音|混音|母帶)\\s*[:：]\\s*\\S"
+        "^(?:(?:作词|作曲|词曲|编曲|制作人|制作|监制|出品人?|发行人?|演唱|统筹|企划|录音(?:师|棚)?|混音(?:师)?|母带(?:处理)?|配唱|和声|人声|吉他|贝斯|鼓|钢琴|键盘|弦乐|製作人|監製|編曲|作詞|詞曲|錄音|混音|母帶)|(?:(?:Lyrics|Words|Composed|Music|Arranged|Produced|Mixed|Mastered|Recorded|Performed|Executive\\s+Producer|Vocal\\s+Producer)\\s+by|Producer|Production|Arrangement|Recording|Mixing|Mastering))\\s*[:：]\\s*\\S",
+        RegexOption.IGNORE_CASE,
     )
 
-    /** Filter only explicitly labelled credits whose QRC token clock advances at a steady rate. */
-    internal fun isQrcProductionInfo(text: String, tokens: List<ParsedToken>): Boolean {
-        if (!productionCredit.containsMatchIn(text.trimStart())) return false
-        val timed = tokens.filter { it.text.isNotBlank() && it.end > it.begin }
-        if (timed.size < 3 || timed.size != tokens.count { it.text.isNotBlank() }) return false
-        var minPace = Double.POSITIVE_INFINITY
-        var maxPace = 0.0
-        for (token in timed) {
-            val characters = token.text.codePointCount(0, token.text.length)
-            if (characters == 0) return false
-            val pace = (token.end - token.begin).toDouble() / characters
-            minPace = minOf(minPace, pace)
-            maxPace = maxOf(maxPace, pace)
-        }
-        return minPace > 0.0 && maxPace <= minPace * 1.15
-    }
+    /** QRC credits are explicit role-labelled lines; singer-name prefixes are intentionally untouched. */
+    internal fun isQrcProductionInfo(text: String): Boolean = productionCredit.containsMatchIn(text.trimStart())
 
     private val tag = Regex("<[^>]*>")
 
@@ -112,7 +99,7 @@ internal object QrcCodec {
             val value = parts.toString().collapseLyricSpace().trimLyricSpace()
             if (value.isEmpty()) continue
             val kept = if (tokens.size > MAX_SEGMENTS) emptyList() else tokens
-            if (isQrcProductionInfo(value, kept)) continue
+            if (isQrcProductionInfo(value)) continue
             rows.add(ParsedLine(begin, end, ParsedVoice(value, kept)))
             lastEnd = maxOf(lastEnd, end)
         }
