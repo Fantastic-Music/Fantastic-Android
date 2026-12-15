@@ -48,6 +48,7 @@ internal class LyricInkView(context: Context) : View(context) {
             private set
         var playbackGeneration = 0
             private set
+        private var naturalBegin = Long.MAX_VALUE
         var naturalEnd = Long.MIN_VALUE
             private set
         private var completionDeadline = Long.MAX_VALUE
@@ -83,28 +84,39 @@ internal class LyricInkView(context: Context) : View(context) {
 
         // Match addTimedVoice/sealSweepRows before any holder exists. Paired readings
         // share their base time, while each visible ruby segment has its own clock.
-        private fun voiceEnd(voice: LyricVoice, pronunciation: Boolean): Long {
+        private fun collectVoiceTiming(voice: LyricVoice, pronunciation: Boolean): Long {
+            var begin = Long.MAX_VALUE
             var bodyEnd = Long.MIN_VALUE
             var rubyEnd = Long.MIN_VALUE
             for (token in voice.tokens) {
                 if (token.text.isBlank()) continue
-                if (token.isTimed) bodyEnd = maxOf(bodyEnd, token.begin, token.end)
+                if (token.isTimed) {
+                    begin = minOf(begin, token.begin)
+                    bodyEnd = maxOf(bodyEnd, token.begin, token.end)
+                }
                 if (pronunciation) for (ruby in token.ruby) {
                     if ((ruby.begin != 0L || ruby.end != 0L) && ruby.text.isNotBlank()) {
+                        begin = minOf(begin, ruby.begin)
                         rubyEnd = maxOf(rubyEnd, ruby.begin, ruby.end)
                     }
                 }
             }
             // A voice without a timed body never creates animated cells, even with ruby.
-            return if (bodyEnd == Long.MIN_VALUE) bodyEnd else maxOf(bodyEnd, rubyEnd)
+            if (bodyEnd == Long.MIN_VALUE) return bodyEnd
+            naturalBegin = minOf(naturalBegin, begin)
+            return maxOf(bodyEnd, rubyEnd)
         }
 
-        fun updateNaturalEnd(line: LyricLine, pronunciation: Boolean) {
-            val time = maxOf(voiceEnd(line.main, pronunciation), voiceEnd(line.background, pronunciation))
+        fun updateTiming(line: LyricLine, pronunciation: Boolean) {
+            naturalBegin = Long.MAX_VALUE
+            val time = maxOf(collectVoiceTiming(line.main, pronunciation), collectVoiceTiming(line.background, pronunciation))
             if (naturalEnd == time) return
             if (active) reanchor(lastRealSample)
             naturalEnd = time
         }
+
+        fun canLead(position: Long): Boolean = settledThrough == Long.MIN_VALUE &&
+            position + LyricMotion.wordLeadMs >= naturalBegin
 
         private fun reanchor(time: Long) {
             val currentMask = maskTime(time)
@@ -372,6 +384,7 @@ internal class LyricInkView(context: Context) : View(context) {
     var position = 0L
     private var emphasized = false
     private var sweepActive = false
+    private var leadingSweep = false
 
     var reduceMotion = false
     internal val canAnimateBacking: Boolean get() = hasBackground && !isStatic && !reduceMotion
@@ -435,6 +448,7 @@ internal class LyricInkView(context: Context) : View(context) {
         if (!sameLine) {
             emphasized = false
             sweepActive = false
+            leadingSweep = false
 
             exitPosition = Long.MIN_VALUE
             scaleInitialized = false
@@ -567,6 +581,7 @@ internal class LyricInkView(context: Context) : View(context) {
     fun setLinePresentation(
         emphasized: Boolean,
         sourceEmphasized: Boolean,
+        leadingSweep: Boolean,
         snap: Boolean,
         now: Long,
         focus: LyricMotion.FocusMotion,
@@ -578,7 +593,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val state = sweepState
         if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
             resetWordLift()
-            if (emphasized || snap) lastPaintedMaskTime = Long.MIN_VALUE
+            if (emphasized || leadingSweep || snap) lastPaintedMaskTime = Long.MIN_VALUE
             sweepPlaybackGeneration = state.playbackGeneration
         }
         if (isWord) state?.observe(position + LyricMotion.wordLeadMs)
@@ -593,7 +608,7 @@ internal class LyricInkView(context: Context) : View(context) {
             (exitPosition != Long.MIN_VALUE || (progress > 0f && (this.emphasized || emphasized || fadingOut)))
         val oldScale = scaleTarget
         val oldAlpha = alphaTarget
-        val presentationChanged = !scaleInitialized || emphasized != this.emphasized ||
+        val presentationChanged = !scaleInitialized || emphasized != this.emphasized || leadingSweep != this.leadingSweep ||
             ((snap || reduceMotion) && (scaleDuration != 0L || alphaDuration != 0L))
         if (!scaleInitialized) {
             scaleFrom = LyricMotion.normalScale
@@ -627,7 +642,7 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         } else {
             val startsExit = exiting && exitPosition == Long.MIN_VALUE
-            if (emphasized && !this.emphasized) resetWordLift()
+            if ((leadingSweep || emphasized) && !this.leadingSweep && !this.emphasized) resetWordLift()
             else if ((startsExit || retirementStarted || sourceRetired) && wordLiftTime != Long.MIN_VALUE &&
                 wordLiftReturnAt == Long.MIN_VALUE) {
                 wordLiftReturnAt = now
@@ -640,6 +655,7 @@ internal class LyricInkView(context: Context) : View(context) {
         scaleInitialized = true
         this.emphasized = emphasized
         this.sweepActive = sourceEmphasized
+        this.leadingSweep = leadingSweep
 
         if (hasBackground) {
             val visualTop = top + translationY
@@ -937,10 +953,13 @@ internal class LyricInkView(context: Context) : View(context) {
         alphaFrom + (alphaTarget - alphaFrom) * LyricMotion.retirement.getInterpolation(
             LyricMotion.fraction(now - alphaAt, alphaDuration))
 
+    // The word clock can reach a short first token before the paragraph owns any line ink.
+    private fun currentSweepAlpha(now: Long): Float = if (leadingSweep) 1f else currentAlpha(now)
+
     internal fun hasActiveTextSweep(now: Long): Boolean {
         val model = line ?: return false
         if ((sweepState?.settledThrough ?: Long.MIN_VALUE) != Long.MIN_VALUE) return false
-        if (!isWord || interlude || visibility != VISIBLE || alpha <= 0f || currentAlpha(now) <= 0f) return false
+        if (!isWord || interlude || visibility != VISIBLE || alpha <= 0f || currentSweepAlpha(now) <= 0f) return false
         val time = sweepState?.maskTime(position + LyricMotion.wordLeadMs) ?: (position + LyricMotion.wordLeadMs)
         val backingVisible = backgroundVisible && backingValue(backingAlphaFrom, backingFadeProgress(now)) > 0f
         if (builtWidth <= 0) {
@@ -1769,13 +1788,13 @@ internal class LyricInkView(context: Context) : View(context) {
         val settled = settledThrough != Long.MIN_VALUE
         // Retiring settles the logical sweep immediately. Fade the last visible mask, not a flash
         // of fully lit future words. Keep the time rather than pixels so a reflow can redraw it.
-        val releasing = !emphasized && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
+        val releasing = !emphasized && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
         val maskTime = if (releasing) lastPaintedMaskTime else state?.maskTime(time) ?: time
         if (emphasized) lastPaintedMaskTime = maskTime
         for (groupIndex in groups.indices) {
             val group = groups[groupIndex]
             val glyphs = group.glyphs
-            val moving = !reduceMotion && ink > 0f && sweepActive
+            val moving = !reduceMotion && ink > 0f && (sweepActive || leadingSweep)
             for (glyphIndex in glyphs.indices) {
                 val glyph = glyphs[glyphIndex]
                 val started = !settled || glyph.token.begin <= settledThrough
@@ -1819,7 +1838,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val backingScale = currentBackingScale(now)
         val backingAlpha = backingPaintAlpha(backingValue(backingAlphaFrom, fade), backingOffset, backingScale)
         paintedBackingAlpha = backingAlpha
-        val ink = currentAlpha(now)
+        val ink = currentSweepAlpha(now)
         val maskTime = prepareWordMotion(ink)
         val returningLift = !reduceMotion && wordLiftReturnAt != Long.MIN_VALUE
         var remaining = 1f
@@ -1838,7 +1857,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 }
             }
         } else {
-            wordLiftTime = if (isWord && sweepActive && !reduceMotion && ink > 0f) maskTime else Long.MIN_VALUE
+            wordLiftTime = if (isWord && (sweepActive || leadingSweep) && !reduceMotion && ink > 0f) maskTime else Long.MIN_VALUE
         }
         val scale = if (isStatic) 1f else currentScale(now)
         val hasReturningLift = drawBlocks(canvas, scale, ink, inset, backingAlpha, backingScale, backingOffset,
@@ -1879,6 +1898,8 @@ internal class LyricInkView(context: Context) : View(context) {
     ): Boolean {
         val saved = canvas.save()
         val wordContainerMode = isWord && line != null
+        // Untimed voices have no mask to keep future text gray during the lead-in.
+        val lineInk = if (leadingSweep) 0f else ink
         val transformLead = wordContainerMode || inset != 0f
         val foregroundSaved = if (transformLead) canvas.save() else saved
         if (inset != 0f) canvas.translate(0f, inset)
@@ -1915,7 +1936,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (highlight != null) {
                     val high = if (block.backing) LyricMotion.background else LyricMotion.foreground
                     block.paint.setColor(LyricHdr.white)
-                    block.paint.alpha = (high * ink).roundToInt()
+                    block.paint.alpha = (high * lineInk).roundToInt()
                     block.layout.draw(canvas)
                     block.paint.color = Color.WHITE
                     canvas.restoreToCount(shifted)
@@ -1931,8 +1952,8 @@ internal class LyricInkView(context: Context) : View(context) {
                         else -> 255
                     }
                     isStatic -> 204
-                    block.backing -> (LyricMotion.waiting + (LyricMotion.background - LyricMotion.waiting) * ink).roundToInt()
-                    else -> (LyricMotion.waiting + (LyricMotion.foreground - LyricMotion.waiting) * ink).roundToInt()
+                    block.backing -> (LyricMotion.waiting + (LyricMotion.background - LyricMotion.waiting) * lineInk).roundToInt()
+                    else -> (LyricMotion.waiting + (LyricMotion.foreground - LyricMotion.waiting) * lineInk).roundToInt()
                 }
                 block.paint.alpha = alpha
                 if (block.attribution) {

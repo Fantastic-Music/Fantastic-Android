@@ -375,7 +375,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val naturalEnd = BooleanArray(song.lines.size)
             for ((index, row) in rows.withIndex()) {
                 if (row.lyric == null) continue
-                if (song.timing == "Word") row.sweepState.updateNaturalEnd(row.lyric, pronunciation)
+                if (song.timing == "Word") row.sweepState.updateTiming(row.lyric, pronunciation)
                 val lyricIndex = row.lyricIndex
                 if (rows.getOrNull(index - 1)?.dots == true) naturalBegin[lyricIndex] = true
                 val next = rows.getOrNull(index + 1)
@@ -479,7 +479,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun showAnnotations(translation: Boolean, pronunciation: Boolean, agentNamesVisible: Boolean) {
         if (this.translation == translation && this.pronunciation == pronunciation && showAgentNames == agentNamesVisible) return
         if (this.pronunciation != pronunciation && song?.timing == "Word") {
-            for (row in lyricRows) row.sweepState.updateNaturalEnd(row.lyric ?: continue, pronunciation)
+            for (row in lyricRows) row.sweepState.updateTiming(row.lyric ?: continue, pronunciation)
             if (!tailAccelerationEnabled) updateSweepSchedule()
         }
         this.translation = translation
@@ -1121,6 +1121,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun updateInk(view: LyricInkView, row: Row, snap: Boolean, now: Long) {
         val sourceEmphasized = row.lyric != null && lineTimeline?.contains(row.lyricIndex) == true
         val emphasized = if (row.dots) dotsPresented(row) else row.lyric != null && emphasizedLyricIds[row.id]
+        // Preview only the timed mask. Membership, tail acceleration and the playback slot stay on source time.
+        val leadingSweep = !emphasized && hasPlaybackAnchor && row.lyric != null && row.sweepState.canLead(currentTime) &&
+            lineTimeline?.beforeOnset(row.lyricIndex, currentTime) == true
         val paintChanged = view.position != currentTime || view.reduceMotion != !animate
         view.position = currentTime
         view.reduceMotion = !animate
@@ -1135,7 +1138,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val manual = userOwnsList()
         val retirementStarted = view.setLinePresentation(
-            emphasized, sourceEmphasized, snap || !animate, now, focus, moveProgress(view, row),
+            emphasized, sourceEmphasized, leadingSweep, snap || !animate, now, focus, moveProgress(view, row),
             focusTop = if (manual) NO_POSITION else paddingTop,
             drawing = !isComputingLayout,
             backingPreview = if (view.canAnimateBacking && hasPlaybackAnchor && !snap && !emphasized && !manual &&
@@ -1143,7 +1146,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 lineTimeline?.backingPreview(row.lyricIndex, currentTime, frameMs) ?: 0f
             } else 0f,
         )
-        if (emphasized) {
+        if (emphasized || leadingSweep) {
             if (row.retiring) {
                 row.retiring = false
                 blurTargetsDirty = true

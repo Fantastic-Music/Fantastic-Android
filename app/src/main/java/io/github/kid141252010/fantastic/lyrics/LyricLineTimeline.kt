@@ -123,7 +123,7 @@ internal class LyricLineTimeline(
     fun yieldsTo(index: Int, incoming: Int): Boolean =
         ends[index] <= begins[incoming] && (!accepted[index] || firstSinging == lastSinging)
 
-    fun beforeOnset(index: Int, position: Long): Boolean = position < begins[index]
+    fun beforeOnset(index: Int, position: Long): Boolean = groupOf[index] >= 0 && position < begins[index]
 
     // Only voices without an incoming spring need a separate clock. Do not change focus or membership.
     fun backingPreview(index: Int, position: Long, frameMs: Long): Float {
