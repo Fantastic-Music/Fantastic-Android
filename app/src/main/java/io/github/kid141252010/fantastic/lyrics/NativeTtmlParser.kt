@@ -531,7 +531,7 @@ internal fun startsRtl(text: String): Boolean {
 }
 
 internal fun duetLineLayout(song: ParsedSong): List<DuetLineLayout>? {
-    if (song.timing != "Word") return null
+    if (song.timing != "Word" && song.timing != "Line") return null
     val people = song.agents.values.count { it.type == "person" }
     if (people + song.agents.values.count { it.type == "other" } < 2) return null
     var previous = -1
