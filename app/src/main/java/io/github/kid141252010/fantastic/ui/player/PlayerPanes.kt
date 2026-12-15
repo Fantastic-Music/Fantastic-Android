@@ -70,7 +70,7 @@ internal const val PlayerControlsHeight = .345f
 
 private enum class CoverSlot { DragRegion, MetadataProbe, Metadata, Artwork, Controls }
 
-private enum class LyricsControlsMode { Shown, HiddenByScroll, HiddenByTimeout }
+private enum class LyricsControlsMode { Shown, HiddenByScroll, Hidden }
 
 private const val ControlsFadeMs = 500
 private val ControlsFadeIn = tween<Float>(ControlsFadeMs, easing = Easing { it * it })
@@ -227,15 +227,20 @@ internal fun LyricsPlayerPane(
     val onLyricsScroll: (() -> Unit)? = remember(interactive, touchExploration, mediaId) {
         if (interactive && !touchExploration) ({ controlsMode = LyricsControlsMode.HiddenByScroll }) else null
     }
+    val onLyricSeek: (() -> Unit)? = remember(interactive, touchExploration, mediaId) {
+        if (interactive && !touchExploration) ({
+            if (controlsMode == LyricsControlsMode.HiddenByScroll) controlsMode = LyricsControlsMode.Hidden
+        }) else null
+    }
     val onControlsTap: (() -> Unit)? = remember(interactive, mediaId) {
         if (interactive) ({ controlsMode = LyricsControlsMode.Shown }) else null
     }
     LaunchedEffect(playing, controlsMode, controlsVisible, pointerDown, popupExpanded, interactive, status, mediaId, touchExploration) {
         if ((playing || controlsMode == LyricsControlsMode.HiddenByScroll) &&
-            controlsMode != LyricsControlsMode.HiddenByTimeout && interactive && !pointerDown && !popupExpanded &&
+            controlsMode != LyricsControlsMode.Hidden && interactive && !pointerDown && !popupExpanded &&
             status == LyricsController.Status.Ready && !touchExploration) {
             delay(3000)
-            controlsMode = LyricsControlsMode.HiddenByTimeout
+            controlsMode = LyricsControlsMode.Hidden
         }
     }
     // A pane that becomes interactive again follows on its own; no pointer event inside the player is required.
@@ -277,10 +282,9 @@ internal fun LyricsPlayerPane(
                             }
                             view.setControlsInset(controlInsetPx, controlsProgress)
                             view.onUserScroll = onLyricsScroll
-                            // Only timeout-hidden transport takes priority over taps inside the transport's own area.
-                            // After user scrolling, the same tap may reveal transport without blocking the row.
+                            view.onLyricSeek = onLyricSeek
                             view.setControlsTapTarget((tapTargetY - headerHeight).coerceAtLeast(0),
-                                controlsMode == LyricsControlsMode.HiddenByTimeout && !controlsVisible,
+                                { controlsMode == LyricsControlsMode.Hidden && !touchExploration },
                                 onControlsTap)
                         },
                     )
