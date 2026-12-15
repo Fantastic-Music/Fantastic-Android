@@ -60,7 +60,7 @@ internal object LyricMotion {
     val dotRowExitMs = maxOf(scaleExitDelayMs + scaleExitMs, lineAlphaEnterMs)
     const val normalScale = .98f
     const val blurTransitionMs = 300L
-    const val followRestoreMs = 2_500L
+    const val followRestoreMs = 2_000L
     /** Rows returning after the reader let go travel slower than a playback-driven line change. */
     const val followReturnMs = 650L
     // The word lift envelope decays to 1% at liftSettleMs; baseline snapping leaves only a few whole-pixel steps.

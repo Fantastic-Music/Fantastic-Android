@@ -230,9 +230,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var bottomFadeFirstClear = 0f
     private var bottomFadeSecondClear = 0f
     private var tapTargetStartY = NO_POSITION
-    private var controlsTapExclusive = false
+    private var controlsTapExclusive: () -> Boolean = { false }
     private var onControlsTap: (() -> Unit)? = null
+    private val revealUnclaimedTap = Runnable { onControlsTap?.invoke() }
     private var tapTargetDown = false
+    private var tapTargetExclusive = false
     private var tapTargetMoved = false
     private var tapTargetDownX = 0f
     private var tapTargetDownY = 0f
@@ -259,6 +261,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     var onSeek: (Long) -> Unit = {}
     internal var playbackPosition: () -> Long = { 0L }
     internal var onUserScroll: (() -> Unit)? = null
+    internal var onLyricSeek: (() -> Unit)? = null
     internal var onSheetDragBy: ((Float) -> Boolean)? = null
     internal var onSheetScrollEnd: ((Float, Float) -> Boolean)? = null
 
@@ -279,7 +282,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         invalidate()
     }
 
-    internal fun setControlsTapTarget(startY: Int, exclusive: Boolean, onTap: (() -> Unit)?) {
+    internal fun setControlsTapTarget(startY: Int, exclusive: () -> Boolean, onTap: (() -> Unit)?) {
         tapTargetStartY = startY
         controlsTapExclusive = exclusive
         onControlsTap = onTap
@@ -347,6 +350,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     fun setSong(value: LyricSong?, agentNamesVisible: Boolean) {
         generation++
+        removeCallbacks(revealUnclaimedTap)
         releaseHdr()
         cancelBlurRestore()
         cancelFollowRestore()
@@ -708,6 +712,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onDetachedFromWindow() {
         hdrEnabled = false
+        removeCallbacks(revealUnclaimedTap)
         cancelPlaybackFrame()
         frameMs = 0L
         finishMoves()
@@ -744,7 +749,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touch = true
+                removeCallbacks(revealUnclaimedTap)
                 tapTargetDown = onControlsTap != null && tapTargetStartY >= 0 && event.y >= tapTargetStartY
+                // Read at DOWN: the previous row click may have rearmed the target before recomposition.
+                tapTargetExclusive = tapTargetDown && controlsTapExclusive()
                 // A press that may only reveal the transport must not suspend following; a drag still does.
                 if (!tapTargetDown) pauseFollowing()
                 beginBlurBrowsing()
@@ -814,7 +822,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (pendingFontSnapshot != null) post(applyPendingFonts)
         }
         if (controlsTap && !sheetFinished) {
-            onControlsTap?.invoke()
+            // A child can post its click from UP. Let a valid seek claim this tap before revealing controls.
+            if (tapTargetExclusive) onControlsTap?.invoke() else post(revealUnclaimedTap)
             return true
         }
         return handled
@@ -823,7 +832,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         val intercepted = super.onInterceptTouchEvent(event)
         // Own the gesture from DOWN; a row may otherwise post its click after UP dispatch returns.
-        return intercepted || (tapTargetDown && controlsTapExclusive)
+        return intercepted || (tapTargetDown && tapTargetExclusive)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -1686,8 +1695,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (row.lyric != null) {
                 view.setOnClickListener {
                     if (view.rowActivationAllowed && serial == generation && timing != "None") {
+                        removeCallbacks(revealUnclaimedTap)
                         onSeek(row.begin)
                         sync(row.begin, playing, true)
+                        onLyricSeek?.invoke()
                     }
                 }
                 view.isClickable = timing != "None"
