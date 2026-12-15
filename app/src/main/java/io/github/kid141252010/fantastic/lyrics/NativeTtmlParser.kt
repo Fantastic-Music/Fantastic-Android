@@ -430,7 +430,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     val sections = body.elements("div").mapIndexed { sectionIndex, section ->
         val sectionBegin = parseTime(section.attr("begin", fallback = "0"))
         val sectionEnd = parseTime(section.attr("end", fallback = "0"))
-        val sectionLines = section.elements("p").mapIndexed { lineIndex, paragraph ->
+        val sectionLines = section.elements("p").mapIndexedNotNull { lineIndex, paragraph ->
             context.ensureActive()
             val rawBegin = paragraph.attr("begin")
             val rawEnd = paragraph.attr("end")
@@ -487,16 +487,20 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     }
                 }
             }
-            if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
-            if (background.text.isNotBlank()) primaryLanguages.add(backgroundLanguage)
-            inferredWordTiming.add(
-                mainTimingNode.hasInferredWordTiming(begin, end) ||
-                    backgroundTimingNode.hasInferredWordTiming(begin, end),
-            )
-            ParsedLine(
-                begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming },
-                key, paragraph.attr("agent", META_NS), backgroundTimingNode?.let { optionalTime(it.attr("begin")) },
-            ).also(lines::add)
+            if (qrcBackgroundTiming && QrcCodec.isQrcProductionInfo(main.text, main.tokens)) {
+                null
+            } else {
+                if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
+                if (background.text.isNotBlank()) primaryLanguages.add(backgroundLanguage)
+                inferredWordTiming.add(
+                    mainTimingNode.hasInferredWordTiming(begin, end) ||
+                        backgroundTimingNode.hasInferredWordTiming(begin, end),
+                )
+                ParsedLine(
+                    begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming },
+                    key, paragraph.attr("agent", META_NS), backgroundTimingNode?.let { optionalTime(it.attr("begin")) },
+                ).also(lines::add)
+            }
         }
         ParsedSection(sectionBegin, sectionEnd, section.attr("songPart", APPLE_NS, "Verse").lowercase(), sectionLines)
     }
