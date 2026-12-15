@@ -23,12 +23,12 @@ internal object QrcCodec {
     internal fun isUniformQrcTiming(tokens: List<ParsedToken>): Boolean {
         if (tokens.size < 3 || tokens.any { it.text.isBlank() || it.end <= it.begin }) return false
         val durations = tokens.map { it.end - it.begin }
-        val reference = durations.sorted()[durations.lastIndex / 2].toDouble()
+        val reference = durations.first()
         if (reference <= 0.0) return false
         for (index in 0 until tokens.lastIndex) {
             if (tokens[index].end != tokens[index + 1].begin) return false
         }
-        return durations.all { kotlin.math.abs(it - reference) <= maxOf(1.0, reference * 0.08) }
+        return durations.all { it == reference }
     }
 
     private val tag = Regex("<[^>]*>")
