@@ -77,6 +77,9 @@ internal object LyricMotion {
     /** Signed row offset from the move's timing anchor. */
     fun stagger(distance: Int): Long = 50L * distance
 
+    fun playbackStagger(position: Int, pivot: Int, first: Int, start: Long, earliest: Long): Long =
+        maxOf(stagger(maxOf(position, first) - pivot), earliest - start)
+
     private const val lineSettle = 9.23 // (1 + u) * e^-u leaves 1e-3 of the distance
 
     enum class FocusMotion { NONE, ENTER, EXIT }

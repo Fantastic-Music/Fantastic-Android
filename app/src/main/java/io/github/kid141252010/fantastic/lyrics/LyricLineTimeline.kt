@@ -92,6 +92,9 @@ internal class LyricLineTimeline(
 
     private val accepted = BooleanArray(lines.size)
     private var anchorGroup = -1
+    // The visual anchor can already be prewarmed. Track the next actual onset separately.
+    private var nextOnset = 0
+    private var soloSince = Long.MIN_VALUE
     private var nextMembershipAt = Long.MIN_VALUE
     private var firstSinging = -1
     var overlapMove = false
@@ -116,9 +119,9 @@ internal class LyricLineTimeline(
 
     fun contains(index: Int): Boolean = accepted[index]
 
-    // Prewarming the next ordinary row must not dim the last singer in an overlap.
+    // An earlier duet does not protect a solo tail from its ordinary departure.
     fun yieldsTo(index: Int, incoming: Int): Boolean =
-        ends[index] <= begins[incoming] && !(overlaps[index] && accepted[index])
+        ends[index] <= begins[incoming] && (!accepted[index] || firstSinging == lastSinging)
 
     fun beforeOnset(index: Int, position: Long): Boolean = position < begins[index]
 
@@ -144,14 +147,12 @@ internal class LyricLineTimeline(
         if (currentGroup < 0) return false
         val next = groups.getOrNull(currentGroup + 1) ?: return false
         if (next.natural || next.anchor <= index || position >= next.begin) return false
+        return departureAt(index, next, frameMs, minOf(firstVisible, next.anchor)) > ends[index]
+    }
+
+    private fun departureAt(index: Int, next: MoveGroup, frameMs: Long, firstVisible: Int): Long {
         val moveStart = start(next, frameMs)
-        val staggerFrom = if (firstVisible == Int.MAX_VALUE) next.anchor else minOf(firstVisible, next.anchor)
-        val rowStagger = maxOf(
-            LyricMotion.stagger(maxOf(index, staggerFrom) - next.anchor),
-            next.earliest(frameMs) - moveStart,
-        )
-        val departureAt = moveStart + rowStagger
-        return departureAt > ends[index]
+        return moveStart + LyricMotion.playbackStagger(index, next.anchor, firstVisible, moveStart, next.earliest(frameMs))
     }
 
     /** Replan ordinary departures only. Source membership and already committed handoffs stay intact. */
@@ -181,17 +182,19 @@ internal class LyricLineTimeline(
     /** Work in source time; the caller applies the word lead when entering the mask clock. */
     fun sweepCompletionAt(index: Int, frameMs: Long): Long {
         if (!tailAccelerationEnabled || naturalEnd[index]) return Long.MAX_VALUE
-        val group = groupOf[index]
-        val next = groups.getOrNull(group + 1)
-        if (group < 0 || overlaps[index] || next == null || next.natural) return ends[index]
-        val handoff = start(next, frameMs)
-        // A compressed first-frame handoff leaves no usable sweep window.
-        if (handoff <= begins[index] + frameMs || handoff >= next.arrival(frameMs)) return ends[index]
+        // Reconsider the survivor when another voice ends, even if it started after the survivor.
+        if (firstSinging != index || lastSinging != index) return ends[index]
+        val next = groups.getOrNull(nextOnset) ?: return ends[index]
+        if (next.joinsOverlap || next.natural) return ends[index]
+        // Plan for this row's own negative stagger, not the later start of the incoming row.
+        val handoff = departureAt(index, next, frameMs, index)
+        if (handoff <= soloSince + frameMs || handoff >= next.arrival(frameMs)) return ends[index]
         return minOf(ends[index], handoff)
     }
 
     fun resetForSeek() {
         anchorGroup = -1
+        nextOnset = 0
         nextMembershipAt = Long.MIN_VALUE
         firstSinging = -1
         overlapMove = false
@@ -258,7 +261,13 @@ internal class LyricLineTimeline(
     }
 
     private fun updateMembership(position: Long) {
-        nextMembershipAt = Long.MAX_VALUE
+        // A clock correction can skip an entire overlapping voice without changing the surviving IDs.
+        while (nextOnset < groups.size && groups[nextOnset].begin <= position) {
+            nextOnset++
+            groupChanged = true
+        }
+        nextMembershipAt = groups.getOrNull(nextOnset)?.begin ?: Long.MAX_VALUE
+        soloSince = Long.MIN_VALUE
         firstSinging = -1
         lastSinging = -1
         // Every valid source interval is active at the same instant, including duets and pure exits.
@@ -270,9 +279,10 @@ internal class LyricLineTimeline(
                 accepted[index] = inside
                 groupChanged = true
             }
-            if (begin > position) nextMembershipAt = minOf(nextMembershipAt, begin)
             if (end > position) nextMembershipAt = minOf(nextMembershipAt, end)
+            else if (end > begin) soloSince = maxOf(soloSince, end)
             if (inside) {
+                soloSince = maxOf(soloSince, begin)
                 if (firstSinging < 0) firstSinging = index
                 lastSinging = index
             }

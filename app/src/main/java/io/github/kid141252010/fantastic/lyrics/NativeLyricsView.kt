@@ -1316,9 +1316,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         pendingEarliestAt = timeline.moveEarliestAt
     }
 
-    private fun playbackStagger(position: Int, pivot: Int, first: Int, start: Long, earliest: Long): Long =
-        maxOf(LyricMotion.stagger(maxOf(position, first) - pivot), earliest - start)
-
     private fun refreshPlaybackMove(timeline: LyricLineTimeline) {
         setPlaybackMoveTimes(timeline)
         for (i in 0 until childCount) {
@@ -1326,7 +1323,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val row = rowFor(child) ?: continue
             val position = getChildAdapterPosition(child)
             if (position == NO_POSITION || row.moveLayout != moveLayout) continue
-            val stagger = playbackStagger(position, selected, moveStaggerFrom, pendingMoveAt, pendingEarliestAt)
+            val stagger = LyricMotion.playbackStagger(position, selected, moveStaggerFrom, pendingMoveAt, pendingEarliestAt)
             row.move.reschedule(pendingMoveAt + stagger, pendingArrivalAt + stagger, currentTime)
         }
         applyLineMoves(lastClockSampleAt, currentTime)
@@ -1460,8 +1457,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val visualTop = if (row.moveSnapshot == moveLayout) row.moveVisualTop else child.top + fallback
                 if (row.moveSnapshot != moveLayout) row.move.reset(visualTop)
                 else if (shift != 0L) row.move.shiftTime(shift)
-                val stagger = if (scheduledMove) playbackStagger(p, pivot, staggerFrom, pendingMoveAt, pendingEarliestAt)
-                    else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
+                val stagger = if (scheduledMove) {
+                    LyricMotion.playbackStagger(p, pivot, staggerFrom, pendingMoveAt, pendingEarliestAt)
+                } else LyricMotion.stagger(maxOf(p, staggerFrom) - staggerFrom)
                 val start = pendingMoveAt + stagger
                 val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
                 // Only the incoming row and its followers travel the extra backing height.
