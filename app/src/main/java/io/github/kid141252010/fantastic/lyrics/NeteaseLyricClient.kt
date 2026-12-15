@@ -6,21 +6,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /** 网易云直连歌词：检索候选与取词。全程匿名，不带登录态。 */
 internal class NeteaseLyricClient(private val client: OkHttpClient) {
@@ -170,24 +165,7 @@ internal data class NeteaseLyricPayload(
 )
 
 /** 直连链路需要原始字节（加密响应），不能走文本传输。 */
-private suspend fun OkHttpClient.responseBytes(request: Request): ByteArray = suspendCancellableCoroutine { continuation ->
-    val call = newCall(request)
-    continuation.invokeOnCancellation { call.cancel() }
-    call.enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (!continuation.isCancelled) continuation.resumeWithException(e)
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            try {
-                val bytes = response.use {
-                    if (!it.isSuccessful) throw ProviderHttpException(it.code)
-                    it.body?.bytes() ?: ByteArray(0)
-                }
-                if (!continuation.isCancelled) continuation.resume(bytes)
-            } catch (error: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(error)
-            }
-        }
-    })
+private suspend fun OkHttpClient.responseBytes(request: Request): ByteArray = readOnRoute(request) {
+    if (!it.isSuccessful) throw ProviderHttpException(it.code)
+    it.body?.bytes() ?: ByteArray(0)
 }

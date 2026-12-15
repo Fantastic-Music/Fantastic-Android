@@ -81,7 +81,9 @@ internal class NativeAudioDataSource(
                     refreshed = true
                 }
                 try {
-                    openTrack(dataSpec, next, wire, force)
+                    io.github.kid141252010.fantastic.NetworkCoordinator.recoverRead(urgent = true) {
+                        openTrack(dataSpec, next, wire, force)
+                    }
                 } catch (error: AudioHttpFailure) {
                     if (!error.shouldResolveAgain || refreshed) throw error
                     refreshed = true
@@ -420,7 +422,7 @@ internal class NativeAudioDataSource(
                 val count = minOf(end - position, RANGE_BYTES.toLong()).toInt()
                 val range = AudioRange(position, position + count - 1)
                 position += count
-                upcoming.addLast(scope.async { Block(wire.openRange(audio, range).use { it.readExact(count) }) })
+                upcoming.addLast(scope.async { Block(wire.readRange(audio, range)) })
             }
         }
 

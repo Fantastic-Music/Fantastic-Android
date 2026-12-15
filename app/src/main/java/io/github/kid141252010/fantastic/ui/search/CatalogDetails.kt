@@ -166,14 +166,12 @@ import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -181,10 +179,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Request
-import okhttp3.Response
 
 /** Native catalogue details are stacked under the common mini-player and tabs. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1638,25 +1633,9 @@ private class DetailRepository(private val app: FantasticApp, private val target
     private suspend fun qq(route: String, suffix: String = ""): JsonObject {
         require(target.id.length in 1..32 && target.id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' })
         val url = app.api.url("/qq/$route/${target.id}$suffix")
-        val body = suspendCancellableCoroutine<String> { continuation ->
-            val call = app.api.client.newCall(Request.Builder().url(url).get().build())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (!continuation.isCancelled) continuation.resumeWithException(e)
-                }
-                override fun onResponse(call: Call, response: Response) {
-                    try {
-                        val value = response.use {
-                            if (!it.isSuccessful) throw DetailUnavailable(AppText.get(R.string.catalog_qq_request_failed, it.code))
-                            it.body?.string().orEmpty()
-                        }
-                        if (!continuation.isCancelled) continuation.resume(value)
-                    } catch (e: Exception) {
-                        if (!continuation.isCancelled) continuation.resumeWithException(e)
-                    }
-                }
-            })
+        val body = app.api.client.readOnRoute(Request.Builder().url(url).get().build()) {
+            if (!it.isSuccessful) throw DetailUnavailable(AppText.get(R.string.catalog_qq_request_failed, it.code))
+            it.body?.string().orEmpty()
         }
         return json.parseToJsonElement(body) as? JsonObject ?: throw IOException(AppText.get(R.string.catalog_invalid_detail_response))
     }

@@ -18,6 +18,15 @@
             </item>
         </selector>
     </item>
+    <item android:id="@android:id/secondaryProgress" android:gravity="center">
+        <scale android:scaleWidth="100%">
+            <shape android:shape="rectangle">
+                <corners android:radius="3.5dp"/>
+                <size android:height="7dp"/>
+                <solid android:color="#2EFFFFFF"/>
+            </shape>
+        </scale>
+    </item>
     <item
         android:gravity="center"
         android:id="@android:id/progress">

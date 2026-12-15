@@ -1,5 +1,6 @@
 package io.github.kid141252010.fantastic.playback
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.NetworkCoordinator
 
 import android.media.MediaExtractor
 import android.content.Context
@@ -216,10 +217,21 @@ internal class AudioFileTransfer(
             async {
                 val first = piece * lane
                 val last = if (lane == lanes - 1) audio.size - 1 else first + piece - 1
-                val range = AudioRange(first, last)
+                var cursor = first
                 background {
-                    openRange(audio, range).use { part ->
-                        part.copyTo(target, first, range.length, range.length, null, reporter::advance)
+                    NetworkCoordinator.recoverRead {
+                        // The final block is committed only after copyTo verifies EOF.
+                        val range = AudioRange(cursor, last)
+                        openRange(audio, range).use { part ->
+                            var finalCount = 0
+                            part.copyTo(target, cursor, range.length, range.length, null) { count ->
+                                if (cursor + count == last + 1) finalCount = count else {
+                                    cursor += count
+                                    reporter.advance(count)
+                                }
+                            }
+                            reporter.advance(finalCount)
+                        }
                     }
                 }
             }

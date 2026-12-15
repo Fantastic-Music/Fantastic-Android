@@ -27,6 +27,8 @@ internal class AppleMedia3Segments(private val source: AppleSegmentSource) {
         private val mutex = Mutex()
         private val window = AppleSegmentWindow(source, scope, AppleSegmentPriority.Playback)
 
+        fun bufferedUntil(positionMs: Long): Long = window.bufferedUntil(positionMs)
+
         suspend fun read(index: Int): ByteArray {
             val pending = scope.async {
                 mutex.withLock {
@@ -48,6 +50,8 @@ internal class AppleMedia3Segments(private val source: AppleSegmentSource) {
 
     suspend fun read(index: Int): ByteArray =
         (generation ?: throw CancellationException("apple_media_source_closed")).read(index)
+
+    fun bufferedUntil(positionMs: Long): Long = generation?.bufferedUntil(positionMs) ?: positionMs
 
     @Synchronized
     fun seek() {

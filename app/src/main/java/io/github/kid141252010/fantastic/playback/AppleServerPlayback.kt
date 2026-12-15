@@ -3,6 +3,8 @@ package io.github.kid141252010.fantastic.playback
 import android.util.Base64
 import android.os.SystemClock
 import io.github.kid141252010.fantastic.FantasticApp
+import io.github.kid141252010.fantastic.NetworkCoordinator
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.FantasticServerConfig
 import io.github.kid141252010.fantastic.data.SourceStatus
@@ -292,7 +294,14 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
             try {
                 val reply = if (templateRequest == null) {
                     Reply(withContext(Dispatchers.IO) { app.assets.open("apple/prefetch-template.json").use { it.readBytes() } }, null)
-                } else request(key.config, templateRequest, templateHttp)
+                } else {
+                    val started = SystemClock.elapsedRealtime()
+                    try {
+                        request(key.config, templateRequest, templateHttp, urgent = retries == 0)
+                    } finally {
+                        PlaybackDebugDiagnostics.timing("apple-template", SystemClock.elapsedRealtime() - started)
+                    }
+                }
                 try {
                     return Reply(validateTemplate(reply.body, key), reply.maxAgeSeconds)
                 } finally {
@@ -387,10 +396,29 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
         return body.optJSONObject("data") ?: throw IOException(BackendText.wrapperStatusInvalid)
     }
 
-    private suspend fun request(config: FantasticServerConfig, request: Request, client: OkHttpClient = http): Reply {
+    private suspend fun request(config: FantasticServerConfig, request: Request, client: OkHttpClient = http,
+        urgent: Boolean = true): Reply {
         requireCurrent(config)
-        val result = suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+        val result = when {
+            // The license exchange is not an idempotent read. Do not replay it across routes.
+            request.method != "GET" -> execute(NetworkCoordinator.client(client).newCall(request))
+            client === templateHttp -> appleReadOnce(client, request, urgent) { call, _ ->
+                requireCurrent(config)
+                execute(call)
+            }
+            else -> applePlaylistRead { first ->
+                appleReadOnce(client, request, first) { call, _ ->
+                    requireCurrent(config)
+                    execute(call)
+                }
+            }
+        }
+        try { requireCurrent(config) } catch (error: IOException) { result.body.fill(0); throw error }
+        return result
+    }
+
+    private suspend fun execute(call: Call): Reply =
+        suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
@@ -415,9 +443,6 @@ internal class AppleServerPlayback(private val app: FantasticApp) {
                 }
             })
         }
-        try { requireCurrent(config) } catch (error: IOException) { result.body.fill(0); throw error }
-        return result
-    }
 
     private fun mediaUrl(value: String): HttpUrl {
         val url = value.toHttpUrlOrNull() ?: throw IOException(BackendText.appleMediaUriInvalid)

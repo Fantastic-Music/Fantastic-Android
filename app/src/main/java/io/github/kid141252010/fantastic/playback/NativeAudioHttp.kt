@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.playback
 import androidx.annotation.StringRes
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.NetworkCoordinator
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.localization.AppText
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
@@ -29,7 +30,6 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
@@ -195,8 +195,9 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                             range?.let { "${it.first}-${it.last ?: "end"}" } ?: "full",
                         ))
                     }.build()
-                val call = (if (downloading) bulk else playback).newCall(request)
-                val response = call.awaitHeaders(current.stage)
+                val generation = NetworkCoordinator.awaitRoute(urgent = !downloading)
+                val call = NetworkCoordinator.client(if (downloading) bulk else playback).newCall(request)
+                val response = NetworkCoordinator.watch(call, generation) { call.awaitHeaders(current.stage) }
                 if (response.code in redirectCodes && etag == null) {
                     address = response.use {
                         val next = it.header("Location")?.let(current.url::resolve) ?: throw IOException(BackendText.audioRedirectMissing)
@@ -216,7 +217,7 @@ internal class NativeAudioHttp(client: OkHttpClient) {
                         val body = response.body ?: throw IOException(BackendText.audioResponseEmpty)
                         val type = body.contentType()
                         if (type?.type == "text" || type?.subtype?.endsWith("json") == true) throw IOException(BackendText.audioNotReturned)
-                        return AudioBody(call, response, current)
+                        return AudioBody(call, response, current, generation)
                     } catch (error: IOException) {
                         call.cancel()
                         response.close()
@@ -226,6 +227,11 @@ internal class NativeAudioHttp(client: OkHttpClient) {
             }
             throw IOException(BackendText.audioRedirectLimit)
         }
+
+        suspend fun readRange(audio: AudioObject, range: AudioRange): ByteArray =
+            NetworkCoordinator.recoverRead(urgent = !downloading) {
+                openRange(audio, range).use { it.readExact(Math.toIntExact(range.length)) }
+            }
 
         suspend fun openRange(audio: AudioObject, bytes: AudioRange): AudioBody {
             val body = open(audio.address, bytes, audio.etag)
@@ -265,7 +271,8 @@ internal class NativeAudioHttp(client: OkHttpClient) {
     }
 }
 
-internal class AudioBody(private val call: Call, private val response: Response, val address: AudioAddress) : Closeable {
+internal class AudioBody(private val call: Call, private val response: Response, val address: AudioAddress,
+    private val generation: Long) : Closeable {
     private val body = checkNotNull(response.body)
     val status get() = response.code
     val length = body.contentLength()
@@ -288,13 +295,20 @@ internal class AudioBody(private val call: Call, private val response: Response,
     suspend fun <T> read(block: suspend (InputStream, Job) -> T): T = coroutineScope {
         val owner = coroutineContext.job
         val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() }
-            finally { if (!owner.isActive) call.cancel() }
+            try {
+                NetworkCoordinator.awaitChange(generation)
+                call.cancel()
+            } finally { if (!owner.isActive) call.cancel() }
         }
         try {
             withContext(Dispatchers.IO) { block(body.byteStream(), owner) }
         } catch (error: Exception) {
             call.cancel()
+            owner.ensureActive()
+            if (error is AudioReadFailure && generation != NetworkCoordinator.epoch && etag == null) {
+                // An unverified stream needs a new extractor at the current timestamp, never a byte splice.
+                throw AudioChanged()
+            }
             throw error
         } finally {
             cancellation.cancel()

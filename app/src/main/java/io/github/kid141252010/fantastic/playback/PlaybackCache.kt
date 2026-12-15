@@ -9,6 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.SimpleCache
 import io.github.kid141252010.fantastic.BuildConfig
+import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.PlaybackCacheLimit
 import io.github.kid141252010.fantastic.data.Source
@@ -179,8 +180,8 @@ internal class AppleSegmentCache internal constructor(
     internal fun markInvalid() { invalid = true }
 
     suspend fun read(index: Int): ByteArray? = owner.readAppleSegment(this, index)
-    suspend fun write(index: Int, bytes: ByteArray, priority: AppleSegmentPriority) =
-        owner.writeAppleSegment(this, index, bytes, priority)
+    fun enqueueWrite(index: Int, bytes: ByteArray, priority: AppleSegmentPriority) =
+        owner.enqueueAppleSegment(this, index, bytes, priority)
     fun touchPlayback(index: Int) = owner.touchAppleSegment(this, index)
     fun detachPlayback() = owner.detachAppleSegments(this)
     fun invalidate() = owner.invalidateAppleSegments(this)
@@ -193,6 +194,8 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
     private class Record(var entry: PlaybackCacheEntry, var readers: Int = 0, var available: Boolean = true, var invalid: Boolean = false)
     private class Work(val rendition: PlaybackRendition, var lastUsed: Long)
     private data class SegmentKey(val namespace: String, val index: Int)
+    private class SegmentWrite(val cache: AppleSegmentCache, val index: Int, val bytes: ByteArray,
+        val priority: AppleSegmentPriority, val queuedAt: Long)
     private class SegmentRecord(
         val key: SegmentKey,
         val fileId: String,
@@ -217,6 +220,8 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
     private val orphans = mutableMapOf<File, Long>()
     private val appleSegmentsByKey = mutableMapOf<SegmentKey, SegmentRecord>()
     private val appleSegmentsById = mutableMapOf<String, SegmentRecord>()
+    private val segmentWrites = Channel<SegmentWrite>(4)
+    private var pendingWriteBytes = 0L
     private val nativeByKey = mutableMapOf<PlaybackCacheKey, NativeCacheRecord>()
     private val nativeById = mutableMapOf<String, NativeCacheRecord>()
     private var nativeReserved = 0L
@@ -269,6 +274,20 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         maintenance.launch {
             startup.join()
             for (signal in repair) synchronized(lock) { maintain() }
+        }
+        maintenance.launch {
+            startup.join()
+            for (write in segmentWrites) {
+                val started = SystemClock.elapsedRealtime()
+                try {
+                    if (started > write.queuedAt) PlaybackDebugDiagnostics.timing("apple-disk-wait", started - write.queuedAt, write.index)
+                    writeAppleSegment(write.cache, write.index, write.bytes, write.priority)
+                } finally {
+                    synchronized(segmentWrites) { pendingWriteBytes -= write.bytes.size }
+                    PlaybackDebugDiagnostics.timing("apple-disk", SystemClock.elapsedRealtime() - started,
+                        write.index, write.bytes.size.toLong())
+                }
+            }
         }
     }
 
@@ -714,8 +733,21 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
         return bytes
     }
 
-    suspend fun writeAppleSegment(cache: AppleSegmentCache, index: Int, bytes: ByteArray, priority: AppleSegmentPriority) {
-        startup.join()
+    // The same immutable fragment is retained by the replay LRU. Bound even a stalled writer,
+    // without taking the cache lock that serializes filesystem metadata operations.
+    fun enqueueAppleSegment(cache: AppleSegmentCache, index: Int, bytes: ByteArray, priority: AppleSegmentPriority) {
+        if (!cache.isHealthy()) return
+        synchronized(segmentWrites) {
+            if (pendingWriteBytes + bytes.size <= 16L * 1024 * 1024 &&
+                segmentWrites.trySend(SegmentWrite(cache, index, bytes, priority, SystemClock.elapsedRealtime())).isSuccess) {
+                pendingWriteBytes += bytes.size
+                return
+            }
+        }
+        logAppleSegment(cache, index, "skip", bytes.size, "queue-full")
+    }
+
+    private suspend fun writeAppleSegment(cache: AppleSegmentCache, index: Int, bytes: ByteArray, priority: AppleSegmentPriority) {
         val descriptor = cache.namespace.segments.getOrNull(index)
         val identity = cache.currentRangeIdentity()
         if (descriptor == null || descriptor.end < descriptor.start ||
@@ -763,13 +795,14 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
                     output.write(bytes)
                     output.fd.sync()
                 }
+                val checksum = CRC32().apply { update(bytes) }.value
                 job.ensureActive()
                 synchronized(lock) {
                     if (cache.isInvalid() || cache.currentRangeIdentity() != identity ||
                         appleSegmentsByKey[key]?.available == true) throw IOException("segment-identity")
                     Files.move(partial.toPath(), completed.toPath(), StandardCopyOption.ATOMIC_MOVE)
                     val record = SegmentRecord(key, id, bytes.size, bytes.size.toLong(),
-                        CRC32().apply { update(bytes) }.value, identity,
+                        checksum, identity,
                         foreground = priority == AppleSegmentPriority.Playback && cache.isPlaybackAttached(), lastUsed = nextSegmentUse())
                     appleSegmentsByKey[key] = record
                     appleSegmentsById[id] = record
@@ -781,7 +814,9 @@ internal class PlaybackCache(context: Context, private val prefs: Prefs, private
             }
             logAppleSegment(cache, index, "write", bytes.size)
         } catch (cancelled: CancellationException) {
-            throw cancelled
+        } catch (error: SecurityException) {
+            logAppleSegment(cache, index, "skip", bytes.size, "access")
+        } catch (error: IOException) {
         } catch (error: IOException) {
             logAppleSegment(cache, index, "skip", bytes.size,
                 if (error.message == "segment-identity") "identity" else "io")

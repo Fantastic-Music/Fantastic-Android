@@ -97,14 +97,16 @@ internal fun TransportControls(
     modifier: Modifier = Modifier,
 ) {
     var position by remember(state.mediaId) { mutableLongStateOf(0L) }
+    var buffered by remember(state.mediaId, state.seekGeneration) { mutableLongStateOf(0L) }
     var dragging by remember(state.mediaId) { mutableStateOf(false) }
     var dragFraction by remember(state.mediaId) { mutableFloatStateOf(0f) }
     val duration = state.durationMs.coerceAtLeast(0L)
     val canSeek = state.isSeekable && !state.isLive && duration > 0L
 
-    LaunchedEffect(state.mediaId, state.isPlaying, state.seekGeneration) {
+    LaunchedEffect(state.mediaId, state.isPlaying, state.seekGeneration, duration, state.bufferedPositionMs) {
         while (true) {
             if (!dragging) position = player.position().coerceIn(0L, duration.takeIf { it > 0L } ?: Long.MAX_VALUE)
+            buffered = player.bufferedPosition().coerceIn(0L, duration)
             if (!state.isPlaying) break
             delay(100L)
         }
@@ -114,6 +116,7 @@ internal fun TransportControls(
         if (!canSeek) return
         val target = (fraction.coerceIn(0f, 1f) * duration.toDouble()).toLong().coerceIn(0L, duration)
         position = target
+        buffered = 0L
         player.seekTo(target)
     }
 
@@ -153,6 +156,7 @@ internal fun TransportControls(
             } else {
                 SeekTrack(
                     progress = progress,
+                    buffered = if (canSeek && source == Source.Apple) (buffered.toDouble() / duration).toFloat() else 0f,
                     buffering = state.buffering,
                     durationSeconds = (duration / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     enabled = canSeek,
@@ -326,6 +330,7 @@ private fun ControlTarget(
 @Composable
 private fun SeekTrack(
     progress: Float,
+    buffered: Float,
     durationSeconds: Int,
     buffering: Boolean,
     enabled: Boolean,
@@ -369,6 +374,7 @@ private fun SeekTrack(
             bar.isEnabled = enabled
             bar.isIndeterminate = buffering
             bar.max = durationSeconds.coerceAtLeast(1)
+            bar.secondaryProgress = (buffered * bar.max).toInt().coerceIn(0, bar.max)
             if (!bar.isPressed) bar.progress = (progress * bar.max).toInt().coerceIn(0, bar.max)
             bar.contentDescription = AppText.get(R.string.player_seek_progress, formatTransportTime((progress * durationSeconds * 1000.0).toLong()), formatTransportTime(durationSeconds * 1000L))
         },

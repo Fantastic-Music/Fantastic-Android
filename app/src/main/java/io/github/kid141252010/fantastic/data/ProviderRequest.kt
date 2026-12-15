@@ -1,43 +1,22 @@
 package io.github.kid141252010.fantastic.data
 
 import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 
 /** One request's HTTP failure; diagnostics consume only its numeric status. */
 internal class ProviderHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
 
 /** Cancellable text transport shared by the server catalogue and lyric adapters. */
-internal suspend fun OkHttpClient.responseText(request: Request): String = suspendCancellableCoroutine { continuation ->
-    val call = newCall(request)
-    continuation.invokeOnCancellation { call.cancel() }
-    call.enqueue(object : Callback {
-        override fun onFailure(call: Call, error: IOException) {
-            if (!continuation.isCancelled) continuation.resumeWithException(error)
-        }
-        override fun onResponse(call: Call, response: Response) {
-            try {
-                val body = response.use {
-                    if (!it.isSuccessful) throw ProviderHttpException(it.code)
-                    it.body?.string().orEmpty()
-                }
-                if (!continuation.isCancelled) continuation.resume(body)
-            } catch (error: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(error)
-            }
-        }
-    })
+internal suspend fun OkHttpClient.responseText(request: Request): String = readOnRoute(request) {
+    if (!it.isSuccessful) throw ProviderHttpException(it.code)
+    it.body?.string().orEmpty()
 }
 
 /** Bounds one independently owned source; callers choose how to retain other successful results. */

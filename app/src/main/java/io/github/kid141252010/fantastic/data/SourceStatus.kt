@@ -1,5 +1,6 @@
 package io.github.kid141252010.fantastic.data
 
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -39,7 +40,7 @@ object SourceStatus {
         val statusUrl: HttpUrl = base.newBuilder().addPathSegment("status").build()
         val request = Request.Builder().url(statusUrl).get().build()
         val directClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
-        directClient.newCall(request).execute().use { response ->
+        directClient.readOnRoute(request) { response ->
             val payload = try {
                 json.parseToJsonElement(response.body?.string().orEmpty()) as? kotlinx.serialization.json.JsonObject
                     ?: throw IOException(BackendText.stateJsonObject)

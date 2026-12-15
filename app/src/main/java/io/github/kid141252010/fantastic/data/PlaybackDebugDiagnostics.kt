@@ -139,6 +139,18 @@ internal object PlaybackDebugDiagnostics {
         android.util.Log.d("FantasticPlayback", entry)
     }
 
+    @Synchronized
+    fun timing(stage: String, elapsedMs: Long, index: Int = -1, bytes: Long = 0L) {
+        if (!BuildConfig.DEBUG) return
+        val entry = buildString {
+            append("AUDIO stage=").append(token(stage) ?: "-").append(" elapsedMs=").append(elapsedMs)
+            if (index >= 0) append(" index=").append(index)
+            if (bytes > 0) append(" bytes=").append(bytes)
+        }
+        add(entry)
+        android.util.Log.d("FantasticPlayback", entry)
+    }
+
     /** kind 1 is an observed HTTP exchange; kind 2 is a local verification, never a synthetic status. */
     @Synchronized
     fun appleMedia(kind: Int, stage: Int, point: Int, httpStatus: Int, host: String = "") {

@@ -116,6 +116,7 @@ internal data class AppleResolvedTrack(
 
 internal const val APPLE_ALAC_SEGMENT_BUFFER_BYTES = 8L * 1024 * 1024
 internal const val APPLE_DOWNLOAD_SEGMENT_BUFFER_BYTES = 24L * 1024 * 1024
+private const val APPLE_PLAYBACK_SEGMENT_LOOKAHEAD = 6
 internal const val APPLE_DOWNLOAD_SEGMENT_LOOKAHEAD = 6
 internal const val APPLE_RANGE_REQUESTS_MAX = 16
 internal const val APPLE_RANGE_REQUESTS_BACKGROUND_MAX = 12
@@ -254,13 +255,22 @@ private class AppleRequestTicket(val priority: AppleSegmentPriority) {
     val granted = CompletableDeferred<Unit>()
 }
 
-internal class AppleRequestAdmission(private val limit: Int, private val nonPlaybackLimit: Int) {
+internal class AppleRequestAdmission(private val limit: Int, private var nonPlaybackLimit: Int) {
     private val lock = Any()
     private val playback = ArrayDeque<AppleRequestTicket>()
     private val download = ArrayDeque<AppleRequestTicket>()
     private val background = ArrayDeque<AppleRequestTicket>()
     private var active = 0
     private var nonPlaybackActive = 0
+
+    fun setNonPlaybackLimit(maximum: Int) {
+        val grants = synchronized(lock) {
+            if (nonPlaybackLimit == maximum) return
+            nonPlaybackLimit = maximum
+            drain()
+        }
+        grants.forEach { it.granted.complete(Unit) }
+    }
 
     suspend fun <T> withRequest(priority: AppleSegmentPriority, block: suspend () -> T): T {
         val ticket = AppleRequestTicket(priority)
@@ -312,6 +322,9 @@ internal class AppleRequestAdmission(private val limit: Int, private val nonPlay
         while (active < limit) {
             val ticket = when {
                 playback.isNotEmpty() -> playback.removeFirst()
+                // At low water the window admits no new background producers. Drain those already
+                // shared with playback before bulk downloads can take the sole non-playback slot.
+                limit > 1 && nonPlaybackLimit == 1 && nonPlaybackActive == 0 && background.isNotEmpty() -> background.removeFirst()
                 nonPlaybackActive < nonPlaybackLimit && download.isNotEmpty() -> download.removeFirst()
                 nonPlaybackActive < nonPlaybackLimit && background.isNotEmpty() -> background.removeFirst()
                 else -> break
@@ -610,6 +623,7 @@ internal class AppleNativeDecrypt(
     internal fun segmentSource(track: AppleResolvedTrack, priority: AppleSegmentPriority, replayOnly: Boolean = false): AppleSegmentSource =
         object : AppleSegmentSource {
             override val count get() = track.media.segments.size
+            override fun segment(index: Int) = track.media.segments[index]
             override fun length(index: Int) = track.media.segments[index].range.length
             override fun lookahead() = segmentLookahead(track, priority)
             override fun healthy() = ensureSegmentHealthy(track)
@@ -619,6 +633,9 @@ internal class AppleNativeDecrypt(
             override suspend fun read(index: Int, beforeProcessing: suspend () -> Unit,
                 transportReady: suspend () -> Unit) = readSegment(track, index, priority, beforeProcessing, transportReady, replayOnly)
             override fun trace(index: Int, queued: Int, heldBytes: Long, queuedBytes: Long, waitNanos: Long) {
+                if (BuildConfig.DEBUG && priority == AppleSegmentPriority.Playback) {
+                    PlaybackDebugDiagnostics.timing("apple-window", waitNanos / 1_000_000L, index, heldBytes)
+                }
                 if (BuildConfig.DEBUG) Log.d("FantasticPlayback", "apple-window role=$priority index=$index queued=$queued " +
                     "heldBytes=$heldBytes queuedBytes=$queuedBytes waitMs=${waitNanos / 1_000_000} range=${segmentRangeMode(track)}")
             }
@@ -710,7 +727,7 @@ internal class AppleNativeDecrypt(
                 ensureSegmentHealthy(track)
                 cache?.let {
                     it.publishRangeIdentity(fetched.cacheIdentity)
-                    it.write(index, fetched.bytes, pending.ticket.priority)
+                    it.enqueueWrite(index, fetched.bytes, pending.ticket.priority)
                 }
                 ensureSegmentHealthy(track)
                 if (priority == AppleSegmentPriority.Playback) cache?.touchPlayback(index)
@@ -779,7 +796,7 @@ internal class AppleNativeDecrypt(
         return synchronized(rangeLock) {
             when (rangeIdentities[track.media.resourceUrl ?: restoredOrigin?.media?.resourceUrl]?.mode ?: AppleRangeMode.Unknown) {
                 AppleRangeMode.Verified -> when (priority) {
-                    AppleSegmentPriority.Playback -> AUDIO_LANES
+                    AppleSegmentPriority.Playback -> APPLE_PLAYBACK_SEGMENT_LOOKAHEAD
                     AppleSegmentPriority.Download -> APPLE_DOWNLOAD_SEGMENT_LOOKAHEAD
                     AppleSegmentPriority.Background -> 2
                 }
@@ -817,8 +834,12 @@ internal class AppleNativeDecrypt(
         // belong to this request; cancellation joins them before releasing any prepared native handle.
         val parameters = if (encrypted) async { template = authorization.prepareTemplate(adam, checkNotNull(segment.keyUri)) } else null
         val transport = async {
+            val started = SystemClock.elapsedRealtime()
             fetchRange(track.media, segment.range, BackendText::appleSegmentFailed, segment = true,
-                job = job, index = index, priority = priority).also { transportReady() }
+                job = job, index = index, priority = priority).also {
+                PlaybackDebugDiagnostics.timing("apple-transport", SystemClock.elapsedRealtime() - started, index, segment.range.length)
+                transportReady()
+            }
         }
         try {
             val fetched = transport.await()
@@ -832,9 +853,17 @@ internal class AppleNativeDecrypt(
                 deviceMetadata = authorization is ApplePlaybackAuthorization.Device)
             val bytes = if (encrypted) {
                 try {
+                    val queued = SystemClock.elapsedRealtime()
                     appleSampleProcessing.withRequest(priority) {
-                        template?.decrypt(fetched.bytes, samples) ?: authorization.decrypt(fetched.bytes, samples,
-                            adam, checkNotNull(segment.keyUri), track.media.adamId, preparationDownload)
+                        val started = SystemClock.elapsedRealtime()
+                        if (started > queued) PlaybackDebugDiagnostics.timing("apple-decrypt-wait", started - queued, index)
+                        try {
+                            template?.decrypt(fetched.bytes, samples) ?: authorization.decrypt(fetched.bytes, samples,
+                                adam, checkNotNull(segment.keyUri), track.media.adamId, preparationDownload)
+                        } finally {
+                            PlaybackDebugDiagnostics.timing("apple-decrypt", SystemClock.elapsedRealtime() - started,
+                                index, fetched.bytes.size.toLong())
+                        }
                     }
                 } catch (error: Exception) {
                     if (error !is CancellationException) {
@@ -968,13 +997,18 @@ internal class AppleNativeDecrypt(
         if (url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty()) throw IOException(BackendText.appleMediaUriInvalid)
         val request = Request.Builder().url(url).get().apply { if (userAgent != null) header("User-Agent", userAgent) }.build()
         return withContext(Dispatchers.IO) {
-            apiRequest(request, stage)
+            applePlaylistRead { urgent ->
+                appleReadOnce(client, request, urgent) { call, _ ->
+                    authorization.requireCurrent()
+                    apiRequest(call, stage)
+                }
+            }
         }
     }
 
-    private suspend fun apiRequest(request: Request, stage: AppleMediaStage): Triple<Int, String, String> {
+    private suspend fun apiRequest(call: Call, stage: AppleMediaStage): Triple<Int, String, String> {
         return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-            val call = client.newCall(request)
+            val request = call.request()
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, error: IOException) {
@@ -1082,10 +1116,11 @@ internal class AppleNativeDecrypt(
                     if (BuildConfig.DEBUG) builder.tag(AppleSegmentHttpTrace::class.java, AppleSegmentHttpTrace(job, index, range))
                 }
                 val request = builder.build()
-                val first = requestBytes(request, range, segment, priority, destination, destinationOffset)
+                val freshConnection = last is java.net.SocketTimeoutException
+                val first = requestBytes(request, range, segment, priority, destination, destinationOffset, attempt, freshConnection)
                 val reply = if (first.code == 403) {
                     requestBytes(request.newBuilder().header("User-Agent", APPLE_USER_AGENT).build(),
-                        range, segment, priority, destination, destinationOffset)
+                        range, segment, priority, destination, destinationOffset, attempt, freshConnection = false)
                 } else first
                 if (reply.code != 200 && reply.code != 206) throw AppleMediaHttpFailure(reply.code, failureMessage(reply.code),
                     if (segment) AppleMediaStage.Segment else AppleMediaStage.Init, reply.finalResource.host)
@@ -1096,11 +1131,6 @@ internal class AppleNativeDecrypt(
                             throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentResponse else AppleMediaVerifyPoint.InitResponse)
                         }
                         EMPTY_APPLE_RANGE_BODY
-                    }
-                    reply.code == 200 && body.size.toLong() > length -> {
-                        val end = range.end + 1
-                        if (end > body.size) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
-                        body.copyOfRange(range.start.toInt(), end.toInt())
                     }
                     else -> body
                 }
@@ -1119,7 +1149,9 @@ internal class AppleNativeDecrypt(
                 if (error.appleQualityCanFallBack()) throw error
                 if ((segment || captureResourceIdentity) &&
                     synchronized(rangeLock) { rangeIdentities[playlist.resourceUrl]?.mode == AppleRangeMode.Failed }) throw error
-                if (attempt < 3) kotlinx.coroutines.delay(500L * (1L shl attempt))
+                if (attempt < 3 && error !is AppleRouteChanged && error !is java.net.SocketTimeoutException) {
+                    kotlinx.coroutines.delay(500L * (1L shl attempt))
+                }
             }
         }
         throw checkNotNull(last)
@@ -1132,10 +1164,15 @@ internal class AppleNativeDecrypt(
         priority: AppleSegmentPriority,
         destination: ByteArray?,
         destinationOffset: Int,
+        attempt: Int,
+        freshConnection: Boolean,
     ): AppleRangeReply = appleRangeAdmission.withRequest(priority) {
-        withContext(Dispatchers.IO) {
+        val playback = priority == AppleSegmentPriority.Playback ||
+            priority == AppleSegmentPriority.Background && AppleBufferPolicy.pauseBackground
+        appleReadOnce(client, request, urgent = playback && attempt == 0,
+            playbackAttempt = attempt.takeIf { playback }, freshConnection = freshConnection) { call, progress ->
+            authorization.requireCurrent()
             kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-                val call = client.newCall(request)
                 cont.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : okhttp3.Callback {
                     override fun onFailure(call: Call, error: IOException) {
@@ -1156,6 +1193,7 @@ internal class AppleNativeDecrypt(
                                 val contentRange = value.header("Content-Range")
                                 val etag = value.header("ETag")
                                 val bytes = if (value.code == 200 || value.code == 206) {
+                                    if (call.isCanceled()) throw IOException(BackendText.wrapperRequestFailed)
                                     if (segment) validateRangeIdentity(request.url, rangeIdentity(range, value.code, contentRange, etag, url))
                                     val body = value.body ?: throw AppleLocalVerificationFailure(
                                         if (segment) AppleMediaVerifyPoint.SegmentBody else AppleMediaVerifyPoint.InitBody)
@@ -1171,14 +1209,15 @@ internal class AppleNativeDecrypt(
                                         while (written < expected) {
                                             if (!cont.isActive) return@use
                                             val count = input.read(output, destinationOffset + written, expected - written)
-                                            if (count <= 0) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
+                                            if (count <= 0) throw java.io.EOFException(BackendText.appleSegmentLengthMismatch)
                                             written += count
+                                            progress?.advanced()
                                         }
                                         if (input.read() != -1) throw AppleLocalVerificationFailure(if (segment) AppleMediaVerifyPoint.SegmentLength else AppleMediaVerifyPoint.InitLength)
                                         if (destination == null) output else null
                                     } else {
                                         if (destination != null) throw AppleLocalVerificationFailure(AppleMediaVerifyPoint.SegmentResponse)
-                                        body.bytes()
+                                        readSerialRange(body, range, progress)
                                     }
                                 } else ByteArray(0)
                                 if (cont.isActive) cont.resumeWith(Result.success(AppleRangeReply(value.code, bytes, contentRange, etag, url)))
@@ -1190,6 +1229,40 @@ internal class AppleNativeDecrypt(
                 })
             }
         }
+    }
+
+    // A serial server may ignore Range and send a whole file. Retain only this fragment.
+    private fun readSerialRange(body: okhttp3.ResponseBody, range: AppleByteRange, progress: AppleReadProgress?): ByteArray {
+        val source = body.source()
+        val length = range.length
+        val declared = body.contentLength()
+        if (declared < 0 && range.start != 0L) {
+            // An unframed 200 may also contain just the requested fragment.
+            while (source.buffer.size <= length) {
+                val more = source.request(minOf(length + 1, source.buffer.size + 8192L))
+                progress?.advanced()
+                if (!more) break
+            }
+        }
+        val whole = if (declared >= 0L) declared > length else source.buffer.size > length
+        if (whole) {
+            var skip = range.start
+            while (skip > 0L) {
+                val count = minOf(8192L, skip)
+                source.skip(count)
+                skip -= count
+                progress?.advanced()
+            }
+        }
+        val bytes = ByteArray(Math.toIntExact(length))
+        var offset = 0
+        while (offset < bytes.size) {
+            val count = source.read(bytes, offset, bytes.size - offset)
+            if (count <= 0) throw java.io.EOFException(BackendText.appleSegmentLengthMismatch)
+            offset += count
+            progress?.advanced()
+        }
+        return bytes
     }
 
     private fun rangeIdentity(

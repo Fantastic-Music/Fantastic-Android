@@ -3,11 +3,9 @@ package io.github.kid141252010.fantastic.data
 import android.util.Base64
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
@@ -15,12 +13,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.OkHttpClient
 
@@ -188,25 +183,8 @@ internal class ApplePublicCatalogClient {
         return url
     }
 
-    private suspend fun execute(request: Request, maxBytes: Int): HttpReply = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, error: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(error)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val reply = response.use {
-                        HttpReply(it.code, it.body?.readUtf8Limited(maxBytes).orEmpty(), it.header("Location"), it.header("Retry-After"))
-                    }
-                    if (!continuation.isCancelled) continuation.resume(reply)
-                } catch (error: Exception) {
-                    if (!continuation.isCancelled) continuation.resumeWithException(error)
-                }
-            }
-        })
+    private suspend fun execute(request: Request, maxBytes: Int): HttpReply = client.readOnRoute(request) {
+        HttpReply(it.code, it.body?.readUtf8Limited(maxBytes).orEmpty(), it.header("Location"), it.header("Retry-After"))
     }
 
     private fun ResponseBody.readUtf8Limited(maxBytes: Int): String {

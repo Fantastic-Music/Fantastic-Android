@@ -140,8 +140,8 @@ internal class NativeSharedAudioSource private constructor(
                             val wire = if (downloading) background else foreground
                             val audio = AudioObject(version.address, version.size, checkNotNull(version.etag))
                             val bytes = if (downloading) wire.background {
-                                wire.openRange(audio, AudioRange(position, end - 1)).use { it.readExact(count) }
-                            } else wire.openRange(audio, AudioRange(position, end - 1)).use { it.readExact(count) }
+                                wire.readRange(audio, AudioRange(position, end - 1))
+                            } else wire.readRange(audio, AudioRange(position, end - 1))
                             currentCoroutineContext().ensureActive()
                             if (!current()) throw IOException("Playback authorization changed")
                             if (cacheHealthy && file != null && !file.write(position, bytes)) cacheHealthy = false

@@ -1352,7 +1352,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         request: Request, encrypted: Boolean = false, managementWrite: Boolean = false,
         receiveCookies: (List<StoredCookie>) -> Unit,
     ): JsonObject = suspendCancellableCoroutine { continuation ->
-        val call = (if (managementWrite) managementWriteClient else client).newCall(request)
+        val transport = if (managementWrite) managementWriteClient else client
+        val call = io.github.kid141252010.fantastic.NetworkCoordinator.client(transport).newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

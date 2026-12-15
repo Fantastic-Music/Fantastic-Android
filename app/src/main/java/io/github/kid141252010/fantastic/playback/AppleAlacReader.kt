@@ -66,6 +66,8 @@ internal class AppleAlacStreamReader(
     private val window = AppleSegmentWindow(source.decrypt.segmentSource(track, AppleSegmentPriority.Playback),
         scope, AppleSegmentPriority.Playback)
 
+    fun bufferedUntil(positionMs: Long): Long = window.bufferedUntil(positionMs)
+
     override suspend fun seekTo(positionMs: Long): Long {
         fragment = null
         ranges = emptyList()

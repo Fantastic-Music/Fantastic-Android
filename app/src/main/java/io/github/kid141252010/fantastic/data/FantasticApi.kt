@@ -3,7 +3,7 @@ package io.github.kid141252010.fantastic.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
@@ -13,18 +13,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 private val LYRICS_LIBRARY_BASE = "https://api-lb.1412520.xyz/".toHttpUrl()
 
@@ -156,29 +151,11 @@ class FantasticApi(private val prefs: Prefs) {
             }
         }
 
-    private suspend fun fetchQqRaw(url: HttpUrl): String? = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(Request.Builder().url(url).get().build())
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val value = response.use { current ->
-                        if (!current.isSuccessful) return@use null
-                        val body = current.body ?: return@use null
-                        val source = body.source()
-                        if (source.request(1_048_577L)) return@use null
-                        source.readUtf8().takeIf { it.isNotBlank() }
-                    }
-                    if (!continuation.isCancelled) continuation.resume(value)
-                } catch (e: IOException) {
-                    if (!continuation.isCancelled) continuation.resumeWithException(e)
-                }
-            }
-        })
+    private suspend fun fetchQqRaw(url: HttpUrl): String? = client.readOnRoute(Request.Builder().url(url).get().build()) {
+        if (!it.isSuccessful) return@readOnRoute null
+        val source = it.body?.source() ?: return@readOnRoute null
+        if (source.request(1_048_577L)) return@readOnRoute null
+        source.readUtf8().takeIf { text -> text.isNotBlank() }
     }
 
     /** QQ 播放地址：服务端 302 到 QQ CDN，ExoPlayer 会跟随跳转。 */

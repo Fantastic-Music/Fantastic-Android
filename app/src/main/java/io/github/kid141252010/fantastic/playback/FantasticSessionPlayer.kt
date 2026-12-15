@@ -31,6 +31,11 @@ import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.data.nativeAudioPresentation
 import io.github.kid141252010.fantastic.data.ProviderAccountStore
+import io.github.kid141252010.fantastic.data.NeteasePlayFailure
+import io.github.kid141252010.fantastic.data.ProviderAudioException
+import io.github.kid141252010.fantastic.data.ProviderAudioFailure
+import io.github.kid141252010.fantastic.data.ProviderLoginException
+import io.github.kid141252010.fantastic.data.ProviderLoginFailure
 import io.github.kid141252010.fantastic.data.musicProvider
 import io.github.kid141252010.fantastic.data.FantasticServerConfig
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
@@ -173,9 +178,14 @@ internal class FantasticSessionPlayer(
                             "media3", error.errorCodeName, errorCode = error.errorCode,
                         )
                     }
-                    val changed = generateSequence<Throwable>(error) { it.cause?.takeUnless { cause -> cause === it } }
-                        .any { it is AudioChanged }
-                    if (retryCachedStream() || (if (changed) retryChangedAudio() else retryNativeQuality())) return
+                    val causes = generateSequence<Throwable>(error) { it.cause?.takeUnless { cause -> cause === it } }.take(16)
+                    val changed = causes.any { it is AudioChanged }
+                    val interrupted = causes.any { it is AudioReadFailure || it is java.io.InterruptedIOException ||
+                        it is java.net.UnknownHostException || it is java.net.SocketException ||
+                        it is ProviderAudioException && it.failure == ProviderAudioFailure.Network ||
+                        it is ProviderLoginException && it.failure == ProviderLoginFailure.Network ||
+                        it is NeteasePlayFailure && it.status == null }
+                    if (retryCachedStream() || (if (changed || interrupted) retryChangedAudio() else retryNativeQuality())) return
                 }
             }
             val auto = automaticOccurrence

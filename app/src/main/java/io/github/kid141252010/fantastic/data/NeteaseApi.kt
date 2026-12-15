@@ -1,6 +1,6 @@
 package io.github.kid141252010.fantastic.data
 
-import kotlinx.coroutines.suspendCancellableCoroutine
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -9,16 +9,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Request
-import okhttp3.Response
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /** Native client for Fantastic's server-side NetEase adapter. Account credentials stay on the server. */
 class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val prefs: Prefs) {
@@ -125,28 +120,17 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         return audio
     }
 
-    private suspend fun readPlay(request: Request): String = suspendCancellableCoroutine { continuation ->
-        val call = playClient.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(NeteasePlayFailure(null, e))
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val payload = response.use {
-                        if (!it.isSuccessful) throw NeteasePlayFailure(it.code)
-                        val body = it.body?.source() ?: throw IOException(BackendText.neteasePlayResponseEmpty)
-                        if (body.request(65_537L)) throw IOException(BackendText.neteasePlayResponseLarge)
-                        body.readUtf8()
-                    }
-                    if (continuation.isActive) continuation.resume(payload)
-                } catch (error: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(error)
-                }
-            }
-        })
+    private suspend fun readPlay(request: Request): String = try {
+        playClient.readOnRoute(request) {
+            if (!it.isSuccessful) throw NeteasePlayFailure(it.code)
+            val body = it.body?.source() ?: throw IOException(BackendText.neteasePlayResponseEmpty)
+            if (body.request(65_537L)) throw IOException(BackendText.neteasePlayResponseLarge)
+            body.readUtf8()
+        }
+    } catch (error: NeteasePlayFailure) {
+        throw error
+    } catch (error: IOException) {
+        throw NeteasePlayFailure(null, error)
     }
 
     /** Candidate text and optional original translation/pronunciation text; no account data is returned. */

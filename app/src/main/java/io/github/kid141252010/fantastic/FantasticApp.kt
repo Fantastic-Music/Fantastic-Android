@@ -45,13 +45,34 @@ import io.github.kid141252010.fantastic.playback.PlayerConnection
 import io.github.kid141252010.fantastic.playback.createMotionArtworkDataSource
 import io.github.kid141252010.fantastic.playback.AppleReplayCache
 import io.github.kid141252010.fantastic.playback.AppleResolvedTrack
+import io.github.kid141252010.fantastic.playback.AppleBufferPolicy
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.NetworkFetcher
 import io.github.kid141252010.fantastic.playback.AppleServerPlayback
 import android.util.Log
 import okhttp3.Dispatcher
 import java.io.File
 
 /** 手动依赖注入：整个进程共用一份设置、API 客户端和播放器连接。 */
-class FantasticApp : Application() {
+class FantasticApp : Application(), SingletonImageLoader.Factory {
+    override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
+        .components { add(NetworkFetcher.Factory(networkClient = NetworkCoordinator::artworkClient)) }
+        .build()
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        AppleBufferPolicy.trimMemory(level)
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        AppleBufferPolicy.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    }
+
     lateinit var prefs: Prefs
         private set
     lateinit var api: FantasticApi
@@ -142,6 +163,7 @@ class FantasticApp : Application() {
     override fun onCreate() {
         super.onCreate()
         if (isAppleRuntimeProcess()) return
+        NetworkCoordinator.start(this)
         AppLanguages.initialize(this)
         AppText.refresh(this)
         prefs = Prefs(this)

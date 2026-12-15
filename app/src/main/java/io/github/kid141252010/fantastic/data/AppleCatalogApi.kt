@@ -29,8 +29,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import io.github.kid141252010.fantastic.readOnRoute
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,7 +44,6 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,13 +57,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.longOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 
 /**
  * Native Apple catalogue client. Public catalog routes use an isolated Apple developer-token
@@ -811,25 +806,10 @@ class AppleCatalogApi internal constructor(
         client: OkHttpClient = api.client,
         developerToken: String? = null,
         musicUserToken: String? = null,
-    ): HttpBody = suspendCancellableCoroutine { continuation ->
+    ): HttpBody {
         val builder = if (developerToken != null) appleCatalogRequest(url, developerToken, musicUserToken)
             else Request.Builder().url(url).get()
-        val call = client.newCall(builder.build())
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (!continuation.isCancelled) continuation.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val body = response.use { HttpBody(it.code, it.body?.string().orEmpty(), it.header("Retry-After")) }
-                    continuation.resume(body)
-                } catch (error: IOException) {
-                    if (!continuation.isCancelled) continuation.resumeWithException(error)
-                }
-            }
-        })
+        return client.readOnRoute(builder.build()) { HttpBody(it.code, it.body?.string().orEmpty(), it.header("Retry-After")) }
     }
 
     /** The transport and both tokens belong to the isolated, session-fenced Hiro service. */

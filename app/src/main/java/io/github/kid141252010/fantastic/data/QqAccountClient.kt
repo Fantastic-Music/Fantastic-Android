@@ -1915,7 +1915,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         ) throw IOException("QQ 请求地址不在受信任的 HTTPS 主机列表内")
         if (challenge != null) ensureLogin(challenge)
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = io.github.kid141252010.fantastic.NetworkCoordinator.client(client).newCall(request)
             challenge?.register(call)
             continuation.invokeOnCancellation {
                 call.cancel()

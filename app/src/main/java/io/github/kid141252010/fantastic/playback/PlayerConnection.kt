@@ -50,6 +50,8 @@ data class PlayerState(
     val playWhenReady: Boolean = false,
     val ended: Boolean = false,
     val bufferedPositionMs: Long = 0L,
+    /** Keeps ALAC output-clock corrections independent of changes to the buffered horizon. */
+    internal val outputPositionMs: Long = 0L,
     val qualityLabel: String? = null,
     val audioDetails: String? = null,
     val isLive: Boolean = false,
@@ -167,6 +169,7 @@ class PlayerConnection(private val context: Context) {
     }
 
     fun position(): Long = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+    internal fun bufferedPosition(): Long = controller?.contentBufferedPosition?.coerceAtLeast(0L) ?: 0L
 
     fun play(track: Track) = playQueue(listOf(track), 0)
 
@@ -318,6 +321,7 @@ class PlayerConnection(private val context: Context) {
             ended = player.playbackState == Player.STATE_ENDED,
             buffering = player.playbackState == Player.STATE_BUFFERING,
             durationMs = player.duration.takeIf { it > 0 } ?: item?.mediaMetadata?.extras?.getLong(KEY_DURATION_MS, 0L) ?: 0L,
+            bufferedPositionMs = player.contentBufferedPosition.coerceAtLeast(0L),
             hasNext = player.hasNextMediaItem(),
             hasPrevious = item != null && (player.isCurrentMediaItemSeekable || player.hasPreviousMediaItem()),
             error = item?.mediaMetadata?.extras?.getString(KEY_PLAYBACK_MESSAGE) ?: player.playerError?.localizedMessage,

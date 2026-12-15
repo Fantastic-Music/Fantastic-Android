@@ -40,6 +40,7 @@ import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.FantasticServerConfig
 import io.github.kid141252010.fantastic.data.SourceStatus
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -124,6 +125,8 @@ internal class ApplePlaybackEngine(
     private var occurrence = -1
     private var mediaPlayer: ExoPlayer? = null
     private var media3Segments: AppleMedia3Segments? = null
+    private var mediaBufferMonitor: Job? = null
+    private var stallStarted = 0L
     private var requestJob: Job? = null
     private var alacJob: Job? = null
     private val alacRunMutex = Mutex()
@@ -169,6 +172,7 @@ internal class ApplePlaybackEngine(
         val bits: Int,
         val cacheFileId: String?,
         val startPositionMs: Long,
+        val stream: AppleAlacStreamReader?,
     ) {
         val startPositionUs = Math.multiplyExact(startPositionMs, 1000L)
         var submittedFrames = 0L
@@ -272,6 +276,9 @@ internal class ApplePlaybackEngine(
             qualityLabel = null,
             audioDetails = null,
         )
+        if (playWhenReady && (input is ApplePlaybackInput.Server || input is ApplePlaybackInput.Device)) {
+            AppleBufferPolicy.update(this, 0L, stalled = false)
+        }
         when (input) {
             is ApplePlaybackInput.Downloaded -> startDownloaded(input.audio, serial)
             is ApplePlaybackInput.Cached -> {
@@ -373,12 +380,12 @@ internal class ApplePlaybackEngine(
         alacResumeOnFocusGain = false
         val previous = _state.value
         if (!previous.playWhenReady) return@onMain
+        clearBufferDemand()
         mediaPlayer?.pause()
         runCatching { alacRun?.output?.pause() }
         pendingPositionMs = position()
         abandonAlacAudioFocus()
-        _state.value = previous.copy(playWhenReady = false, isPlaying = false, buffering = false,
-            bufferedPositionMs = pendingPositionMs)
+        _state.value = previous.copy(playWhenReady = false, isPlaying = false, buffering = false)
     }
 
     fun seekTo(ms: Long) = onMain {
@@ -392,6 +399,8 @@ internal class ApplePlaybackEngine(
             return@onMain
         }
         pendingPositionMs = ms.coerceIn(0L, duration)
+        clearBufferDemand()
+        if (state.playWhenReady && activeResolvedSource != null) AppleBufferPolicy.update(this, 0L, stalled = false)
         val seek = PendingSeek(requestSerial, state.seekGeneration + 1, pendingPositionMs)
         pendingSeek = seek
         pendingSeekStartedAtMs = SystemClock.elapsedRealtime()
@@ -708,6 +717,13 @@ internal class ApplePlaybackEngine(
         player.playWhenReady = playWhenReady
         player.setMediaSource(source, startPositionMs)
         player.prepare()
+        mediaBufferMonitor = scope.launch {
+            while (isCurrent(serial) && media3Segments === segments && !_state.value.ended) {
+                delay(500L)
+                if (!player.playWhenReady) state.first { it.playWhenReady || it.ended }
+                if (isCurrent(serial) && player.playWhenReady) publishMedia3State(serial)
+            }
+        }
         publishMedia3State(serial)
     }
     private fun startDownloaded(audio: OfflineAudio, serial: Long) {
@@ -888,13 +904,19 @@ internal class ApplePlaybackEngine(
         if (player.playbackState == Player.STATE_READY) logSeekOutput(serial, mode)
         if (player.isPlaying && media3OutputSerial == serial) publishOutputStarted(serial, mode)
         val ended = player.playbackState == Player.STATE_ENDED
+        val loaded = player.bufferedPosition.coerceAtLeast(pendingPositionMs)
+        val buffered = if (activeTrack?.variant?.widevine == false) media3Segments?.bufferedUntil(loaded) ?: loaded else loaded
+        val buffering = player.playbackState == Player.STATE_BUFFERING
+        updateBufferDemand(media3Segments != null && player.playWhenReady && !ended &&
+            player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+            pendingPositionMs, buffered, buffering, player.isPlaying)
         _state.value = _state.value.copy(
             connected = true,
             isPlaying = player.isPlaying,
             playWhenReady = player.playWhenReady,
-            buffering = player.playbackState == Player.STATE_BUFFERING,
+            buffering = buffering,
             ended = ended,
-            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(pendingPositionMs),
+            bufferedPositionMs = buffered,
         )
         if (ended && downloaded) releaseDownloadedPin(serial)
     }
@@ -903,6 +925,7 @@ internal class ApplePlaybackEngine(
         val duration = track.media.durationMs.takeIf { it > 0L } ?: _state.value.durationMs.takeIf { it > 0L }
         pendingPositionMs = pendingPositionMs.coerceIn(0L, duration ?: Long.MAX_VALUE)
         if (duration == null || pendingPositionMs < duration || track.media.segments.isEmpty()) return false
+        clearBufferDemand()
         _state.value = _state.value.copy(isPlaying = false, buffering = false, ended = true,
             bufferedPositionMs = pendingPositionMs)
         return true
@@ -923,6 +946,8 @@ internal class ApplePlaybackEngine(
         pendingSeek = null
         activeAlacSource = source
         cancelAlacRun()
+        if (source is AlacSource.Online && _state.value.playWhenReady) AppleBufferPolicy.update(this, 0L, stalled = false)
+        else clearBufferDemand()
         val job = scope.launch {
             try {
                 alacRunMutex.withLock {
@@ -1012,6 +1037,7 @@ internal class ApplePlaybackEngine(
             pendingPositionMs = target
             if (duration != null) _state.value = _state.value.copy(durationMs = duration)
             if (duration != null && target == duration) {
+                clearBufferDemand()
                 _state.value = _state.value.copy(isPlaying = false, buffering = false, ended = true,
                     bufferedPositionMs = target)
                 normalEnd = true
@@ -1031,7 +1057,8 @@ internal class ApplePlaybackEngine(
             // A delayed focus grant may overlap target I/O, but a denied grant must not fetch it.
             targetSeek = async { opened.seekTo(target) }
             val cacheFileId = (source as? AlacSource.Cached)?.entry?.fileId
-            val currentRun = AlacRun(serial, generation, createdOutput, handle, sampleRate, channels, bits, cacheFileId, target)
+            val currentRun = AlacRun(serial, generation, createdOutput, handle, sampleRate, channels, bits, cacheFileId,
+                target, opened as? AppleAlacStreamReader)
             run = currentRun
             val frameBytes = channels * if (bits == 16) 2 else 4
             val direct = ByteBuffer.allocateDirect(Math.multiplyExact(opened.maxBlock, frameBytes))
@@ -1082,6 +1109,7 @@ internal class ApplePlaybackEngine(
                 delay(10L)
             }
             pendingPositionMs = position()
+            clearBufferDemand()
             _state.value = _state.value.copy(isPlaying = false, buffering = false, ended = true,
                 bufferedPositionMs = pendingPositionMs)
             normalEnd = true
@@ -1131,9 +1159,35 @@ internal class ApplePlaybackEngine(
         val buffering = state.playWhenReady && alacFocusGranted && !playing
         pendingPositionMs = absolutePosition
         if (playing && !state.isPlaying) publishOutputStarted(run.serial, "alac")
+        val buffered = run.stream?.bufferedUntil(absolutePosition) ?: maxOf(absolutePosition, state.durationMs)
+        updateBufferDemand(run.stream != null && state.playWhenReady && alacFocusGranted,
+            absolutePosition, buffered, buffering, playing)
         // Publish clock corrections even when the playing/buffering flags did not change.
         _state.value = _state.value.copy(isPlaying = playing, buffering = buffering,
-            bufferedPositionMs = absolutePosition)
+            bufferedPositionMs = buffered, outputPositionMs = absolutePosition)
+    }
+
+    private fun clearBufferDemand() {
+        stallStarted = 0L
+        AppleBufferPolicy.clear(this)
+    }
+
+    private fun updateBufferDemand(online: Boolean, at: Long, buffered: Long, buffering: Boolean, playing: Boolean) {
+        val state = _state.value
+        if (!online) {
+            clearBufferDemand()
+            return
+        }
+        // Count only interruptions after output advanced. Initial preparation and seeks are not stalls.
+        if (buffering && state.isPlaying && stallStarted == 0L) {
+            stallStarted = SystemClock.elapsedRealtime()
+            AppleBufferPolicy.slowRead()
+        } else if (playing && stallStarted != 0L) {
+            PlaybackDebugDiagnostics.timing("apple-stall", SystemClock.elapsedRealtime() - stallStarted)
+            stallStarted = 0L
+        }
+        val complete = state.durationMs > 0L && buffered >= state.durationMs
+        AppleBufferPolicy.update(this, if (complete) null else buffered - at, buffering)
     }
 
     private suspend fun awaitPlayWhenReady(serial: Long, generation: Int) {
@@ -1216,6 +1270,7 @@ internal class ApplePlaybackEngine(
                 }
             }
             AudioManager.AUDIOFOCUS_LOSS -> {
+                clearBufferDemand()
                 Log.i("FantasticPlayback", "apple-focus change=loss")
                 pendingPositionMs = position()
                 run?.output?.pause()
@@ -1226,6 +1281,7 @@ internal class ApplePlaybackEngine(
                 abandonAlacAudioFocus()
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                clearBufferDemand()
                 Log.i("FantasticPlayback", "apple-focus change=loss-transient")
                 pendingPositionMs = position()
                 alacFocusGranted = false
@@ -1475,6 +1531,9 @@ internal class ApplePlaybackEngine(
     }
 
     private fun cancelActive(releasePlayer: Boolean, keepDeviceLease: Boolean = false) {
+        clearBufferDemand()
+        mediaBufferMonitor?.cancel()
+        mediaBufferMonitor = null
         requestJob?.cancel()
         requestJob = null
         sessionMonitorJob?.cancel()

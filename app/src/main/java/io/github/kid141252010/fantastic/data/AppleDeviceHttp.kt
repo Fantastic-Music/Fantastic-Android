@@ -157,7 +157,18 @@ internal class AppleDeviceHttp(
             }
             if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 4, session = runtime.catalogDiagnosticSession())
             val reply = try {
-                execute(builder.build())
+                val request = builder.build()
+                if (method == "GET" && catalog) {
+                    io.github.kid141252010.fantastic.NetworkCoordinator.recoverRead { generation ->
+                        runtime.requireCurrent(identity)
+                        val call = io.github.kid141252010.fantastic.NetworkCoordinator.client(client).newCall(request)
+                        io.github.kid141252010.fantastic.NetworkCoordinator.watch(call, generation) { execute(call) }
+                    }
+                } else {
+                    val transport = if (method != "GET" && (url.encodedPath.startsWith("/v1/me/library") ||
+                        url.encodedPath == "/v1/me/favorites")) libraryWriteClient else client
+                    execute(io.github.kid141252010.fantastic.NetworkCoordinator.client(transport).newCall(request))
+                }
             } catch (error: IOException) {
                 if (catalog) PlaybackDebugDiagnostics.appleCatalog(route, step = 8)
                 throw error
@@ -192,10 +203,8 @@ internal class AppleDeviceHttp(
         catch (error: IllegalArgumentException) { throw IOException(BackendText.licenseRejected, error) }
     }
 
-    private suspend fun execute(request: Request): Reply = suspendCancellableCoroutine { continuation ->
-        val transport = if (request.method != "GET" && (request.url.encodedPath.startsWith("/v1/me/library") ||
-            request.url.encodedPath == "/v1/me/favorites")) libraryWriteClient else client
-        val call = transport.newCall(request)
+    private suspend fun execute(call: Call): Reply = suspendCancellableCoroutine { continuation ->
+        val request = call.request()
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {
