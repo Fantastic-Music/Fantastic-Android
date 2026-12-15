@@ -71,18 +71,19 @@ For local SF/other language assets and runtime PingFang downloads, see [Fonts an
 - 开始新任务前，按类型新建分支。新功能用 `feat/<主题>`，缺陷修复用 `fix/<主题>`，文档用 `docs/<主题>`，日常维护用 `chore/<主题>`。
 - 任务完成后，逐块核对并只提交本次改动，保留其他已暂存和未暂存的改动。主动将任务分支推送到 `origin`，无需等待用户提醒或另行确认。
 - 推送成功后，询问用户是否合入。用户明确批准后，先将任务改动合入发行主线 `main`，再将 `main` 同步到本地调试主线 `fix/debug-side-by-side`，无论是否出包都要同步。已明确批准时不重复询问。
-- 合入 `main` 后，默认只构建、签署并交付 Release APK，无需再询问是否出包。若用户明确要求只合入、暂不出包，收尾时说明本次未出包。
+- 功能、修复等需发行的任务合入 `main` 后，默认只构建、签署并交付 Release APK，无需再询问是否出包。若用户明确要求只合入、暂不出包，收尾时说明本次未出包。
 - 只有用户明确要求 Debug APK 时才打包交付。批准合入或同步 Debug 分支不等于要求打 Debug 包，不主动询问是否需要 Debug 包。
+- 仅涉及文档或日常维护的任务（如本规则调整），合入 `main` 时不升级 `versionName`／`versionCode`，不构建、签署或交付 Release／Debug APK；仍须将 `main` 同步到本地 Debug 分支。若混入功能、修复等需发行的改动，按实际改动适用升版与出包规则，不以分支前缀豁免。
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
 - 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
 - 本机交付使用上文固定的工具链和独立构建目录。Release APK 从 `main` 构建并用既有发行密钥签署。仅在用户明确要求 Debug APK 时，从本地 Debug 分支执行 `:app:compileDebugKotlin --offline --rerun-tasks --console=plain` 与 `:app:assembleDebug --offline --console=plain`。
 - 本机交付的每个 APK 均显式传 `-PincludeLocalAmFonts=true`，缺少 SF／日文／韩文必需字体则停止交付；苹方仅运行时下载，必须从 APK 排除。其余本地字体打包方式不变；不提交私有字体、目录签名私钥和发行签名材料，公开 CI 继续使用系统字体回退。
-- 每次将任务更新合入 `main`，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
-- 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化、依赖维护及文档更新，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。不要因普通合入自动升级主版本（major）。
+- 功能、修复等需发行的任务合入 `main` 时，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒；仅文档／日常维护任务保持版本不变。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
+- 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化等，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。仅文档／日常维护不升级版本；不要因普通合入自动升级主版本（major）。
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及本地 Release、Debug 各自最近一次交付的 `versionCode`，两者不必来自同一版本。保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
 - 将该 `main` 同步到本地 `fix/debug-side-by-side` 时使用相同的版本，不为同步、重建或重新签名再次升级；保留两线各自的应用 ID 和签名。打包后用 `aapt2 dump badging` 核对最终 `versionName`/`versionCode`，交付时说明本次采用 patch 或 minor 的依据。
 - 仅对本次实际交付的 APK 逐一核对应用 ID、签名、本地字体资产、苹方未入包、可信苹方目录及 SHA-256，并给出对应路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
-- 合入 `main` 后，将签名的 Release APK 放到主仓库根目录以 `versionName` 命名的文件夹下（如 `2.1.5/fantastic-2.1.5.apk`）。仅在用户明确要求配套 Debug APK 时，才将 `fantastic-2.1.5-debug.apk` 放入同一目录。该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
+- 需要出包的任务合入 `main` 后，将签名的 Release APK 放到主仓库根目录以 `versionName` 命名的文件夹下（如 `2.1.5/fantastic-2.1.5.apk`）。仅在用户明确要求配套 Debug APK 时，才将 `fantastic-2.1.5-debug.apk` 放入同一目录。该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
 
 ## Code Conventions & Common Patterns
 
