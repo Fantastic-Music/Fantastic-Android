@@ -13,7 +13,6 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -260,32 +259,6 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun dp(value: Float) = value * density
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
-    internal var hdr: LyricHdr? = null
-        set(value) {
-            if (field === value) return
-            field = value
-            discardHighlight()
-            invalidate()
-        }
-    private var highlightNode: RenderNode? = null
-    internal val hasHighlight get() = highlightNode?.hasDisplayList() == true
-
-    private fun discardHighlight() {
-        highlightNode?.discardDisplayList()
-        highlightNode = null
-    }
-
-    internal fun drawHighlight(canvas: Canvas, effects: LyricBlurEffects) {
-        val node = highlightNode ?: return
-        if (!node.hasDisplayList()) return
-        node.setRenderEffect(effects.effect(appliedBlurRadius.coerceAtLeast(0)))
-        node.alpha = alpha
-        val saved = canvas.save()
-        canvas.translate(left.toFloat(), top.toFloat())
-        canvas.concat(matrix)
-        canvas.drawRenderNode(node)
-        canvas.restoreToCount(saved)
-    }
 
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val solid = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -425,7 +398,6 @@ internal class LyricInkView(context: Context) : View(context) {
             showPronunciation != pronunciation || lyricFontWeight != fontWeight || this.minimumFill != minimumFill ||
             this.phraseMatches !== phraseMatches || this.fontSnapshot.generation != fontSnapshot.generation
         if (!sameLine || wordModeChanged) {
-            discardHighlight()
             clearBlur()
             resetWordLift()
         }
@@ -1868,40 +1840,18 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         val scale = if (isStatic) 1f else currentScale(now)
         val hasReturningLift = drawBlocks(canvas, scale, ink, inset, backingAlpha, backingScale, backingOffset,
-            returningLift, remaining, settledBelowPx, null)
-        val highlight = hdr
-        if (highlight != null && canvas.isHardwareAccelerated && ink > 0f && !isStatic && line != null &&
-            width > 0 && height > 0) {
-            val node = highlightNode ?: RenderNode("Lyric row").also {
-                it.setClipToBounds(false)
-                highlightNode = it
-            }
-            // Keep the blur layer large enough for the whole voice during a height transition.
-            val layerTop = if (backingAbove && backingAlpha > 0f) minOf(0, kotlin.math.floor(backingOffset).toInt()) else 0
-            node.setPosition(0, layerTop, width, maxOf(height, expandedContentHeight))
-            val recording = node.beginRecording()
-            try {
-                if (layerTop < 0) recording.translate(0f, -layerTop.toFloat())
-                drawBlocks(recording, scale, ink, inset, backingAlpha, backingScale, backingOffset,
-                    returningLift, remaining, settledBelowPx, highlight)
-            } finally {
-                node.endRecording()
-            }
-        } else if (highlightNode != null) discardHighlight()
+            returningLift, remaining, settledBelowPx)
         if (returningLift && !hasReturningLift) resetWordLift()
         if (!reduceMotion && (hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
                 (alphaDuration > 0L && now < alphaAt + alphaDuration))) {
             postInvalidateOnAnimation()
-            // During pause HWUI can refresh just this child's display list, skipping dispatchDraw.
-            if (highlight != null) (parent as? NativeLyricsView)?.postInvalidateOnAnimation()
         }
     }
 
     private fun drawBlocks(
         canvas: Canvas, scale: Float, ink: Float, inset: Float, backingAlpha: Float, backingScale: Float,
         backingOffset: Float, returningLift: Boolean, remaining: Float, settledBelowPx: Float,
-        highlight: LyricHdr?,
     ): Boolean {
         val saved = canvas.save()
         val wordContainerMode = isWord && line != null
@@ -1915,8 +1865,6 @@ internal class LyricInkView(context: Context) : View(context) {
         var hasReturningLift = false
         for (blockIndex in blocks.indices) {
             val block = blocks[blockIndex]
-            if (highlight != null && (block.translation || (block.pronunciation && block.bands.isEmpty()) ||
-                    block.ruby || block.writerCredit || block.attribution || block.agentName)) continue
             if (block.backing) {
                 if (!backgroundVisible || backingAlpha <= 0f) continue
                 if (!drawingBacking) {
@@ -1940,15 +1888,6 @@ internal class LyricInkView(context: Context) : View(context) {
             canvas.translate(block.x, block.y)
             if (block.scaleX != 1f) canvas.scale(block.scaleX, 1f)
             if (block.bands.isEmpty()) {
-                if (highlight != null) {
-                    val high = if (block.backing) LyricMotion.background else LyricMotion.foreground
-                    block.paint.setColor(LyricHdr.white)
-                    block.paint.alpha = (high * lineInk).roundToInt()
-                    block.layout.draw(canvas)
-                    block.paint.color = Color.WHITE
-                    canvas.restoreToCount(shifted)
-                    continue
-                }
                 val alpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
@@ -1979,7 +1918,7 @@ internal class LyricInkView(context: Context) : View(context) {
             } else {
                 for (bandIndex in block.bands.indices) {
                     hasReturningLift = paintBand(canvas, block, block.bands[bandIndex], ink,
-                        returningLift, remaining, settledBelowPx, highlight) || hasReturningLift
+                        returningLift, remaining, settledBelowPx) || hasReturningLift
                 }
             }
             canvas.restoreToCount(shifted)
@@ -1996,7 +1935,6 @@ internal class LyricInkView(context: Context) : View(context) {
         returningLift: Boolean,
         remaining: Float,
         settledBelowPx: Float,
-        highlight: LyricHdr?,
     ): Boolean {
         val extent = block.layout.width.toFloat()
         val row = band.sweepRow
@@ -2004,7 +1942,6 @@ internal class LyricInkView(context: Context) : View(context) {
         val feather = dp(LyricMotion.featherDp)
         val frontier = row.frontier
         val unlit = row.width <= 0f || ink <= 0f || if (rtl) frontier >= row.width else frontier <= 0f
-        if (highlight != null && unlit) return false
         val lit = if (rtl) frontier <= -feather else frontier >= row.width + feather
         val glow = dp(LyricMotion.glowDp)
         val pad = dp(12f)
@@ -2014,7 +1951,6 @@ internal class LyricInkView(context: Context) : View(context) {
         val bottom = band.bottom + pad
         val layer = canvas.saveLayer(left, top, right, bottom, null)
         textPaint.set(block.paint)
-        if (highlight != null) textPaint.setColor(LyricHdr.white)
         var hasReturningLift = false
         for (glyphIndex in band.glyphs.indices) {
             val glyph = band.glyphs[glyphIndex]
@@ -2027,8 +1963,6 @@ internal class LyricInkView(context: Context) : View(context) {
                     hasReturningLift = true
                     from * remaining
                 }
-            } else if (highlight != null) {
-                if (wordLiftTime != Long.MIN_VALUE) motion.liftSamplePx else 0f
             } else if (wordLiftTime != Long.MIN_VALUE) {
                 wordLiftAt(motion, wordLiftTime).also { motion.liftSamplePx = it }
             } else 0f
@@ -2039,22 +1973,12 @@ internal class LyricInkView(context: Context) : View(context) {
                 rubyMotion?.pivotY ?: band.baseline)
             if (motion.envelope > 0f) {
                 val opacity = (128 * motion.envelope).roundToInt()
-                if (highlight == null) textPaint.setShadowLayer(glow, 0f, 0f, Color.argb(opacity, 255, 255, 255))
-                else textPaint.setShadowLayer(glow, 0f, 0f, LyricHdr.shadow(opacity / 255f))
+                textPaint.setShadowLayer(glow, 0f, 0f, Color.argb(opacity, 255, 255, 255))
             }
             canvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
                 glyph.x, band.baseline, glyph.rtl, textPaint)
             textPaint.clearShadowLayer()
             canvas.restoreToCount(saved)
-        }
-        if (highlight != null) {
-            val offset = block.x - row.x
-            val high = if (block.backing) LyricMotion.background else LyricMotion.foreground
-            val coverage = highlight.sweepMask(ink * high / 255f, lit,
-                (sweepBrightEdge(row, feather) - offset) / block.scaleX, (frontier - offset) / block.scaleX)
-            canvas.drawRect(left, top, right, bottom, coverage)
-            canvas.restoreToCount(layer)
-            return hasReturningLift
         }
         mask.shader = null
         mask.color = Color.WHITE

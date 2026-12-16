@@ -289,7 +289,6 @@ internal fun NowPlayingContent(
                                 lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
                                 translation, pronunciation, agentNames, annotations,
                                 onTranslationChange, onPronunciationChange, onAgentNamesChange,
-                                hdrPaneVisible = fullyExpanded && interactive && paneSettled && !lyricCandidateSheetVisible,
                                 blur = lyricBlur,
                                 layoutOptions = lyricLayout,
                                 phraseDictionary = lyricPhraseDictionary,

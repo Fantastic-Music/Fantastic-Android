@@ -59,6 +59,9 @@ internal data class FantasticServerConfig(val baseUrl: String, val generation: L
 /** 简单的键值设置。服务器地址指向用户自己部署的 Fantastic。 */
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("fantastic", Context.MODE_PRIVATE)
+    init {
+        if (sp.contains("lyricHdrEnabled")) sp.edit { remove("lyricHdrEnabled") }
+    }
     private val _serverState = MutableStateFlow(FantasticServerConfig(
         sp.getString("baseUrl", DEFAULT_BASE_URL)!!.trim().trimEnd('/'), 0L))
     internal val serverState: StateFlow<FantasticServerConfig> = _serverState.asStateFlow()
@@ -90,8 +93,6 @@ class Prefs(context: Context) {
     internal val lyricBlurState: StateFlow<LyricBlurOptions> = _lyricBlurState.asStateFlow()
     private val _lyricTailAccelerationState = MutableStateFlow(sp.getBoolean("lyricTailAccelerationEnabled", true))
     internal val lyricTailAccelerationState = _lyricTailAccelerationState.asStateFlow()
-    private val _lyricHdrState = MutableStateFlow(sp.getBoolean("lyricHdrEnabled", false))
-    internal val lyricHdrState = _lyricHdrState.asStateFlow()
     private val _lyricLayoutState = MutableStateFlow(LyricLayoutOptions(
         minimumFillPercent = sp.getInt("lyricMinimumFillPercent", LyricLayoutOptions.DEFAULT_FILL_PERCENT)
             .coerceIn(LyricLayoutOptions.MIN_FILL_PERCENT, LyricLayoutOptions.MAX_FILL_PERCENT),
@@ -146,13 +147,6 @@ class Prefs(context: Context) {
             _lyricTailAccelerationState.value = value
         }
 
-    internal var lyricHdrEnabled: Boolean
-        get() = _lyricHdrState.value
-        set(value) {
-            if (value == _lyricHdrState.value) return
-            sp.edit { putBoolean("lyricHdrEnabled", value) }
-            _lyricHdrState.value = value
-        }
 
     internal var lyricLayout: LyricLayoutOptions
         get() = _lyricLayoutState.value

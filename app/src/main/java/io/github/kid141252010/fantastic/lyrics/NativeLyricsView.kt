@@ -20,7 +20,6 @@ import android.util.Log
 import android.util.SparseBooleanArray
 import android.view.Choreographer
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -71,111 +70,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
     }
     private val ink = InkAdapter()
-    private var hdr: LyricHdrOverlay? = null
-    private var hdrUnavailable = false
-    internal var hdrControls: LyricHdrControls? = null
-    internal var hdrPaneVisible = false
-        set(value) {
-            if (field == value) return
-            field = value
-            updateHdr()
-        }
-    internal var hdrEnabled = false
-        set(value) {
-            field = value
-            updateHdr()
-        }
-
-    private var hdrStableFrames = 0
-    private var hdrLastStableFrame = 0L
-    private var hdrNeedsStabilization = true
-
-    private fun hdrRequested(visible: Boolean): Boolean = Build.VERSION.SDK_INT >= 34 &&
-        hdrEnabled && hdrPaneVisible && visible && hasWindowFocus() && isHardwareAccelerated &&
-        width > 0 && height > 0 &&
-        song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true && display?.isHdr == true
-
-    private fun hdrFrameStable(): Boolean = presentationLayoutReady() && !positionCorrectionRequested &&
-        !movesRunning && !touch && !browsing && scrollState == SCROLL_STATE_IDLE && !explicitJump &&
-        !returnMovePending
-
-    private fun resetHdrStability() {
-        hdrStableFrames = 0
-        hdrLastStableFrame = 0L
-    }
-
-    private fun updateHdr(visible: Boolean = canRunPlaybackFrames()) {
-        if (!hdrRequested(visible)) {
-            resetHdrStability()
-            hdrNeedsStabilization = true
-            hdrUnavailable = false
-            releaseHdr()
-            return
-        }
-        if (!hdrFrameStable()) {
-            resetHdrStability()
-            hdrNeedsStabilization = true
-            releaseHdr()
-            return
-        }
-        if (hdrUnavailable || hdr != null) return
-        invalidate()
-    }
-
-    private fun updateHdrAfterSdrDraw() {
-        if (!hdrRequested(canRunPlaybackFrames())) {
-            resetHdrStability()
-            hdrNeedsStabilization = true
-            releaseHdr()
-            return
-        }
-        if (hdr != null && !hdrNeedsStabilization) return
-        if (!hdrFrameStable()) {
-            resetHdrStability()
-            hdrNeedsStabilization = true
-            releaseHdr()
-            return
-        }
-        if (hdrUnavailable) return
-        val now = SystemClock.uptimeMillis()
-        if (now > hdrLastStableFrame) {
-            hdrLastStableFrame = now
-            hdrStableFrames++
-        }
-        if (hdrStableFrames >= HDR_STABLE_FRAME_COUNT) {
-            hdr = try {
-                LyricHdrOverlay(this)
-            } catch (error: Surface.OutOfResourcesException) {
-                Log.w("FantasticLyrics", "HDR layer allocation failed, using SDR", error)
-                hdrUnavailable = true
-                return
-            }
-            hdrNeedsStabilization = false
-            resetHdrStability()
-            invalidate()
-            for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr?.paint
-        } else {
-            postInvalidateOnAnimation()
-        }
-    }
-
-    internal fun disableHdrLayer() {
-        hdrUnavailable = true
-        releaseHdr()
-    }
-
-    private fun releaseHdr() {
-        resetHdrStability()
-        hdrNeedsStabilization = true
-        if (hdr == null) return
-        hdr?.close()
-        hdr = null
-        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = null
-    }
-
-    private companion object {
-        const val HDR_STABLE_FRAME_COUNT = 2
-    }
 
 
     private val viewportCompositePaint = Paint().apply {
@@ -394,7 +288,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 scheduleFollowRestore()
                 scheduleBlurRestore()
                 invalidate()
-                updateHdr()
                 updateScrollBarVisibility()
                 if (newState == SCROLL_STATE_IDLE && pendingFontSnapshot != null) post(applyPendingFonts)
             }
@@ -409,7 +302,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     fun setSong(value: LyricSong?, agentNamesVisible: Boolean) {
         generation++
         removeCallbacks(revealUnclaimedTap)
-        releaseHdr()
         cancelBlurRestore()
         cancelFollowRestore()
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).clearBlur()
@@ -421,7 +313,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         lyricEndMs = value?.lines?.maxOfOrNull { it.end } ?: 0L
         showAgentNames = agentNamesVisible
         song = value
-        updateHdr()
         phraseMatches = null
         updateViewport()
         activeSweepRows.clear()
@@ -641,8 +532,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         refreshAnimationScale()
         val now = SystemClock.uptimeMillis()
         if (discontinuity) {
-            resetHdrStability()
-            releaseHdr()
         }
         if (discontinuity && moveInPlaybackTime) {
             // A seek resets source time. Carry the displayed trajectory into frame time first.
@@ -697,8 +586,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         cancelFollowRestore()
         browsing = false
         positionCorrectionRequested = true
-        resetHdrStability()
-        releaseHdr()
         updatePosition(force = true)
         sampleLineMoves()
         schedulePlaybackFrame()
@@ -729,7 +616,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        updateHdr(isVisible && canRunPlaybackFrames())
         if (isVisible && canRunPlaybackFrames()) {
             updateFramePeriod()
             updatePosition(force = true)
@@ -740,7 +626,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        updateHdr(hasWindowFocus && canRunPlaybackFrames())
         if (hasWindowFocus) postInvalidateOnAnimation()
     }
 
@@ -781,7 +666,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     override fun onDetachedFromWindow() {
-        hdrEnabled = false
         removeCallbacks(revealUnclaimedTap)
         cancelPlaybackFrame()
         frameMs = 0L
@@ -819,7 +703,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touch = true
-                updateHdr()
                 removeCallbacks(revealUnclaimedTap)
                 tapTargetDown = onControlsTap != null && tapTargetStartY >= 0 && event.y >= tapTargetStartY
                 // Read at DOWN: the previous row click may have rearmed the target before recomposition.
@@ -886,7 +769,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             // A line change during the press updated the selection without moving; re-check the alignment now.
             positionCorrectionRequested = true
-            updateHdr()
             schedulePlaybackFrame()
             invalidate()
         }
@@ -909,10 +791,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        resetHdrStability()
-        releaseHdr()
-        hdrUnavailable = false
-        updateHdr()
         updateViewport()
         if (selected != NO_POSITION && mayMoveList()) layout.scrollToPositionWithOffset(selected, 0)
     }
@@ -927,11 +805,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bottomFading)
             canvas.restoreToCount(layer)
         }
-        updateHdrAfterSdrDraw()
-        if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated && blurEffects != null) {
-            hdr?.draw(fading, bottomFading, blurEffects, controlsInset, controlsVisibility)
-        }
-        if (hdr?.isFading == true) postInvalidateOnAnimation()
         if (blurAnimating && isAttachedToWindow) postInvalidateOnAnimation()
     }
 
@@ -1577,7 +1450,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val anchor = layout.findViewByPosition(selected)
         val pivot = (if (anchor == null) 0 else indexOfChild(anchor)).coerceAtLeast(0)
         lineMovesInFrame = false
-        hdrRowsMoved = false
         if (pivot < childCount) {
             // Keep the playback slot fixed and resolve any crossing outward from it.
             val top = placeMovingRow(pivot, now, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)
@@ -1586,8 +1458,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             var lowerLimit = top
             for (i in pivot + 1 until childCount) lowerLimit = placeMovingRow(i, now, lowerLimit + 1f, Float.POSITIVE_INFINITY)
         }
-        // Translation changes can bypass dispatchDraw even on the last, already settled sample.
-        if (hdrRowsMoved) invalidate()
         movesRunning = lineMovesInFrame
         if (!movesRunning) {
             openingGap = false
@@ -1597,7 +1467,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private var lineMovesInFrame = false
-    private var hdrRowsMoved = false
     private var compensatingBacking = false
 
     private fun placeMovingRow(index: Int, now: Long, minimum: Float, maximum: Float): Float {
@@ -1616,13 +1485,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun setLineTranslation(child: View, offset: Float) {
         if (child.translationY == offset) return
         child.translationY = offset
-        if (hdr != null) hdrRowsMoved = true
     }
 
     private fun resetLineTranslations() {
-        hdrRowsMoved = false
         for (i in 0 until childCount) setLineTranslation(getChildAt(i), 0f)
-        if (hdrRowsMoved) invalidate()
     }
 
     private fun finishMoves() {
@@ -1735,13 +1601,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             onBindViewHolder(holder, position)
         }
 
-        override fun onViewAttachedToWindow(holder: ViewHolder) {
-            (holder.itemView as LyricInkView).hdr = hdr?.paint
-        }
-
-        override fun onViewDetachedFromWindow(holder: ViewHolder) {
-            (holder.itemView as LyricInkView).hdr = null
-        }
 
         override fun onViewRecycled(holder: ViewHolder) {
             (holder.itemView as LyricInkView).clearBlur()
