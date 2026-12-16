@@ -23,16 +23,16 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 25
+          java-version: 27
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "9.6.0"
+          gradle-version: "9.9.1"
 
       - name: Build anonymous shared-memory transport
         run: |
-          sdkmanager "ndk;26.3.11579264"
-          python3 tools/build_apple_memory.py --ndk "$ANDROID_HOME/ndk/26.3.11579264" --output .work/apple-memory-jni
+          sdkmanager "ndk;28.2.13676358"
+          python3 tools/build_apple_memory.py --ndk "$ANDROID_HOME/ndk/28.2.13676358" --output .work/apple-memory-jni
 
       - name: Build Full and Lite with the same install identity
         run: |

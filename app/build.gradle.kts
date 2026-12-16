@@ -11,7 +11,7 @@ plugins {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_25)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_27)
     }
 }
 
@@ -26,7 +26,7 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
-    ndkVersion = "26.3.11579264"
+    ndkVersion = "28.2.13676358"
     // AGP 9 forbids Provider in SourceSet APIs; preBuild already depends on copyProjectLicense.
     sourceSets.getByName("main").assets.srcDir(generatedLicenseAssets.get().asFile)
     // Explicit anonymous shared-buffer transport only; no Apple protocol code lives in JNI.
@@ -84,8 +84,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_25
-        targetCompatibility = JavaVersion.VERSION_25
+        sourceCompatibility = JavaVersion.VERSION_27
+        targetCompatibility = JavaVersion.VERSION_27
     }
     buildFeatures {
         compose = true
