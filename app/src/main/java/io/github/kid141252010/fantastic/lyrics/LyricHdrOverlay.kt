@@ -12,6 +12,7 @@ import android.graphics.RenderNode
 import android.hardware.DataSpace
 import android.hardware.HardwareBuffer
 import android.hardware.SyncFence
+import android.os.SystemClock
 import android.util.Log
 import android.view.SurfaceControl
 import android.view.View
@@ -43,6 +44,19 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
     private var showing = false
     private var attached = false
     val paint = LyricHdr()
+    private var fadeStartedAt = 0L
+    val isFading: Boolean
+        get() = fadeStartedAt != 0L && SystemClock.uptimeMillis() - fadeStartedAt < FADE_IN_DURATION_MS
+
+    private fun fadeAlpha(): Float {
+        val now = SystemClock.uptimeMillis()
+        if (fadeStartedAt == 0L) fadeStartedAt = now
+        return ((now - fadeStartedAt).toFloat() / FADE_IN_DURATION_MS).coerceIn(0f, 1f)
+    }
+
+    private companion object {
+        const val FADE_IN_DURATION_MS = 150L
+    }
 
     init {
         list.viewTreeObserver.addOnPreDrawListener(this)
@@ -182,9 +196,10 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
             try {
                 SurfaceControl.Transaction().use { tx ->
                     if (slot == null) {
-                        tx.setVisibility(layer, false).setBuffer(layer, null)
+                        tx.setAlpha(layer, 0f).setVisibility(layer, false).setBuffer(layer, null)
                     } else {
-                        tx.setPosition(layer, slot.position[0].toFloat(), slot.position[1].toFloat())
+                        tx.setAlpha(layer, fadeAlpha())
+                            .setPosition(layer, slot.position[0].toFloat(), slot.position[1].toFloat())
                             .setCrop(layer, slot.crop).setBuffer(layer, slot.buffer, fence, slot::release)
                             .setVisibility(layer, true)
                     }

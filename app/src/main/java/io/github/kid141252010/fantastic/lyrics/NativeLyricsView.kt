@@ -86,14 +86,66 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             updateHdr()
         }
 
+    private var hdrStableSince = 0L
+    private var hdrStableFrames = 0
+    private var hdrLastStableFrame = 0L
+    private var hdrNeedsStabilization = true
+
+    private fun hdrRequested(visible: Boolean): Boolean = Build.VERSION.SDK_INT >= 34 &&
+        hdrEnabled && hdrPaneVisible && visible && hasWindowFocus() && isHardwareAccelerated &&
+        width > 0 && height > 0 &&
+        song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true && display?.isHdr == true
+
+    private fun hdrFrameStable(): Boolean = presentationLayoutReady() && !positionCorrectionRequested &&
+        !movesRunning && !touch && !browsing && scrollState == SCROLL_STATE_IDLE && !explicitJump &&
+        !returnMovePending
+
+    private fun resetHdrStability() {
+        hdrStableSince = 0L
+        hdrStableFrames = 0
+        hdrLastStableFrame = 0L
+    }
+
     private fun updateHdr(visible: Boolean = canRunPlaybackFrames()) {
-        if (Build.VERSION.SDK_INT < 34) return
-        val enabled = hdrEnabled && hdrPaneVisible && visible && isHardwareAccelerated &&
-            width > 0 && height > 0 && song?.let { it.timing != "None" && it.lines.isNotEmpty() } == true &&
-            display?.isHdr == true
-        if (!enabled) hdrUnavailable = false
-        if (hdrUnavailable || enabled == (hdr != null)) return
-        if (enabled) {
+        if (!hdrRequested(visible)) {
+            resetHdrStability()
+            hdrNeedsStabilization = true
+            hdrUnavailable = false
+            releaseHdr()
+            return
+        }
+        if (!hdrFrameStable()) {
+            resetHdrStability()
+            hdrNeedsStabilization = true
+            releaseHdr()
+            return
+        }
+        if (hdrUnavailable || hdr != null) return
+        invalidate()
+    }
+
+    private fun updateHdrAfterSdrDraw() {
+        if (!hdrRequested(canRunPlaybackFrames())) {
+            resetHdrStability()
+            hdrNeedsStabilization = true
+            releaseHdr()
+            return
+        }
+        if (hdr != null && !hdrNeedsStabilization) return
+        if (!hdrFrameStable()) {
+            resetHdrStability()
+            hdrNeedsStabilization = true
+            releaseHdr()
+            return
+        }
+        if (hdrUnavailable) return
+        val now = SystemClock.uptimeMillis()
+        if (hdrStableSince == 0L) hdrStableSince = now
+        if (now > hdrLastStableFrame) {
+            hdrLastStableFrame = now
+            hdrStableFrames++
+        }
+        if (hdrStableFrames >= HDR_STABLE_FRAME_COUNT && now - hdrStableSince >= HDR_STABLE_DURATION_MS) {
             hdr = try {
                 LyricHdrOverlay(this)
             } catch (error: Surface.OutOfResourcesException) {
@@ -101,12 +153,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 hdrUnavailable = true
                 return
             }
+            hdrNeedsStabilization = false
+            resetHdrStability()
+            invalidate()
+            for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr?.paint
         } else {
-            releaseHdr()
-            return
+            postInvalidateOnAnimation()
         }
-        for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = hdr?.paint
-        invalidate()
     }
 
     internal fun disableHdrLayer() {
@@ -115,11 +168,19 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun releaseHdr() {
+        resetHdrStability()
+        hdrNeedsStabilization = true
         if (hdr == null) return
         hdr?.close()
         hdr = null
         for (i in 0 until childCount) (getChildAt(i) as LyricInkView).hdr = null
     }
+
+    private companion object {
+        const val HDR_STABLE_FRAME_COUNT = 3
+        const val HDR_STABLE_DURATION_MS = 200L
+    }
+
 
     private val viewportCompositePaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD)
@@ -337,6 +398,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 scheduleFollowRestore()
                 scheduleBlurRestore()
                 invalidate()
+                updateHdr()
                 updateScrollBarVisibility()
                 if (newState == SCROLL_STATE_IDLE && pendingFontSnapshot != null) post(applyPendingFonts)
             }
@@ -582,6 +644,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updateFramePeriod()
         refreshAnimationScale()
         val now = SystemClock.uptimeMillis()
+        if (discontinuity) {
+            resetHdrStability()
+            releaseHdr()
+        }
         if (discontinuity && moveInPlaybackTime) {
             // A seek resets source time. Carry the displayed trajectory into frame time first.
             for (i in 0 until childCount) {
@@ -635,6 +701,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         cancelFollowRestore()
         browsing = false
         positionCorrectionRequested = true
+        resetHdrStability()
+        releaseHdr()
         updatePosition(force = true)
         sampleLineMoves()
         schedulePlaybackFrame()
@@ -672,6 +740,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             sampleLineMoves()
             schedulePlaybackFrame()
         } else cancelPlaybackFrame()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        updateHdr(hasWindowFocus && canRunPlaybackFrames())
+        if (hasWindowFocus) postInvalidateOnAnimation()
     }
 
     private fun updateFramePeriod() {
@@ -749,6 +823,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touch = true
+                updateHdr()
                 removeCallbacks(revealUnclaimedTap)
                 tapTargetDown = onControlsTap != null && tapTargetStartY >= 0 && event.y >= tapTargetStartY
                 // Read at DOWN: the previous row click may have rearmed the target before recomposition.
@@ -815,6 +890,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             // A line change during the press updated the selection without moving; re-check the alignment now.
             positionCorrectionRequested = true
+            updateHdr()
             schedulePlaybackFrame()
             invalidate()
         }
@@ -837,6 +913,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        resetHdrStability()
         releaseHdr()
         hdrUnavailable = false
         updateHdr()
@@ -854,9 +931,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bottomFading)
             canvas.restoreToCount(layer)
         }
+        updateHdrAfterSdrDraw()
         if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated && blurEffects != null) {
             hdr?.draw(fading, bottomFading, blurEffects, controlsInset, controlsVisibility)
         }
+        if (hdr?.isFading == true) postInvalidateOnAnimation()
         if (blurAnimating && isAttachedToWindow) postInvalidateOnAnimation()
     }
 
