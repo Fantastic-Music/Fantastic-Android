@@ -1946,8 +1946,13 @@ internal class LyricInkView(context: Context) : View(context) {
                 val alpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    block.pronunciation -> if (isStatic) 204 else LyricMotion.waiting
-                    block.translation || block.agentName -> when {
+                    block.pronunciation -> when {
+                        isStatic -> 204
+                        isWord -> LyricMotion.waiting
+                        else -> if (emphasized) 255 else LyricMotion.waiting
+                    }
+                    block.translation -> if (isStatic) LyricMotion.legacyTranslationAlpha else LyricMotion.waiting
+                    block.agentName -> when {
                         isStatic -> LyricMotion.legacyTranslationAlpha
                         isWord -> LyricMotion.waiting
                         else -> 255
