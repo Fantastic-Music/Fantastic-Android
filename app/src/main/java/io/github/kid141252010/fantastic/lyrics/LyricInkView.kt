@@ -1462,7 +1462,7 @@ internal class LyricInkView(context: Context) : View(context) {
         foregroundPivotX = 0f
         foregroundPivotY = 0f
         val model = line
-        val edge = dp(if (isStatic && model != null) 16f else 32f)
+        val edge = dp(32f)
         val usable = (width - 2 * edge).toInt().coerceAtLeast(1)
         val duetRightAligned = model?.duetRightAligned
         val wordRightAligned = if (isWord && model != null) duetRightAligned ?: startsRtl(model.main.text) else false
