@@ -233,14 +233,16 @@ internal object LyricMotion {
             var distance = displacement * decay
             velocity = (slope - stiffness * displacement) * decay * (1.0 + tail * (2.0 + tail))
             if (backingShare > 0.0) {
-                // Spread the extra travel over the whole interval with zero speed at both ends.
-                // The incoming row and its followers share this profile to preserve their spacing.
+                // Spread the extra travel over the full interval with zero speed at both ends.
+                // Quintic smoothstep settles this backing-only distance sooner than cubic smoothstep.
                 val duration = (endAt - startAt).toDouble()
                 val u = elapsed / duration
                 val rest = remaining / duration
                 val backing = offset - spring
-                distance += backing * rest * rest * (1.0 + 2.0 * u)
-                velocity -= backing * 6.0 * u * rest / duration
+                val smooth = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
+                val smoothVelocity = 30.0 * u * u * rest * rest / duration
+                distance += backing * (1.0 - smooth)
+                velocity -= backing * smoothVelocity
             }
             position = (target + distance).toFloat()
         }
