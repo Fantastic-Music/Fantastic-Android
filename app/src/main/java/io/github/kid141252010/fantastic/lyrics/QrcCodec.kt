@@ -21,7 +21,7 @@ internal object QrcCodec {
     private val cdata = Regex("<!\\[CDATA\\[([\\s\\S]*?)]]>")
     /** QRC production rows use a synthetic, uniform word clock rather than sung timing. */
     internal fun isUniformQrcTiming(tokens: List<ParsedToken>): Boolean {
-        if (tokens.size < 3 || tokens.any { it.text.isBlank() || it.end <= it.begin }) return false
+        if (tokens.size < 2 || tokens.any { it.text.isBlank() || it.end <= it.begin }) return false
         val durations = tokens.map { it.end - it.begin }
         val reference = durations.first()
         if (reference <= 0.0) return false
