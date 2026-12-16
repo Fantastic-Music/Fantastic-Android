@@ -59,5 +59,3 @@
 本项目整体以 [AGPL-3.0-only](LICENSE) 发行（SPDX: `AGPL-3.0-only`），版权人为 kid141252010。包含 Hiro 协议移植的组合程序同样受 AGPLv3 约束，修改声明及固定第三方源版本见 [Hiro/Kotone 许可说明](app/src/main/assets/licenses/hiro-notice.txt)，Hiro 完整许可文本见 [hiro-agpl-3.0-only.txt](app/src/main/assets/licenses/hiro-agpl-3.0-only.txt)。
 
 第三方组件保留各自许可：Temari（MIT）、ALAC（Apache-2.0）、Kotone（MIT）、BudouX（Apache-2.0）等，见 `app/src/main/assets/licenses/`。这些组件的原始许可不因本项目采用 AGPLv3 而改变。内置 SF／苹方等字体仍受 Apple 字体使用条件约束，项目许可不向第三方字体授予分发许可。
-
-历史版本曾以 Apache-2.0 发布原有代码；自本次变更起，仓库整体许可为 AGPL-3.0-only，Git 历史中的旧许可文本仍保留供追溯。安装包对应源码随同任务分支提供。
