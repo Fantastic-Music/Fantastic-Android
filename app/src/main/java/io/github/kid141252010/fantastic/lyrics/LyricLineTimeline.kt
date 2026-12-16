@@ -61,7 +61,6 @@ internal class LyricLineTimeline(
 
     private val groups = ArrayList<MoveGroup>()
     private val groupOf = IntArray(lines.size) { -1 }
-    private val overlaps = BooleanArray(lines.size)
     private var tailAccelerationEnabled = true
 
     init {
@@ -79,7 +78,6 @@ internal class LyricLineTimeline(
                 firstInGroup = index
                 joinsOverlap = previousEnd > begin
             }
-            overlaps[index] = previousEnd > begin || (next != null && begins[next] < ends[index])
             previousEnd = maxOf(previousEnd, ends[index])
             groupOf[index] = groups.size
             if (next != null && begins[next] == begin) continue
@@ -139,16 +137,6 @@ internal class LyricLineTimeline(
 
     private fun start(group: MoveGroup, frameMs: Long): Long =
         maxOf(group.earliest(frameMs), group.arrival(frameMs) - group.duration)
-
-    /** Only an ordinary gap with time to spare before the outgoing row's stagger can hold focus. */
-    fun holdsPresentationFocus(index: Int, position: Long, frameMs: Long, firstVisible: Int): Boolean {
-        if (lastSinging >= 0 || position < ends[index] || naturalEnd[index] || overlaps[index]) return false
-        val currentGroup = groupOf[index]
-        if (currentGroup < 0) return false
-        val next = groups.getOrNull(currentGroup + 1) ?: return false
-        if (next.natural || next.anchor <= index || position >= next.begin) return false
-        return departureAt(index, next, frameMs, minOf(firstVisible, next.anchor)) > ends[index]
-    }
 
     private fun departureAt(index: Int, next: MoveGroup, frameMs: Long, firstVisible: Int): Long {
         val moveStart = start(next, frameMs)

@@ -52,6 +52,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val lyricIndex: Int = -1,
         val gapBeforeOrdinal: Int = -1,
     ) {
+        // A shorter duet voice can finish below the playback slot and wait there for the next move.
+        var singingSlotId = id
         var retiring = false
         val blur = LyricBlurTransition()
         val sweepState = LyricInkView.SweepState()
@@ -554,7 +556,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             instant = !hasPlaybackAnchor || !isLaidOut || !isAttachedToWindow
             snapScaleChanges = snapScaleChanges || instant || !animate
             activeSweepRows.clear()
-            for (row in lyricRows) row.sweepState.reset()
+            for (row in lyricRows) {
+                row.sweepState.reset()
+                row.singingSlotId = row.id
+            }
             emphasizedLyricIds.clear()
             lineTimeline?.resetForSeek()
             firstVisibleLyric = Int.MAX_VALUE
@@ -852,26 +857,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     row.sweepState.activate(currentTime + LyricMotion.wordLeadMs) && !activeSweepRows.contains(row)) {
                     activeSweepRows.add(row)
                 }
+                row.singingSlotId = minOf(row.id, target?.id ?: row.id)
                 emphasizedLyricIds.put(row.id, true)
             }
             blurTargetsDirty = true
-        }
-        if (timed && timeline != null) {
-            // Source membership can stay empty for many frames before the outgoing row moves.
-            for (slot in emphasizedLyricIds.size() - 1 downTo 0) {
-                val row = rows[emphasizedLyricIds.keyAt(slot) - 1]
-                if (!timeline.contains(row.lyricIndex) && !holdsPresentationFocus(row)) {
-                    emphasizedLyricIds.delete(row.id)
-                    blurTargetsDirty = true
-                }
-            }
-        }
-
-        // The last movement sample can precede drawing. Let the destination draw at full size
-        // even when the onset and the end of motion fall in the same frame.
-        if (motionFocus != NO_POSITION && timeline != null && !timeline.contains(motionFocus) &&
-            !timeline.beforeOnset(motionFocus, currentTime) && !emphasizedLyricIds[lyricRows[motionFocus].id]) {
-            setMotionFocus(NO_POSITION)
         }
         if (gapAnchors) {
             target = gap
@@ -1005,6 +994,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
 
     private fun updateVisiblePresentation(snap: Boolean) {
         val now = SystemClock.uptimeMillis()
+        retireDepartingRows()
         // Browsing and seeks invalidate the playback viewport. Wait for realignment
         // before using it for stagger again, even if a new move interrupts the return.
         val trackViewport = !browsing && (firstVisibleLyric != Int.MAX_VALUE ||
@@ -1048,30 +1038,45 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         blurTargetsDirty = true
     }
 
-    private fun yieldsFocus(row: Row): Boolean = motionFocus != NO_POSITION && row.lyric != null &&
-        lineTimeline?.yieldsTo(row.lyricIndex, motionFocus) == true
-
-    private fun holdsPresentationFocus(row: Row): Boolean {
-        if (userOwnsList() || explicitJump) return false
+    private fun yieldsFocus(row: Row): Boolean {
+        if (motionFocus == NO_POSITION || row.lyric == null) return false
         val timeline = lineTimeline ?: return false
-        if (!timeline.holdsPresentationFocus(row.lyricIndex, currentTime, frameMs, firstVisibleLyric)) return false
-        // Layout can trail the scheduled departure. Use the outgoing row's own translation.
-        if (!animate) return timeline.anchor == row.lyricIndex
-        if (!yieldsFocus(row)) return true
-        val view = findViewHolderForItemId(row.id.toLong())?.itemView as? LyricInkView ?: return false
-        return moveProgress(view, row) <= 0f
+        if (!timeline.contains(row.lyricIndex)) return lyricRows[motionFocus].id > row.singingSlotId
+        return !overlapHandoff && timeline.yieldsTo(row.lyricIndex, motionFocus)
     }
+
+    // Sample after layout and translation, including frame-clock handoffs while playback is paused.
+    private fun retireDepartingRows() {
+        val timeline = lineTimeline ?: return
+        val destinationId = displayed.getOrNull(selected)?.id ?: NO_POSITION
+        val manual = userOwnsList()
+        for (slot in emphasizedLyricIds.size() - 1 downTo 0) {
+            val row = rows[emphasizedLyricIds.keyAt(slot) - 1]
+            if (timeline.contains(row.lyricIndex)) continue
+            if (!manual) {
+                if (destinationId <= row.singingSlotId || pendingMovePosition != NO_POSITION) continue
+                val view = findViewHolderForItemId(row.id.toLong())?.itemView as? LyricInkView
+                if (view != null && moveProgress(view, row) <= 0f) continue
+            }
+            emphasizedLyricIds.delete(row.id)
+            blurTargetsDirty = true
+        }
+        if (motionFocus != NO_POSITION && !timeline.beforeOnset(motionFocus, currentTime) &&
+            !emphasizedLyricIds[lyricRows[motionFocus].id]) {
+            setMotionFocus(NO_POSITION)
+        }
+    }
+
+    private fun movingToCredits(): Boolean = creditRow != null && displayed.getOrNull(selected) === creditRow
 
     private fun moveProgress(view: LyricInkView, row: Row): Float =
         if (movesRunning && row.moveLayout == moveLayout &&
-            (openingGap || (motionFocus != NO_POSITION && moveStaggerFrom != NO_POSITION)))
+            (openingGap || movingToCredits() || (motionFocus != NO_POSITION && moveStaggerFrom != NO_POSITION)))
             row.move.progress(view.top + view.translationY) else 1f
 
     private fun leavingFocus(row: Row): Boolean = when {
         row.lyric == null -> false
-        openingGap -> row.lyricIndex < selected
-        motionFocus == NO_POSITION -> false
-        overlapHandoff -> row.lyricIndex < motionFocus && !emphasizedLyricIds[row.id]
+        openingGap || movingToCredits() -> row.lyricIndex < selected
         else -> yieldsFocus(row)
     }
 

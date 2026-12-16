@@ -1765,9 +1765,9 @@ internal class LyricInkView(context: Context) : View(context) {
         val state = sweepState
         val settledThrough = state?.settledThrough ?: Long.MIN_VALUE
         val settled = settledThrough != Long.MIN_VALUE
-        // Retiring settles the logical sweep immediately. Fade the last visible mask, not a flash
-        // of fully lit future words. Keep the time rather than pixels so a reflow can redraw it.
-        val releasing = !emphasized && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
+        // Hold the last sung mask through both the stationary wait and the subsequent fade.
+        // Keep the time rather than pixels so a reflow can redraw it.
+        val releasing = !sweepActive && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
         val maskTime = if (releasing) lastPaintedMaskTime else state?.maskTime(time) ?: time
         if (emphasized) lastPaintedMaskTime = maskTime
         for (groupIndex in groups.indices) {
