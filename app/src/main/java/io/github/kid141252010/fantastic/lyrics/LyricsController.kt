@@ -30,11 +30,14 @@ import io.github.kid141252010.fantastic.playback.PlayerState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -124,8 +127,9 @@ class LyricsController(
         .retryOnConnectionFailure(false)
         .build()
     private val manualStore = ManualLyricSelectionStore(context.applicationContext)
+    private val qqClient = QqLyricClient(directClient)
     private val directBackup = DirectLyricBackup(
-        QqLyricClient(directClient),
+        qqClient,
         NeteaseLyricClient(directClient),
     ) { event -> recordSourceDiagnostic(event) }
 
@@ -581,7 +585,7 @@ class LyricsController(
         val rawRoma = root?.get("rawRoma")?.let(::isTrueJsonBoolean) == true
         val rawTrans = root?.get("rawTrans")?.let(::isTrueJsonBoolean) == true
         val qrcCandidates = validCandidates?.filter { qqCandidateSource(it) == "qrc" }.orEmpty()
-        if (root == null || validCandidates == null || (!rawRoma && !rawTrans) || qrcCandidates.isEmpty()) {
+        if (root == null || validCandidates == null || qrcCandidates.isEmpty()) {
             return parser.parse("qq", document.payload)
         }
 
@@ -591,10 +595,27 @@ class LyricsController(
             if (amllSong != null) return amllSong
         }
 
-        val annotations = api.qqQrcAnnotations(document, rawRoma, rawTrans)
-        val enriched = root.toMutableMap()
-        enriched.putAll(annotations)
-        return parser.parse("qq", payload = JsonObject(enriched))
+        // 只有真正进入 QRC 后备才补取起唱时间；与原始注释并行，不阻塞 AMLL。
+        val needsStart = root["startTs"] == null && qrcCandidates.any { (it as JsonObject)["startTs"] == null }
+        if (!needsStart && !rawRoma && !rawTrans) return parser.parse("qq", root)
+        val enriched = coroutineScope {
+            val start = if (needsStart) async {
+                withTimeoutOrNull(2500L) {
+                    try {
+                        qqClient.startTime(document.mid)
+                    } catch (_: DirectLyricFailure) {
+                        null
+                    }
+                }
+            } else null
+            val annotations = api.qqQrcAnnotations(document, rawRoma, rawTrans)
+            val startTs = start?.await()
+            if (annotations.isEmpty() && startTs == null) root else JsonObject(root.toMutableMap().apply {
+                putAll(annotations)
+                if (startTs != null) put("startTs", JsonPrimitive(startTs))
+            })
+        }
+        return parser.parse("qq", enriched)
     }
 
     private suspend fun tryParseQqSummary(root: JsonObject, candidates: List<JsonElement>): LyricSong? {
@@ -660,6 +681,7 @@ class LyricsController(
         val selection = ManualLyricSelection(
             platform = candidate.platform,
             platformId = candidate.platformId,
+            secondaryId = candidate.secondaryId,
             name = candidate.name,
             artist = candidate.artist,
             album = candidate.album,

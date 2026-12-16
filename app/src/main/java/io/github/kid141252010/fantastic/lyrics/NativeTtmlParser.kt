@@ -377,7 +377,7 @@ internal fun chineseLyricScript(language: String): String {
     }
 }
 
-internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrcBackgroundTiming: Boolean = false): ParsedSong {
+internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc: QrcMetadata? = null): ParsedSong {
     val context = currentCoroutineContext()
     val root = readTtml(xml)
     val body = requireNotNull(root.first("body")) { BackendText.ttmlBodyMissing }
@@ -427,10 +427,10 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     val bodyLanguage = body.attr("lang", XML_NS, declaredLanguage)
     val primaryLanguages = LinkedHashSet<String>()
     val inferredWordTiming = ArrayList<Boolean>()
-    val sections = body.elements("div").mapIndexed { sectionIndex, section ->
+    var sections = body.elements("div").mapIndexed { sectionIndex, section ->
         val sectionBegin = parseTime(section.attr("begin", fallback = "0"))
         val sectionEnd = parseTime(section.attr("end", fallback = "0"))
-        val sectionLines = section.elements("p").mapIndexedNotNull { lineIndex, paragraph ->
+        val sectionLines = section.elements("p").mapIndexed { lineIndex, paragraph ->
             context.ensureActive()
             val rawBegin = paragraph.attr("begin")
             val rawEnd = paragraph.attr("end")
@@ -459,7 +459,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
             main.agentName = agents[paragraph.attr("agent", META_NS)]?.name.orEmpty()
             background.agentName = backgroundNode?.attr("agent", META_NS)
                 ?.let { agents[it]?.name }.orEmpty()
-            if (qrcBackgroundTiming && backgroundNode != null) background.setQrcBounds(backgroundNode, begin, end)
+            if (qrc != null && backgroundNode != null) background.setQrcBounds(backgroundNode, begin, end)
             if (backgroundTranslations.isNotEmpty()) main.translation = translationNode.textWithoutRoles()
             if (allowReplacement) replacement.entries[key]?.let { node ->
                 main.text = node.textWithoutRoles()
@@ -487,22 +487,38 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     }
                 }
             }
-            if (qrcBackgroundTiming && QrcCodec.isUniformQrcTiming(main.tokens)) {
-                null
-            } else {
-                if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
-                if (background.text.isNotBlank()) primaryLanguages.add(backgroundLanguage)
-                inferredWordTiming.add(
-                    mainTimingNode.hasInferredWordTiming(begin, end) ||
-                        backgroundTimingNode.hasInferredWordTiming(begin, end),
-                )
-                ParsedLine(
-                    begin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming },
-                    key, paragraph.attr("agent", META_NS), backgroundTimingNode?.let { optionalTime(it.attr("begin")) },
-                ).also(lines::add)
-            }
+            if (main.text.isNotBlank()) primaryLanguages.add(mainLanguage)
+            if (background.text.isNotBlank()) primaryLanguages.add(backgroundLanguage)
+            inferredWordTiming.add(
+                mainTimingNode.hasInferredWordTiming(begin, end) ||
+                    backgroundTimingNode.hasInferredWordTiming(begin, end),
+            )
+            val lineBegin = if (qrc != null && rawBegin.isEmpty()) {
+                main.tokens.firstOrNull { it.isTimed }?.begin ?: begin
+            } else begin
+            ParsedLine(
+                lineBegin, end, main, background, begin.takeIf { hasParagraphTiming }, end.takeIf { hasParagraphTiming },
+                key, paragraph.attr("agent", META_NS), backgroundTimingNode?.let { optionalTime(it.attr("begin")) },
+            ).also(lines::add)
         }
         ParsedSection(sectionBegin, sectionEnd, section.attr("songPart", APPLE_NS, "Verse").lowercase(), sectionLines)
+    }
+    if (qrc != null) {
+        qrc.applyTo(lines)
+        if (lines.size != inferredWordTiming.size) {
+            // 过滤不改变行序，按原始段落顺序同步剔除行和对应的逐词推断。
+            var retainedIndex = 0
+            var index = 0
+            sections = sections.map { section ->
+                val kept = section.lines.filter { line ->
+                    val keep = lines.getOrNull(retainedIndex) === line
+                    if (keep) retainedIndex++ else inferredWordTiming[index] = false
+                    index++
+                    keep
+                }
+                ParsedSection(section.begin, section.end, section.type, kept)
+            }
+        }
     }
     val timing = root.attr("timing", APPLE_NS).ifEmpty {
         when {

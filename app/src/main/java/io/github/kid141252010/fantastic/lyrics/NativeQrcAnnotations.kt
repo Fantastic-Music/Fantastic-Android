@@ -176,9 +176,9 @@ private fun voiceBounds(line: ParsedLine, voice: ParsedVoice, background: Boolea
     return if (minimum == Long.MAX_VALUE) Bounds(line.begin, line.end) else Bounds(minimum, maximum)
 }
 
-private suspend fun targetGroups(song: ParsedSong): List<Group> {
+private suspend fun targetGroups(lines: List<ParsedLine>): List<Group> {
     val context = currentCoroutineContext()
-    val records = ArrayList<Target>(song.lines.size)
+    val records = ArrayList<Target>(lines.size)
     fun add(line: ParsedLine, voice: ParsedVoice, background: Boolean) {
         if (useful(voice.text).isEmpty() && voice.tokens.none { it.visible() }) return
         val bounds = voiceBounds(line, voice, background)
@@ -186,7 +186,7 @@ private suspend fun targetGroups(song: ParsedSong): List<Group> {
             records.add(Target(voice, background, bounds.begin, bounds.end))
         }
     }
-    for (line in song.lines) {
+    for (line in lines) {
         context.ensureActive()
         add(line, line.main, false)
         add(line, line.background, true)
@@ -477,9 +477,58 @@ private suspend fun applyCategory(raw: String?, groups: List<Group>, translation
     }
 }
 
-internal suspend fun applyQrcAnnotations(song: ParsedSong, romans: String?, translations: String?) {
-    val groups = targetGroups(song)
+internal suspend fun applyQrcAnnotations(lines: List<ParsedLine>, romans: String?, translations: String?) {
+    if (romans.isNullOrBlank() && translations.isNullOrBlank()) return
+    val groups = targetGroups(lines)
     if (groups.isEmpty() || groups.size > MAX_ROWS) return
     applyCategory(romans, groups, translation = false)
     applyCategory(translations, groups, translation = true)
+}
+
+/** 仅用于 QQ 原始 QRC 和由 QRC 转成的 TTML，逐行回退不使用这些规则。 */
+internal class QrcMetadata(private val startTs: Long?, private val romans: String?, private val translations: String?) {
+    suspend fun applyTo(lines: MutableList<ParsedLine>) {
+        // 用完整时间轴对齐，避免被删行的翻译、音译被吸附到相邻正文。
+        applyQrcAnnotations(lines, romans, translations)
+        val cutoff = startTs?.takeIf { time ->
+            time == 0L || (time > 0 && lines.any { it.begin >= time && it.hasBody() })
+        }
+        val context = currentCoroutineContext()
+        var name = ""
+        lines.removeAll { line ->
+            context.ensureActive()
+            val marker = line.voiceMarker()
+            if (marker != null) {
+                // 首个标记可能就在起唱点之前；换段和间奏都不清空声部。
+                name = marker
+                return@removeAll true
+            }
+            val remove = if (cutoff != null) line.begin < cutoff else uniformTiming(line.main.tokens)
+            if (!remove && name.isNotEmpty() && line.main.agentName.isBlank() && line.main.text.isNotBlank()) {
+                line.main.agentName = name
+            }
+            remove
+        }
+    }
+
+    private fun ParsedLine.hasBody(): Boolean =
+        (main.text.isNotBlank() || background.text.isNotBlank()) && voiceMarker() == null
+
+    private fun ParsedLine.voiceMarker(): String? {
+        val text = main.text.trimLyricSpace()
+        if ((!text.endsWith(':') && !text.endsWith('：')) || background.text.isNotBlank()) return null
+        return text.dropLast(1).trimLyricSpace().takeIf { it.isNotEmpty() }
+    }
+
+    private fun uniformTiming(tokens: List<ParsedToken>): Boolean {
+        if (tokens.size < 2) return false
+        val duration = tokens.first().end - tokens.first().begin
+        if (duration <= 0) return false
+        var next = tokens.first().begin
+        for (token in tokens) {
+            if (token.text.isBlank() || token.begin != next || token.end - token.begin != duration) return false
+            next = token.end
+        }
+        return true
+    }
 }

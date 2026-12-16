@@ -13,6 +13,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -43,40 +44,63 @@ internal class QqLyricClient(private val client: OkHttpClient) {
         songs.mapNotNull { element -> (element as? JsonObject)?.let(::toHit) }
     }
 
-    suspend fun lyric(hit: LyricSearchHit): QqLyricPayload = stage("lyric") {
-        val songId = hit.platformId.toLongOrNull()
-            ?: throw DirectLyricFailure("qq", "lyric", DirectLyricFailure.Kind.Business, "候选缺少数字歌曲标识")
-        val data = call("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", lyricParam(hit, songId, qrc = true))
+    suspend fun lyric(hit: LyricSearchHit, qrc: Boolean = true): QqLyricPayload = stage("lyric") {
+        val data = lyricData(hit.secondaryId, qrc, hit)
         val main = decryptOrNull(data.jsonStringValue("lyric"))
-        val wordTimed = data.jsonIntValue("qrc_t") != 0
-        var qrc: String? = null
-        var lrc: String? = null
-        if (main != null) {
-            if (wordTimed) qrc = main else lrc = main
-        }
-        if (qrc != null && lrc == null) {
-            // 次级请求只为补一份逐行文本；失败不影响主结果。
-            val second = try {
-                call("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", lyricParam(hit, songId, qrc = false))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-            lrc = decryptOrNull(second?.jsonStringValue("lyric"))
-        }
+        val wordTimed = qrc && (data.jsonLongValue("qrc_t") ?: data.jsonLongValue("qrc") ?: 0L) > 0L
         QqLyricPayload(
-            qrc = qrc?.takeUnless { it.isBlank() },
-            lrc = lrc?.takeUnless { it.isBlank() },
+            qrc = main?.takeIf { wordTimed && it.isNotBlank() },
+            lrc = main?.takeIf { !wordTimed && it.isNotBlank() },
+            startTs = data.jsonLongValue("startTs"),
             translation = decryptOrNull(data.jsonStringValue("trans"))?.takeUnless { it.isBlank() },
             romanization = decryptOrNull(data.jsonStringValue("roma"))?.takeUnless { it.isBlank() },
         )
     }
 
+    /** 仅在服务端 QRC 没有起唱时间时补取；不解密或替换服务端正文。 */
+    suspend fun startTime(mid: String): Long? = stage("lyric") {
+        lyricData(mid, qrc = true).jsonLongValue("startTs")
+    }
+
+    private suspend fun lyricData(mid: String, qrc: Boolean, hit: LyricSearchHit? = null): JsonObject {
+        val param = buildJsonObject {
+            if (mid.isNotBlank()) {
+                put("format", "json")
+                put("songMID", mid)
+                put("interval", 0)
+                put("cv", 1873)
+                put("type", -1)
+            } else {
+                // 旧手选记录只有数字 ID，不能换成按歌名重新匹配的另一份录音。
+                val songId = hit?.platformId?.toLongOrNull()
+                    ?: throw DirectLyricFailure("qq", "lyric", DirectLyricFailure.Kind.Business, "候选缺少歌曲标识")
+                put("songID", songId)
+                put("songName", base64(hit.name))
+                put("singerName", base64(hit.artist))
+                put("albumName", base64(hit.album))
+                put("interval", hit.durationMs / 1000)
+                put("cv", 2111)
+                put("type", 0)
+            }
+            put("crypt", 1)
+            put("ct", 19)
+            put("lrc_t", 0)
+            put("qrc", if (qrc) 1 else 0)
+            put("qrc_t", 0)
+            put("trans", 1)
+            put("trans_t", 0)
+            put("roma", 1)
+            put("roma_t", 0)
+        }
+        return call("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", param)
+    }
+
     private suspend fun call(module: String, method: String, param: JsonObject): JsonObject {
+        val byMid = "songMID" in param
+        val requestKey = if (byMid) "req" else "req_0"
         val body = buildJsonObject {
-            put("comm", COMM)
-            put("req_0", buildJsonObject {
+            put("comm", if (byMid) MID_COMM else COMM)
+            put(requestKey, buildJsonObject {
                 put("module", module)
                 put("method", method)
                 put("param", param)
@@ -84,10 +108,12 @@ internal class QqLyricClient(private val client: OkHttpClient) {
         }.toString()
         val request = Request.Builder()
             .url(MUSICU)
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", if (byMid) MID_USER_AGENT else USER_AGENT)
             .header("Referer", REFERER)
             .header("Accept", "application/json")
-            .header("Cookie", ANONYMOUS_COOKIE)
+            .apply {
+                if (byMid) header("Accept-Language", "zh-CN") else header("Cookie", ANONYMOUS_COOKIE)
+            }
             .post(body.toRequestBody(JSON_MEDIA_TYPE))
             .build()
         val payload = client.responseText(request)
@@ -107,32 +133,13 @@ internal class QqLyricClient(private val client: OkHttpClient) {
         if (root.jsonIntValue("code") != 0) {
             throw DirectLyricFailure("qq", "call", DirectLyricFailure.Kind.Business, "外层业务码非零")
         }
-        val result = root["req_0"] as? JsonObject
+        val result = root[requestKey] as? JsonObject
             ?: throw DirectLyricFailure("qq", "call", DirectLyricFailure.Kind.Business, "缺少业务段")
         if (result.jsonIntValue("code") != 0) {
             throw DirectLyricFailure("qq", "call", DirectLyricFailure.Kind.Business, "业务码非零")
         }
         return result["data"] as? JsonObject
             ?: throw DirectLyricFailure("qq", "call", DirectLyricFailure.Kind.Business, "缺少业务数据")
-    }
-
-    private fun lyricParam(hit: LyricSearchHit, songId: Long, qrc: Boolean): JsonObject = buildJsonObject {
-        put("songID", songId)
-        put("songName", base64(hit.name))
-        put("singerName", base64(hit.artist))
-        put("albumName", base64(hit.album))
-        put("interval", hit.durationMs / 1000)
-        put("crypt", 1)
-        put("ct", 19)
-        put("cv", 2111)
-        put("type", 0)
-        put("lrc_t", 0)
-        put("qrc", if (qrc) 1 else 0)
-        put("qrc_t", 0)
-        put("trans", 1)
-        put("trans_t", 0)
-        put("roma", 1)
-        put("roma_t", 0)
     }
 
     private fun toHit(song: JsonObject): LyricSearchHit? {
@@ -186,6 +193,8 @@ internal class QqLyricClient(private val client: OkHttpClient) {
         const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
         const val REFERER = "https://y.qq.com"
         const val USER_AGENT = "QQMusic 14090508(android 12)"
+        const val MID_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) KaedeMusic/2.9.0 Chrome/150.0.7871.46 Electron/43.0.0 Safari/537.36"
         const val ANONYMOUS_COOKIE = "tmeLoginType=-1;"
         const val STAGE_TIMEOUT_MS = 8_000L
         const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
@@ -213,6 +222,11 @@ internal class QqLyricClient(private val client: OkHttpClient) {
             put("nettype", "1020")
             put("v4ip", "")
         }
+        val MID_COMM = buildJsonObject {
+            for ((key, value) in COMM) {
+                if (key != "uin") put(key, value.jsonPrimitive.content)
+            }
+        }
 
         fun base64(value: String): String =
             Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
@@ -222,6 +236,7 @@ internal class QqLyricClient(private val client: OkHttpClient) {
 internal data class QqLyricPayload(
     val qrc: String?,
     val lrc: String?,
+    val startTs: Long?,
     val translation: String?,
     val romanization: String?,
 )

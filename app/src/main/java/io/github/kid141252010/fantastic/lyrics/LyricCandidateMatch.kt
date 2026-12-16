@@ -10,6 +10,7 @@ enum class LyricCandidateTag { Name, Artist, Duration }
 data class LyricCandidate(
     val platform: String,
     val platformId: String,
+    val secondaryId: String,
     val name: String,
     val artist: String,
     val album: String,
@@ -164,6 +165,7 @@ internal fun ScoredLyricCandidate.toUiCandidate(
 ): LyricCandidate = LyricCandidate(
     platform = hit.platform,
     platformId = hit.platformId,
+    secondaryId = hit.secondaryId,
     name = hit.name,
     artist = hit.artist,
     album = hit.album,

@@ -137,13 +137,15 @@ internal suspend fun selectNativeLyrics(kind: String, data: JsonObject, language
         if (candidate.stringValue("source") != source) continue
         val text = candidate.stringValue("text")?.takeUnless { it.isLyricBlank() } ?: continue
         val rawNetease = kind == "ncm" && source != "amll"
-        val rawQrc = kind == "qq" && source == "qrc"
+        val qrc = if (kind == "qq" && source == "qrc") QrcMetadata(
+            candidate.jsonLongValue("startTs") ?: data.jsonLongValue("startTs"),
+            data.stringValue("rawRomaText"), data.stringValue("rawTransText"),
+        ) else null
         try {
             val song = if (rawNetease) parseNativeTimedText(text, word = source == "yrc")
-                else parseNativeTtml(text, language, qrcBackgroundTiming = rawQrc)
+                else parseNativeTtml(text, language, qrc)
             if (song.lines.isEmpty()) continue
             if (rawNetease) applyTimedTextAnnotations(song, data)
-            if (rawQrc) applyQrcAnnotations(song, data.stringValue("rawRomaText"), data.stringValue("rawTransText"))
             return song
         } catch (e: CancellationException) {
             throw e

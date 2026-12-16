@@ -14,7 +14,7 @@ import kotlinx.serialization.json.Json
 import okio.Path.Companion.toOkioPath
 
 @Serializable
-internal data class CachedLyrics(val source: String, val song: LyricSong)
+internal data class CachedLyrics(val source: String, val song: LyricSong, val qrcPolicy: Int = 0)
 
 /** Stores the complete parsed song, including the timing and annotation data used by the renderer. */
 internal class LyricsCache(context: Context) {
@@ -31,6 +31,7 @@ internal class LyricsCache(context: Context) {
                 if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
                 disk.fileSystem.read(it.data) { Json.decodeFromString<CachedLyrics>(readUtf8(size)) }
             }
+            if (cached.isQq && cached.qrcPolicy != QRC_POLICY) return@withContext null
             if (cached.song.lines.isNotEmpty()) {
                 withContext(Dispatchers.Default) { LyricTextWrapEngine.prepare(cached.song) }
                 return@withContext cached
@@ -45,7 +46,8 @@ internal class LyricsCache(context: Context) {
 
     suspend fun store(key: String, lyrics: CachedLyrics) = withContext(Dispatchers.IO) {
         if (lyrics.song.lines.isEmpty()) return@withContext
-        val data = Json.encodeToString(lyrics).encodeToByteArray()
+        val current = if (lyrics.isQq) lyrics.copy(qrcPolicy = QRC_POLICY) else lyrics
+        val data = Json.encodeToString(current).encodeToByteArray()
         if (data.size.toLong() > MAX_DOCUMENT_BYTES) return@withContext
         try {
             val editor = disk.openEditor(key) ?: return@withContext
@@ -63,6 +65,8 @@ internal class LyricsCache(context: Context) {
     }
 
     private companion object {
+        const val QRC_POLICY = 1
+        val CachedLyrics.isQq get() = source == "qq" || source == "qqDirect"
         const val MAX_BYTES = 16L * 1024 * 1024
         const val MAX_DOCUMENT_BYTES = 4L * 1024 * 1024
     }

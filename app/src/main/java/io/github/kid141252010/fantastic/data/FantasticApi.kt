@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 
 private val LYRICS_LIBRARY_BASE = "https://api-lb.1412520.xyz/".toHttpUrl()
 
-internal data class QqLyricsDocument(val endpoint: HttpUrl, val payload: String)
+internal data class QqLyricsDocument(val mid: String, val endpoint: HttpUrl, val payload: String)
 /** Fantastic catalogue/provider endpoints and the independent 1412 lyrics library. */
 class FantasticApi(private val prefs: Prefs) {
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -55,7 +55,7 @@ class FantasticApi(private val prefs: Prefs) {
     internal suspend fun qqLyrics(mid: String): QqLyricsDocument {
         val request = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
         val payload = client.responseText(request).ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
-        return QqLyricsDocument(request.url, payload)
+        return QqLyricsDocument(mid, request.url, payload)
     }
 
     /** API-LB returns raw TTML in data.lyrics; language selection happens in the parser. */

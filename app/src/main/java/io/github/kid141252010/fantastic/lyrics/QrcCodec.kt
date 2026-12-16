@@ -19,18 +19,6 @@ internal object QrcCodec {
     private val marker = Regex("\\(([^()]*)\\)")
     private val tuple = Regex("([0-9]+),([0-9]+)")
     private val cdata = Regex("<!\\[CDATA\\[([\\s\\S]*?)]]>")
-    /** QRC production rows use a synthetic, uniform word clock rather than sung timing. */
-    internal fun isUniformQrcTiming(tokens: List<ParsedToken>): Boolean {
-        if (tokens.size < 2 || tokens.any { it.text.isBlank() || it.end <= it.begin }) return false
-        val durations = tokens.map { it.end - it.begin }
-        val reference = durations.first()
-        if (reference <= 0.0) return false
-        for (index in 0 until tokens.lastIndex) {
-            if (tokens[index].end != tokens[index + 1].begin) return false
-        }
-        return durations.all { it == reference }
-    }
-
     private val tag = Regex("<[^>]*>")
 
     /** 十六进制密文 → 原文；依次尝试 zlib、原始 deflate、gzip，都失败时按明文判定。 */
@@ -59,13 +47,12 @@ internal object QrcCodec {
     }
 
     /** 原始 QRC 主歌词；逐词标记缺失时退化为逐行。 */
-    suspend fun parseMainLyrics(text: String): ParsedSong {
+    suspend fun parseMainLyrics(text: String, metadata: QrcMetadata): ParsedSong {
         val source = unwrapEnvelope(text)
         val context = currentCoroutineContext()
         val rows = ArrayList<ParsedLine>()
         val matches = qrcRow.findAll(source).iterator()
         var next = if (matches.hasNext()) matches.next() else null
-        var lastEnd = 0L
         while (next != null && rows.size < MAX_ROWS) {
             context.ensureActive()
             val row = next
@@ -103,13 +90,12 @@ internal object QrcCodec {
             val value = parts.toString().collapseLyricSpace().trimLyricSpace()
             if (value.isEmpty()) continue
             val kept = if (tokens.size > MAX_SEGMENTS) emptyList() else tokens
-            if (isUniformQrcTiming(kept)) continue
             rows.add(ParsedLine(begin, end, ParsedVoice(value, kept)))
-            lastEnd = maxOf(lastEnd, end)
         }
         rows.sortBy { it.begin }
+        metadata.applyTo(rows)
         val timing = if (rows.any { it.main.tokens.isNotEmpty() }) "Word" else "Line"
-        return ParsedSong(timing, lastEnd, rows)
+        return ParsedSong(timing, rows.maxOfOrNull { it.end } ?: 0L, rows)
     }
 
     private fun Long.valid(): Boolean = this in 0..MAX_SAFE_LYRIC_INTEGER
