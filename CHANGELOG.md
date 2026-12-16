@@ -1,5 +1,11 @@
 # 更新日志
 
+## Fantastic Android 2.12.6
+
+升级 JDK 27 构建工具链。本次为 patch，从 2.12.5 升至 2.12.6，本地版本基准增至 294。
+
+- Kotlin、Android Gradle Plugin、Gradle、NDK 及 Java/Kotlin 输出目标同步升级到当前构建基线。
+
 ## Fantastic Android 2.12.5
 
 让 HDR 歌词高光层在普通歌词稳定绘制后显示，降低后台恢复和播放器展开时错位的风险。本次为 patch，从 2.12.4 升至 2.12.5，本地版本基准增至 293。
