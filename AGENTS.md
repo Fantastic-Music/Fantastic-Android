@@ -52,7 +52,7 @@ Paths below are relative to `app/src/main/java/io/github/kid141252010/fantastic/
 
 ## Development Commands
 
-There is no Gradle wrapper. Use Gradle 9.6.0, JDK 25, and Android SDK 37 from the repository root:
+There is no Gradle wrapper. For local development, use Gradle 9.6.0, the system-drive JDK 27 selected through `JAVA_HOME`, and Android SDK 37 from the repository root:
 
 ```sh
 gradle :app:assembleFullDebug :app:assembleLiteDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni -PpingFangFile="$PINGFANG_TTC"
@@ -109,7 +109,7 @@ Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs 
 
 ## Runtime/Tooling Preferences
 
-- CI and local development use Temurin JDK 25 and Gradle 9.6.0. Kotlin is 2.4.21, AGP is 9.4.1, compile/target SDK is 37, minimum SDK is 31, and Java/Kotlin output targets 25.
+- CI uses Temurin JDK 25 and Gradle 9.6.0; local development uses the system-drive JDK 27 through `JAVA_HOME` and Gradle 9.6.0. Kotlin is 2.4.21, AGP is 9.4.1, compile/target SDK is 37, and minimum SDK is 31. The requested Java/Kotlin output target is 27; `app/build.gradle.kts` still configures 25 and was not changed in this documentation-only update.
 - Android builds and runtime require only the Android and Gradle toolchain.
 - Keep downloaded tools, temporary build setup, and diagnostic artifacts under ignored `.work/`. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
 
