@@ -30,8 +30,8 @@ internal class LyricHdr {
     }
 
     companion object {
-        const val HIGHLIGHT = 1.5f
-        const val GLOW = 1.8f
+        const val HIGHLIGHT = 1.8f
+        const val GLOW = 1.95f
         val linear = ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB)
         val white = Color.pack(HIGHLIGHT, HIGHLIGHT, HIGHLIGHT, 1f, linear)
         fun shadow(alpha: Float) = Color.pack(GLOW, GLOW, GLOW, alpha, linear)
