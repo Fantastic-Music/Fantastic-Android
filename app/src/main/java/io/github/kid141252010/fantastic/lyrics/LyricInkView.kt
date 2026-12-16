@@ -319,6 +319,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var backingEnterTravel = -1f
     private var backingExitTravel = 0f
     private var backingExitFadeTravel = 0f
+    private var backingExitFollowsMove = false
     private var fixedBackingSlot = false
     private var foregroundPivotX = 0f
     private var foregroundPivotY = 0f
@@ -681,6 +682,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     }
                 }
                 if (exiting && backingHeightDuration > 0L) fixedBackingSlot = true
+                if (exiting) backingExitFollowsMove = true
             }
             if (drawing && !backingTargetVisible && backingHeightDuration > 0L && focusTop >= 0) {
                 // Only an upper voice leaves the viewport with the group's top edge.
@@ -860,6 +862,7 @@ internal class LyricInkView(context: Context) : View(context) {
         backingPlaybackElapsed = -1L
         backingEnterTravel = -1f
         backingExitTravel = 0f
+        backingExitFollowsMove = false
         backingExitFadeTravel = 0f
         fixedBackingSlot = false
         backingHeightDuration = when {
@@ -886,12 +889,14 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun backingProgress(now: Long, duration: Long): Float {
         if (backingEnterTravel >= 0f) return backingEnterTravel
+        if (backingExitFollowsMove) return backingExitTravel
         return maxOf(backingExitTravel, LyricMotion.line.getInterpolation(LyricMotion.fraction(backingElapsed(now), duration)))
     }
 
     private fun backingFadeProgress(now: Long): Float {
         if (backingHeightDuration == 0L) return 1f
         if (backingTargetVisible) return backingProgress(now, LyricMotion.backingEnterMs)
+        if (backingExitFollowsMove) return backingExitFadeTravel
         val fade = LyricMotion.retirement.getInterpolation(
             LyricMotion.fraction(backingElapsed(now), LyricMotion.backingExitAlphaMs))
         return maxOf(fade, backingExitFadeTravel)
@@ -932,10 +937,11 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun updateBackingMotion(now: Long) {
         if (backingHeightDuration == 0L || backingEnterTravel >= 0f) return
-        val duration = if (backingTargetVisible) backingHeightDuration
-            else maxOf(backingHeightDuration, LyricMotion.backingExitAlphaMs)
-        if (backingExitTravel >= 1f || backingElapsed(now) >= duration) {
+        val finished = if (backingExitFollowsMove) backingExitTravel >= 1f
+            else backingElapsed(now) >= maxOf(backingHeightDuration, LyricMotion.backingExitAlphaMs)
+        if (finished) {
             backingHeightDuration = 0L
+            backingExitFollowsMove = false
             fixedBackingSlot = false
             setBackgroundVisible(backingTargetVisible)
             requestLayout()
