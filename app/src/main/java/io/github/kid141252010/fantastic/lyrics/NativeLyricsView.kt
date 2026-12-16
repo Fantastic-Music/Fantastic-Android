@@ -86,7 +86,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             updateHdr()
         }
 
-    private var hdrStableSince = 0L
     private var hdrStableFrames = 0
     private var hdrLastStableFrame = 0L
     private var hdrNeedsStabilization = true
@@ -101,7 +100,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         !returnMovePending
 
     private fun resetHdrStability() {
-        hdrStableSince = 0L
         hdrStableFrames = 0
         hdrLastStableFrame = 0L
     }
@@ -140,12 +138,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         if (hdrUnavailable) return
         val now = SystemClock.uptimeMillis()
-        if (hdrStableSince == 0L) hdrStableSince = now
         if (now > hdrLastStableFrame) {
             hdrLastStableFrame = now
             hdrStableFrames++
         }
-        if (hdrStableFrames >= HDR_STABLE_FRAME_COUNT && now - hdrStableSince >= HDR_STABLE_DURATION_MS) {
+        if (hdrStableFrames >= HDR_STABLE_FRAME_COUNT) {
             hdr = try {
                 LyricHdrOverlay(this)
             } catch (error: Surface.OutOfResourcesException) {
@@ -177,8 +174,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private companion object {
-        const val HDR_STABLE_FRAME_COUNT = 3
-        const val HDR_STABLE_DURATION_MS = 200L
+        const val HDR_STABLE_FRAME_COUNT = 2
     }
 
 

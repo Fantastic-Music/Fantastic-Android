@@ -55,7 +55,7 @@ internal class LyricHdrOverlay(private val list: NativeLyricsView) : ViewTreeObs
     }
 
     private companion object {
-        const val FADE_IN_DURATION_MS = 150L
+        const val FADE_IN_DURATION_MS = 80L
     }
 
     init {
