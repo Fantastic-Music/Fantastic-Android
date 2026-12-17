@@ -1222,7 +1222,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     duetRightAligned == true, available.toFloat(), minimumFill,
                     phraseMatches?.spans(rawSource, mainStart, gapEnd) ?: LyricPhraseMatcher.EMPTY_SPANS, overwide,
                     LyricTextWrapEngine.boundaries(mainText),
-                    if (readingText.isBlank()) null else LyricTextWrapEngine.boundaries(readingText).characters,
+                    { LyricTextWrapEngine.boundaries(it).characters },
                     analysis.hints, mainStart,
                 ) { start, end, rs, re, rubyStart, rubyEnd ->
                     val body = Layout.getDesiredWidth(mainLayoutText, mainSpaced.displayOffset(start),

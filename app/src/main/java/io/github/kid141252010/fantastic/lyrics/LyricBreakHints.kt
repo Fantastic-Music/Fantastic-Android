@@ -62,6 +62,8 @@ internal class LyricBreakHints private constructor(
         private val compound = Regex("(?<!$LETTER)$LETTER++(?:[$HYPHENS]$LETTER++)++")
         val EMPTY = LyricBreakHints(ByteArray(0), emptyList())
 
+        fun hasHyphen(text: String): Boolean = text.any { it in HYPHENS }
+
         fun analyze(source: String): LyricBreakHints {
             var kinds: ByteArray? = null
             var hyphen = false

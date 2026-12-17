@@ -102,6 +102,55 @@ internal object LyricSpanFragments {
         return result
     }
 
+    /** Return offsets into the actual reading, preserving its whitespace on the aligned side. */
+    private fun readingCuts(
+        text: String, reading: String, right: Boolean, visible: IntArray, counts: IntArray, size: Int,
+    ): IntArray {
+        val cuts = IntArray(size)
+        if (text == reading) {
+            for (index in 0 until size) cuts[index] = visible[counts[index] - 1]
+            return cuts
+        }
+        if (text.trim() == reading.trim()) {
+            // The two bands may have different leading/trailing spaces, but identical glyphs.
+            val shift = reading.indexOfFirst { !it.isWhitespace() } - text.indexOfFirst { !it.isWhitespace() }
+            for (index in 0 until size - 1) cuts[index] = visible[counts[index] - 1] + shift
+            cuts[size - 1] = reading.length
+            return cuts
+        }
+
+        // Proportion applies to whole words only. Leave a word for each remaining piece
+        // when possible; a reading with no internal space belongs entirely to piece one.
+        var words = 0
+        var inWord = false
+        for (char in reading) {
+            val visibleChar = !Character.isWhitespace(char)
+            if (visibleChar && !inWord) words++
+            inWord = visibleChar
+        }
+        if (words == 1) {
+            cuts.fill(reading.length)
+            return cuts
+        }
+        var cursor = 0
+        var used = 0
+        for (index in 0 until size) {
+            val target = projected(counts[index], words, visible.size)
+            val next = minOf(used + 1, words)
+            val takeThrough = target.coerceIn(next, maxOf(next, words - (size - index - 1)))
+            while (used < takeThrough) {
+                while (cursor < reading.length && Character.isWhitespace(reading[cursor])) cursor++
+                while (cursor < reading.length && !Character.isWhitespace(reading[cursor])) cursor++
+                used++
+            }
+            if (!right) while (cursor < reading.length && Character.isWhitespace(reading[cursor])) cursor++
+            cuts[index] = if (used == words) reading.length else cursor
+        }
+        return cuts
+    }
+
+    private fun projected(count: Int, size: Int, total: Int) = ((count.toLong() * size + total / 2) / total).toInt()
+
     /**
      * Only over-wide Chinese spans acquire per-character reading columns. Other scripts keep
      * contiguous runs for shaping; their visual line cuts are not language or timing boundaries.
@@ -109,7 +158,7 @@ internal object LyricSpanFragments {
     fun split(
         text: String, reading: String, rubyCount: Int, language: String, right: Boolean,
         available: Float, minimumFill: Float, phrases: IntArray, overwide: Boolean,
-        analysis: LyricLineBreakPlanner.Boundaries, readingChars: IntArray?,
+        analysis: LyricLineBreakPlanner.Boundaries, characters: (String) -> IntArray,
         sourceHints: LyricBreakHints, sourceStart: Int,
         measure: (start: Int, end: Int, readingStart: Int, readingEnd: Int, rubyStart: Int, rubyEnd: Int) -> Float,
     ): List<LyricSpanPart> {
@@ -122,19 +171,39 @@ internal object LyricSpanFragments {
             val index = visible.binarySearch(offset)
             return if (index >= 0) index + 1 else -index - 1
         }
-        fun projected(count: Int, size: Int) = ((count.toLong() * size + visible.size / 2) / visible.size).toInt()
+        fun rubyAt(count: Int) = projected(count, rubyCount, visible.size)
+        val greedy = overwide && !chinese && !LyricBreakHints.hasHyphen(text)
+        val readingChars = if (!chinese && !greedy && reading.isNotBlank()) characters(reading) else null
         fun readingAt(count: Int): Int = when {
-            count == 0 -> 0
+            greedy || count == 0 -> 0
             syllables != null -> syllables[count - 1]
-            readingChars != null -> readingChars[projected(count, readingChars.lastIndex)]
+            readingChars != null -> readingChars[projected(count, readingChars.lastIndex, visible.size)]
             else -> 0
         }
         // A chain or pause can straddle provider span boundaries. The outer planner sees every seam.
         val rows = if (chinese || !overwide) null else {
-            LyricLineBreakPlanner.fragmentEnds(text, analysis, available, minimumFill, phrases) { start, end ->
+            LyricLineBreakPlanner.fragmentEnds(text, analysis, available, minimumFill, phrases, greedy) { start, end ->
                 val a = countAt(start)
                 val b = countAt(end)
-                measure(start, end, readingAt(a), readingAt(b), projected(a, rubyCount), projected(b, rubyCount))
+                val from = if (a == 0) 0 else visible[a - 1]
+                val to = if (b == 0) 0 else visible[b - 1]
+                if (to == from) 0f else measure(from, to, readingAt(a), readingAt(b), rubyAt(a), rubyAt(b))
+            }
+        }
+        if (greedy && rows != null) {
+            // Consume only the farthest legal cuts: do not offer internal punctuation again
+            // to the outer planner. A space-only cut may coincide with the preceding glyph.
+            var size = 0
+            for (end in rows) {
+                val count = countAt(end)
+                if (count > 0 && (size == 0 || rows[size - 1] < count)) rows[size++] = count
+            }
+            if (size < 2) return emptyList()
+            val readingEnds = if (reading.isBlank()) null else readingCuts(text, reading, right, visible, rows, size)
+            return List(size) { index ->
+                val count = rows[index]
+                LyricSpanPart(visible[count - 1], readingEnds?.get(index) ?: 0, rubyAt(count),
+                    if (index == 0) 0 else rows[index - 1], visible.size)
             }
         }
         val parts = ArrayList<LyricSpanPart>(if (perCharacter) visible.size else 2)
@@ -151,7 +220,7 @@ internal object LyricSpanFragments {
             }
             if (!perCharacter && !rowEnd && !sourceHints.seam(sourceStart + end) && end != text.length) continue
             if (prior == 0 && end == text.length) return emptyList()
-            parts += LyricSpanPart(end, readingAt(count), projected(count, rubyCount), prior, visible.size)
+            parts += LyricSpanPart(end, readingAt(count), rubyAt(count), prior, visible.size)
             prior = count
         }
         return parts

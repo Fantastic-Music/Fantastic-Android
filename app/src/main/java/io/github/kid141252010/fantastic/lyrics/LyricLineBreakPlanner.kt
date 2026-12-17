@@ -22,6 +22,7 @@ internal object LyricLineBreakPlanner {
     /** Cuts in a shaped text run, before assembling the outer row of timed columns. */
     fun fragmentEnds(
         source: String, analysis: Boundaries, available: Float, minimumFill: Float, phraseSpans: IntArray,
+        greedy: Boolean = false,
         measure: (Int, Int) -> Float,
     ): IntArray {
         val offsets = LyricPhraseWrapPlanner.lineBreakOffsets(
@@ -30,11 +31,33 @@ internal object LyricLineBreakPlanner {
             characterBreaks = analysis.characters,
             spans = phraseSpans,
         ) { start, end -> measure(start, end) <= available }
+        if (greedy) {
+            // These offsets are local. Reuse the consumed prefix for final UTF-16 cuts.
+            var size = 0
+            var start = 0
+            while (start < offsets.lastIndex) {
+                val from = offsets[start]
+                start = farthestFit(start, offsets.lastIndex) { measure(from, offsets[it]) <= available }
+                offsets[size++] = offsets[start]
+            }
+            return offsets.copyOf(size)
+        }
         val ends = chooseEnds(offsets, available, minimumFill, analysis) { start, end ->
             measure(offsets[start], offsets[end])
         }
         for (index in ends.indices) ends[index] = offsets[ends[index]]
         return ends
+    }
+
+    private inline fun farthestFit(start: Int, limit: Int, fits: (Int) -> Boolean): Int {
+        // Even a single over-wide grapheme must advance.
+        var low = start + 1
+        var high = limit
+        while (low <= high) {
+            val end = (low + high) ushr 1
+            if (fits(end)) low = end + 1 else high = end - 1
+        }
+        return maxOf(start + 1, high)
     }
 
     fun planRows(
@@ -154,16 +177,7 @@ internal object LyricLineBreakPlanner {
         var hardEnd = last
         for (start in last - 1 downTo 0) {
             if (forced?.get(item(start + 1)) == true) hardEnd = start + 1
-            var low = start + 1
-            var high = hardEnd
-            var fit = low // Even an over-wide grapheme/atomic group must advance.
-            while (low <= high) {
-                val end = (low + high) ushr 1
-                if (measure(item(start), item(end)) <= available) {
-                    fit = end
-                    low = end + 1
-                } else high = end - 1
-            }
+            val fit = farthestFit(start, hardEnd) { measure(item(start), item(it)) <= available }
             farthest[start] = fit
             suffixLines[start] = lines(start, fit) + suffixLines[fit]
         }
