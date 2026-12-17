@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -339,18 +340,13 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         }
 
         if (loading && model == null) {
-            items(3, key = { "initial-skeleton:$it" }) {
-                Column(
-                    Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page, top = 12.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(width = 150.dp, height = 18.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        repeat(3) {
-                            Box(Modifier.size(width = 96.dp, height = 132.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
-                        }
-                    }
-                }
+            if (showBricks) {
+                item(key = "category-heading") { Md3MediaSectionHeader(stringResource(R.string.catalog_discovery_category_heading)) }
+                items(3, key = { "category-skeleton:$it" }) { CategoryBrickSkeletonRow() }
+            } else if (area == AREA_CHARTS && chartKind == "songs") {
+                items(8, key = { "chart-song-skeleton:$it" }) { DiscoveryChartSongSkeleton() }
+            } else {
+                items(3, key = { "discovery-shelf-skeleton:$it" }) { DiscoveryShelfSkeleton() }
             }
         } else if (error != null && model == null) {
             item(key = "error") {
@@ -549,6 +545,66 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                 onDismiss = dismissMenu,
             )
         }
+    }
+}
+
+@Composable
+private fun CategoryBrickSkeletonRow() {
+    Row(
+        Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        repeat(2) {
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    .background(MaterialTheme.colorScheme.surfaceVariant))
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp).fillMaxWidth(0.72f).height(14.dp)
+                    .clip(RoundedCornerShape(7.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryShelfSkeleton() {
+    Column(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+        Box(Modifier.fillMaxWidth().padding(start = Dimens.Page, end = Dimens.Page, bottom = 8.dp)
+            .height(24.dp).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+        LazyRow(contentPadding = PaddingValues(horizontal = Dimens.Page), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(3) {
+                Column(Modifier.width(152.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(152.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+                    Box(Modifier.fillMaxWidth(0.72f).height(16.dp).clip(RoundedCornerShape(7.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant))
+                    Box(Modifier.fillMaxWidth(0.5f).height(16.dp).clip(RoundedCornerShape(7.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant))
+                    Box(Modifier.fillMaxWidth(0.8f).height(12.dp).clip(RoundedCornerShape(7.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant))
+                    Box(Modifier.fillMaxWidth(0.46f).height(12.dp).clip(RoundedCornerShape(7.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryChartSongSkeleton() {
+    Row(Modifier.fillMaxWidth().height(58.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.width(16.dp))
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.surfaceVariant))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.width(32.dp).height(16.dp).clip(RoundedCornerShape(7.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.fillMaxWidth(0.72f).height(16.dp).clip(RoundedCornerShape(7.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant))
+            Box(Modifier.fillMaxWidth(0.48f).height(12.dp).clip(RoundedCornerShape(7.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant))
+        }
+        Spacer(Modifier.size(28.dp))
     }
 }
 

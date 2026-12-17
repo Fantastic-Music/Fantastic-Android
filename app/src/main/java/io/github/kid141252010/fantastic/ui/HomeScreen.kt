@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.padding
@@ -316,7 +317,10 @@ private fun ProviderRecommendationSection(
 
         FeedHeading(AppText.get(R.string.home_recommended_songs))
         when {
-            feed.loading && !feed.loaded -> RecommendationSongSkeletonRow()
+            feed.loading && !feed.loaded -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columnWidth = (maxWidth - Dimens.Page * 2 - 52.dp).coerceIn(224.dp, 360.dp)
+                RecommendationSongSkeletonRow(columnWidth)
+            }
             songs.isNotEmpty() -> {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val columnWidth = (maxWidth - Dimens.Page * 2 - 52.dp).coerceIn(224.dp, 360.dp)
@@ -351,25 +355,26 @@ private fun RecommendationCardSkeletonRow() {
         items(3, key = { "recommendation-card-skeleton:$it" }) {
             Column(Modifier.width(168.dp)) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)))
-                Box(Modifier.fillMaxWidth(0.72f).padding(top = 10.dp).height(14.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
-                Box(Modifier.fillMaxWidth(0.48f).padding(top = 6.dp).height(12.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
+                Box(Modifier.fillMaxWidth(0.72f).padding(top = 8.dp).height(16.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
+                Box(Modifier.fillMaxWidth(0.48f).padding(top = 2.dp).height(13.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
             }
         }
     }
 }
 
 @Composable
-private fun RecommendationSongSkeletonRow() {
+private fun RecommendationSongSkeletonRow(columnWidth: Dp) {
     LazyRow(contentPadding = PaddingValues(horizontal = Dimens.Page), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(3, key = { "recommendation-song-skeleton:$it" }) {
-            Column(Modifier.width(224.dp)) {
+            Column(Modifier.width(columnWidth)) {
                 repeat(4) { index ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp)))
-                        Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.fillMaxWidth(if (index % 2 == 0) 0.78f else 0.62f).height(13.dp)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        .amListDivider(AmSongRowStyle.Shelf, enabled = index > 0), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(5.dp)))
+                        Column(Modifier.weight(1f).padding(start = 16.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.fillMaxWidth(if (index % 2 == 0) 0.78f else 0.62f).height(16.dp)
                                 .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
-                            Box(Modifier.fillMaxWidth(0.46f).height(11.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
+                            Box(Modifier.fillMaxWidth(0.46f).height(12.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)))
                         }
                     }
                 }

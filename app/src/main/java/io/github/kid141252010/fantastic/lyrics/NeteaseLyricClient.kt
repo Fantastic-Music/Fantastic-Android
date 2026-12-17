@@ -14,11 +14,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** 网易云直连歌词：检索候选与取词。全程匿名，不带登录态。 */
-internal class NeteaseLyricClient(private val client: OkHttpClient) {
+/** 网易云直连歌词：使用移动端请求头和当前设备环境，登录时附带账号会话 Cookie。 */
+internal class NeteaseLyricClient(
+    private val client: OkHttpClient,
+    private val userAgent: String,
+    private val requestCookieHeader: (HttpUrl) -> String?,
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun search(keyword: String, limit: Int = 20): List<LyricSearchHit> = stage("search") {
@@ -62,12 +68,14 @@ internal class NeteaseLyricClient(private val client: OkHttpClient) {
             param.forEach { (key, value) -> put(key, value) }
             put("header", "{}")
         }.toString()
+        val url = (ORIGIN + path.replaceFirst("/api/", "/eapi/")).toHttpUrl()
+        val requestCookie = requestCookieHeader(url).orEmpty()
         val request = Request.Builder()
-            .url(ORIGIN + path.replaceFirst("/api/", "/eapi/"))
-            .header("User-Agent", USER_AGENT)
+            .url(url)
+            .header("User-Agent", userAgent)
             .header("Referer", REFERER)
             .header("Accept", "application/json")
-            .header("Cookie", cookie())
+            .header("Cookie", requestCookie)
             .post(FormBody.Builder().add("params", NeteaseEapi.encrypt(path, body)).build())
             .build()
         val bytes = client.responseBytes(request)
@@ -145,15 +153,9 @@ internal class NeteaseLyricClient(private val client: OkHttpClient) {
     private companion object {
         const val ORIGIN = "https://interface3.music.163.com"
         const val REFERER = "https://music.163.com"
-        const val USER_AGENT = "NeteaseMusic/9.6.35.261123203144(9006035);"
-        const val APP_VERSION = "9.6.35"
-        const val BUILD_VERSION = "261123203144"
-        const val VERSION_CODE = "9006035"
         const val STAGE_TIMEOUT_MS = 8_000L
         const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
-        fun cookie(): String = "os=android; osver=${android.os.Build.VERSION.RELEASE}; appver=$APP_VERSION; " +
-            "buildver=$BUILD_VERSION; versioncode=$VERSION_CODE; channel=netease"
     }
 }
 
