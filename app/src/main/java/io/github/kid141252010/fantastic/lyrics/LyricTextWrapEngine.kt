@@ -8,13 +8,11 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.util.LruCache
 import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.Boundaries
-import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.Column
-import io.github.kid141252010.fantastic.lyrics.LyricLineBreakPlanner.RowRange
 import java.util.Locale
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Prefer source spaces and phrases within the greedy line budget, without balancing row lengths. */
+/** Prefer punctuation, spaces and phrases within the greedy line budget. */
 internal object LyricTextWrapEngine {
 
     // UTF-16-sized units: bounded text/offset storage, independent of width, font and playback frames.
@@ -83,21 +81,10 @@ internal object LyricTextWrapEngine {
             output.append(text, display(end), display(separatorEnd))
         }
         if (!insertedWrap) return text
-        // Explicit user phrases may require more rows than the unconstrained SIMPLE layout.
-        // Retain the old line-budget safeguard when no custom phrase applies.
-        return if (phraseSpans.isNotEmpty() || lineCount(output, paint, width) <= lineCount(text, paint, width)) output else text
+        // Protected phrases and single-hyphen compounds may require an extra row.
+        return if (phraseSpans.isNotEmpty() || boundaries(source).hints.compounds.isNotEmpty() ||
+            lineCount(output, paint, width) <= lineCount(text, paint, width)) output else text
     }
-
-    /** Timed/ruby columns use the same production planner exercised by JVM unit tests. */
-    fun planRows(
-        columns: List<Column>,
-        available: Float,
-        source: String,
-        minimumFill: Float,
-        phraseSpans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
-    ): List<RowRange> = LyricLineBreakPlanner.planRows(
-        columns, available, source, minimumFill, boundaries(source), phraseSpans,
-    )
 
     private fun appendParagraph(
         output: SpannableStringBuilder,
@@ -113,34 +100,23 @@ internal object LyricTextWrapEngine {
             output.append(text, display(0), display(source.length))
             return false
         }
-        val analysis = boundaries(source)
-        val offsets = LyricPhraseWrapPlanner.lineBreakOffsets(
-            source = source,
-            naturalBreaks = analysis.lines,
-            characterBreaks = analysis.characters,
-            spans = phraseSpans,
-        ) { start, end -> desiredWidth(text, paint, display(start), display(end)) <= available }
-        val rowEnds = LyricLineBreakPlanner.chooseEnds(
-            offsets = offsets,
-            available = available,
-            minimumFill = minimumFill,
-            analysis = analysis,
-            measure = { start, end -> desiredWidth(text, paint, display(offsets[start]), display(offsets[end])) },
-        )
+        val rowEnds = LyricLineBreakPlanner.fragmentEnds(source, boundaries(source), available, minimumFill, phraseSpans) { start, end ->
+            desiredWidth(text, paint, display(start), display(end))
+        }
         var start = 0
         for ((row, end) in rowEnds.withIndex()) {
-            output.append(text, display(offsets[start]), display(offsets[end]))
+            output.append(text, display(start), display(end))
             if (row < rowEnds.lastIndex) output.append('\n')
             start = end
         }
         return rowEnds.size > 1
     }
 
-
-    private fun boundaries(source: String): Boundaries {
+    fun boundaries(source: String): Boundaries {
         boundaryCache.get(source)?.let { return it }
         val characters = offsets(BreakIterator.getCharacterInstance(Locale.ROOT), source)
-        val lines = offsets(BreakIterator.getLineInstance(Locale.ROOT), source)
+        val hints = LyricBreakHints.analyze(source)
+        val lines = hints.lineOffsets(source, offsets(BreakIterator.getLineInstance(Locale.ROOT), source), characters)
         val wordBreaks = BooleanArray(source.length + 1) { true }
         val words = BreakIterator.getWordInstance(Locale.ROOT).apply { setText(source) }
         var start = words.first()
@@ -156,7 +132,7 @@ internal object LyricTextWrapEngine {
             preferred.fill(false, phrases[index] + 1, phrases[index + 1])
         }
         val result = Boundaries(
-            lines, characters, wordBreaks, preferred, spaceBreaks(source, lines),
+            lines, characters, wordBreaks, preferred, spaceBreaks(source, lines), hints,
         )
         boundaryCache.put(source, result)
         return result

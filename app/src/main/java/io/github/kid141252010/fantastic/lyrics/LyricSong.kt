@@ -65,6 +65,7 @@ internal data class LyricToken(
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
     val ruby: List<LyricRubySegment> = emptyList(),
+    val language: String = "",
 ) {
     val isTimed: Boolean get() = begin != 0L || end != 0L
 }
