@@ -1488,7 +1488,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
 
     private suspend fun adapter(): DetailPage = when (target.kind) {
         "song" -> {
-            val qqSong = if (target.source == Source.QQ) qq("song") else null
+            val qqSong = if (target.source == Source.QQ) app.qq.song(target.id) else null
             val info = if (qqSong == null) app.netease.song(target.id)
                 else NeteaseSongInfo(json.decodeFromJsonElement<NeteaseSong>(qqSong), qqSong["meta"])
             val song = info.song
@@ -1512,7 +1512,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
         }
         "album" -> {
             val expectedRevision = app.library.snapshot.value.albumMetadataRevision(target.source, target.id)
-            val qqAlbum = if (target.source == Source.QQ) qq("album") else null
+            val qqAlbum = if (target.source == Source.QQ) app.qq.album(target.id) else null
             val neteaseAlbum = if (qqAlbum == null) app.netease.album(target.id) else null
             val album = neteaseAlbum?.album ?: json.decodeFromJsonElement<NeteaseAlbum>(qqAlbum!!.getValue("album"))
             val albumArtist = album.artists.joinToString(" / ") { it.name }
@@ -1605,15 +1605,15 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 .takeIf { it.id == artistId && it.type == "artists" }?.artworkUrl(160)
             Source.Netease -> app.netease.artist(artistId).artist.takeIf { it.mid == artistId }
                 ?.let { artwork(it.avatar.ifBlank { it.cover }) }
-            Source.QQ -> json.decodeFromJsonElement<NeteaseArtistPage>(app.qq.artist(artistId)).artist
+            Source.QQ -> json.decodeFromJsonElement<NeteaseArtistPage>(app.qq.artistInfo(artistId)).artist
                 .takeIf { it.mid == artistId }?.let { artwork(it.avatar.ifBlank { it.cover }) }
         }
     }
 
     private suspend fun artist(): NeteaseArtistPage = if (target.source == Source.Netease) app.netease.artist(target.id)
-        else json.decodeFromJsonElement(qq("artist"))
+        else json.decodeFromJsonElement(app.qq.artist(target.id))
     private suspend fun artistSongs(offset: Int, limit: Int): NeteaseSongPage = if (target.source == Source.Netease)
-        app.netease.artistSongs(target.id, limit, offset) else json.decodeFromJsonElement(qq("artist", "/songs?limit=$limit&offset=$offset"))
+        app.netease.artistSongs(target.id, limit, offset) else json.decodeFromJsonElement(app.qq.artistSongs(target.id, limit, offset))
     private suspend fun artistAlbums(offset: Int, limit: Int, artistId: String = target.id): NeteaseAlbumList = if (target.source == Source.Netease)
         app.netease.artistAlbums(artistId, limit, offset) else json.decodeFromJsonElement(app.qq.artistAlbums(artistId, limit, offset))
     private suspend fun playlist(offset: Int, limit: Int): NeteasePlaylistPage = if (target.source == Source.Netease)
