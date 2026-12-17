@@ -84,6 +84,13 @@ Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs 
 - 仅对本次实际交付的 APK 逐一核对应用 ID、签名、字体清单、字体文件及 SHA-256，使用 `tools/check_font_packages.py` 核对 Full 与 Lite，并给出对应路径。这些仅是交付完整性检查，不代表用户已验收；用户验收不作为助手提交、推送、合入或交付的前置条件。
 - 需要出包的任务合入 `main` 后，将签名的 Release APK 放到主仓库根目录以 `versionName` 命名的文件夹下，分别命名为 `fantastic-<版本>-full.apk`、`fantastic-<版本>-lite.apk`。仅在用户明确要求配套 Debug APK 时，才将对应的 `fantastic-<版本>-debug-full.apk`、`fantastic-<版本>-debug-lite.apk` 放入同一目录。该目录仅存放交付产物，编译与核验仍在 `.work/` 中进行，不覆盖旧版本。
 
+### 合入后的任务分支与工作树清理
+
+- 用户明确批准合入且合入已完成后，若已核对 `origin/main`、本地 `main`、实际 Debug 同步提交和交付回执均指向预期集成结果，可清理本次任务的本地任务分支、集成分支和对应工作树。
+- squash 合入会使原任务提交通常不成为 `main` 的祖先；这不阻止清理。清理前必须以集成提交的父提交、完整任务差异、稳定 patch-id（单提交时）或逐文件变更核对（多提交或有冲突时）确认改动已由集成提交承载，并保留交付／QA 回执。
+- 分支删除成功不是合入证据。必须先完成上述来源与结果核对，再删除分支和注销工作树；不强制删除仍有未提交改动、未跟踪用户文件、无法确认来源的目录或远端分支。
+- 用户明确要求清理时，可删除已确认完成合入的本地任务分支及其集成分支；远端任务分支另行按用户明确授权处理。与其他任务、实际 Debug、历史 APK、私有字体和 QA 证据无关的资源不得清理。
+
 ## Code Conventions & Common Patterns
 
 - Follow Kotlin official style (`kotlin.code.style=official`): four-space indentation, `PascalCase` types/composables, and `camelCase` functions/properties. User-visible strings and existing comments are predominantly Chinese.
