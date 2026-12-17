@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 /** Paints one actual wrapped row, then masks its glyphs AND glow together as in the APK. */
 internal class LyricInkView(context: Context) : View(context) {
     /** Playback and mask-clock progress belong to the logical row, not a recycled View. */
-    internal class SweepState {
+    internal class SweepState(tokens: List<LyricToken>) {
         var active = false
             private set
         private var startedThrough = Long.MIN_VALUE
@@ -50,6 +50,18 @@ internal class LyricInkView(context: Context) : View(context) {
         private var naturalBegin = Long.MAX_VALUE
         var naturalEnd = Long.MIN_VALUE
             private set
+        // Count source spans, not wrapped bands, glyphs, whitespace or annotation fragments.
+        private val accelerationStart = run {
+            var begin = Long.MAX_VALUE
+            var remaining = 2
+            for (index in tokens.lastIndex downTo 0) {
+                val token = tokens[index]
+                if (!token.isTimed || token.text.isBlank()) continue
+                begin = token.begin
+                if (--remaining == 0) break
+            }
+            begin
+        }
         private var completionDeadline = Long.MAX_VALUE
         private var acceleratedThrough = Long.MIN_VALUE
         private var segmentRealStart = Long.MIN_VALUE
@@ -126,11 +138,11 @@ internal class LyricInkView(context: Context) : View(context) {
         fun maskTime(time: Long): Long {
             lastRealSample = time
             var mapped = time
-            if (active && naturalEnd != Long.MIN_VALUE && completionDeadline != Long.MAX_VALUE &&
+            if (active && accelerationStart != Long.MAX_VALUE && time >= accelerationStart &&
+                naturalEnd != Long.MIN_VALUE && completionDeadline != Long.MAX_VALUE &&
                 naturalEnd > completionDeadline) {
-                // The rushed tail is as long as the overshoot it has to absorb, so its start follows the
-                // remaining time against the natural timing instead of a fixed number of trailing spans.
-                val start = maxOf(segmentRealStart, completionDeadline - (naturalEnd - completionDeadline))
+                // Keep all earlier spans and any gap before the final two spans at normal speed.
+                val start = maxOf(segmentRealStart, accelerationStart)
                 val maskStart = maxOf(segmentMaskStart, start)
                 if (time >= completionDeadline) mapped = naturalEnd
                 if (time > start && completionDeadline > start) {

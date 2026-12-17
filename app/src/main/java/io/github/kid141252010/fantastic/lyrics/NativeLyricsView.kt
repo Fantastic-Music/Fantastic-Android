@@ -56,7 +56,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var singingSlotId = id
         var retiring = false
         val blur = LyricBlurTransition()
-        val sweepState = LyricInkView.SweepState()
+        val sweepState = LyricInkView.SweepState(lyric?.main?.tokens.orEmpty())
         val move = LyricMotion.LineMove()
         var moveLayout = -1L
         var moveSnapshot = -1L
