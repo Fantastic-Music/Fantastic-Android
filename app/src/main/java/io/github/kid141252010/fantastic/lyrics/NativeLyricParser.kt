@@ -18,6 +18,7 @@ internal data class ParsedToken(
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
     val ruby: List<LyricRubySegment> = emptyList(),
+    val language: String = "",
 ) {
     val isTimed: Boolean get() = begin != 0L || end != 0L
 }
@@ -33,6 +34,7 @@ internal class ParsedVoice(
     var qrcEnd: Long? = null,
     var qrcReadingClock: QrcReadingClock? = null,
     var agentName: String = "",
+    var language: String = "",
 )
 
 internal data class QrcReadingClock(
@@ -293,7 +295,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
     val readings = normalizeContainerTokens(pronunciationTokens, rightAligned)
     if (readings.isEmpty()) return LyricVoice(
         text = text,
-        tokens = normalized.toLyricTokens(),
+        tokens = normalized.toLyricTokens(language),
         translation = translation,
         pronunciation = pronunciation.takeUnless { it.isNotEmpty() && it.collapseLyricSpace() ==
             text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() } }.orEmpty(),
@@ -310,7 +312,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
     } else null
     return LyricVoice(
         text = text,
-        tokens = (paired ?: normalized).toLyricTokens(),
+        tokens = (paired ?: normalized).toLyricTokens(language),
         translation = translation,
         pronunciation = if (paired == null) plainReading.ifEmpty { timedReading } else "",
         pronunciationLanguage = pronunciationLanguage,
@@ -318,5 +320,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
     )
 }
 
-private fun List<ParsedToken>.toLyricTokens(): List<LyricToken> =
-    map { LyricToken(it.begin, it.end, it.text, pronunciation = it.pronunciation, ruby = it.ruby) }
+private fun List<ParsedToken>.toLyricTokens(voiceLanguage: String): List<LyricToken> = map { token ->
+    LyricToken(token.begin, token.end, token.text, pronunciation = token.pronunciation, ruby = token.ruby,
+        language = if (token.text.length > 1) token.language.ifEmpty { voiceLanguage } else "")
+}

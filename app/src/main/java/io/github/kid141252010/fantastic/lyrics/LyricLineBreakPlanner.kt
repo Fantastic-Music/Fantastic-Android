@@ -13,8 +13,51 @@ internal object LyricLineBreakPlanner {
         val words: BooleanArray,
         val preferred: BooleanArray,
         val spaces: BooleanArray?,
+        val hints: LyricBreakHints = LyricBreakHints.EMPTY,
     ) {
-        val cacheUnits: Int get() = 2 * (lines.size + characters.size) + words.size + preferred.size + (spaces?.size ?: 0)
+        val cacheUnits: Int get() = 2 * (lines.size + characters.size) + words.size + preferred.size +
+            (spaces?.size ?: 0) + hints.cacheUnits
+    }
+
+    /** Cuts in a shaped text run, before assembling the outer row of timed columns. */
+    fun fragmentEnds(
+        source: String, analysis: Boundaries, available: Float, minimumFill: Float, phraseSpans: IntArray,
+        greedy: Boolean = false,
+        measure: (Int, Int) -> Float,
+    ): IntArray {
+        val offsets = LyricPhraseWrapPlanner.lineBreakOffsets(
+            source = source,
+            naturalBreaks = analysis.hints.keepCompounds(analysis.lines) { start, end -> measure(start, end) <= available },
+            characterBreaks = analysis.characters,
+            spans = phraseSpans,
+        ) { start, end -> measure(start, end) <= available }
+        if (greedy) {
+            // These offsets are local. Reuse the consumed prefix for final UTF-16 cuts.
+            var size = 0
+            var start = 0
+            while (start < offsets.lastIndex) {
+                val from = offsets[start]
+                start = farthestFit(start, offsets.lastIndex) { measure(from, offsets[it]) <= available }
+                offsets[size++] = offsets[start]
+            }
+            return offsets.copyOf(size)
+        }
+        val ends = chooseEnds(offsets, available, minimumFill, analysis) { start, end ->
+            measure(offsets[start], offsets[end])
+        }
+        for (index in ends.indices) ends[index] = offsets[ends[index]]
+        return ends
+    }
+
+    private inline fun farthestFit(start: Int, limit: Int, fits: (Int) -> Boolean): Int {
+        // Even a single over-wide grapheme must advance.
+        var low = start + 1
+        var high = limit
+        while (low <= high) {
+            val end = (low + high) ushr 1
+            if (fits(end)) low = end + 1 else high = end - 1
+        }
+        return maxOf(start + 1, high)
     }
 
     fun planRows(
@@ -37,12 +80,15 @@ internal object LyricLineBreakPlanner {
         fun measure(start: Int, end: Int): Float = widthPrefix[end] - widthPrefix[start] +
             if (end - start > 1) gapPrefix[end - 1] - gapPrefix[start] else 0f
 
+        fun runFits(from: Int, to: Int): Boolean {
+            val start = offsets.binarySearch(from)
+            val end = offsets.binarySearch(to)
+            val first = if (start >= 0) start else -start - 2
+            val last = if (end >= 0) end else -end - 1
+            return measure(first, last) <= available
+        }
         val oversizedPhrases = BooleanArray(phraseSpans.size / 2) { phrase ->
-            val start = offsets.binarySearch(phraseSpans[phrase * 2])
-            val end = offsets.binarySearch(phraseSpans[phrase * 2 + 1])
-            val first = if (start >= 0) start else (-start - 2).coerceIn(0, columns.size)
-            val last = if (end >= 0) end else (-end - 1).coerceIn(0, columns.size)
-            measure(first, last) > available
+            !runFits(phraseSpans[phrase * 2], phraseSpans[phrase * 2 + 1])
         }
         fun phraseAllowsBreak(offset: Int): Boolean {
             val phrase = LyricPhraseWrapPlanner.containingPhrase(offset, phraseSpans)
@@ -54,6 +100,10 @@ internal object LyricLineBreakPlanner {
                 (analysis.characters.binarySearch(offset) >= 0 &&
                     (analysis.lines.binarySearch(offset) >= 0 || analysis.spaces?.get(offset) == true ||
                         phraseSpans.binarySearch(offset) >= 0) && phraseAllowsBreak(offset))
+        }
+        for (word in analysis.hints.compounds) {
+            val seam = offsets.binarySearch(word.seam)
+            if (seam > 0 && runFits(word.start, word.end)) allowed[seam] = false
         }
         val forced = BooleanArray(offsets.size)
         for (index in columns.indices) {
@@ -127,16 +177,7 @@ internal object LyricLineBreakPlanner {
         var hardEnd = last
         for (start in last - 1 downTo 0) {
             if (forced?.get(item(start + 1)) == true) hardEnd = start + 1
-            var low = start + 1
-            var high = hardEnd
-            var fit = low // Even an over-wide grapheme/atomic group must advance.
-            while (low <= high) {
-                val end = (low + high) ushr 1
-                if (measure(item(start), item(end)) <= available) {
-                    fit = end
-                    low = end + 1
-                } else high = end - 1
-            }
+            val fit = farthestFit(start, hardEnd) { measure(item(start), item(it)) <= available }
             farthest[start] = fit
             suffixLines[start] = lines(start, fit) + suffixLines[fit]
         }
@@ -147,22 +188,24 @@ internal object LyricLineBreakPlanner {
         while (start < last) {
             val fit = farthest[start]
             var chosen = fit
-            if (fit != last && forced?.get(item(fit)) != true) {
+            if (fit != last && forced?.get(item(fit)) != true && !analysis.hints.chain(offsets[item(fit)])) {
                 var low = start + 1
                 var high = fit
                 while (low <= high) {
                     val end = (low + high) ushr 1
                     if (measure(item(start), item(end)) < minimumWidth) low = end + 1 else high = end - 1
                 }
-                var priority = 3
+                var priority = 4
                 for (end in fit downTo low) {
                     if (lines(start, end) + suffixLines[end] > remaining) continue
                     val offset = offsets[item(end)]
                     val candidatePriority = when {
-                        analysis.spaces?.get(offset) == true -> 0
-                        analysis.preferred[offset] -> 1
-                        analysis.words[offset] -> 2
-                        else -> 3
+                        analysis.hints.punctuation(offset) -> 0
+                        analysis.spaces?.get(offset) == true -> 1
+                        analysis.hints.chain(offset) -> 4
+                        analysis.preferred[offset] -> 2
+                        analysis.words[offset] -> 3
+                        else -> 4
                     }
                     if (candidatePriority < priority) {
                         chosen = end

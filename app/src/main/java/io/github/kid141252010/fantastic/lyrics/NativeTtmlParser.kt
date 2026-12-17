@@ -223,7 +223,7 @@ private fun TtmlElement.rubyToken(lineBegin: Long, lineEnd: Long): ParsedToken {
     }
     val begin = readings.minOfOrNull { it.begin } ?: fallbackBegin
     val end = readings.maxOfOrNull { it.end } ?: maxOf(begin, fallbackEnd)
-    return ParsedToken(begin, end, text, whitespace = text.isLyricBlank(), ruby = readings)
+    return ParsedToken(begin, end, text, whitespace = text.isLyricBlank(), ruby = readings, language = attr("lang", XML_NS))
 }
 
 private fun TtmlElement?.wordSpans(lineBegin: Long = 0L, lineEnd: Long = 0L): List<ParsedToken> {
@@ -239,7 +239,8 @@ private fun TtmlElement?.wordSpans(lineBegin: Long = 0L, lineEnd: Long = 0L): Li
                 tokens.add(child.rubyToken(lineBegin, lineEnd))
             } else if (child.ruby != "textContainer" && child.ruby != "text") {
                 val text = buildString { child.appendLyricText(this) }
-                tokens.add(ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank()))
+                tokens.add(ParsedToken(parseTime(child.attr("begin", fallback = "0")),
+                    parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank(), language = child.attr("lang", XML_NS)))
             }
         } else Unit
     }
@@ -465,7 +466,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 main.text = node.textWithoutRoles()
                 main.tokens = node.wordSpans(begin, end)
                 mainTimingNode = node
-                mainLanguage = node.attr("lang", XML_NS, replacement.metadata.language)
+                mainLanguage = node.attr("lang", XML_NS, replacement.metadata.language.ifEmpty { mainLanguage })
                 node.elements("span").firstOrNull { it.role == "x-bg" }?.let {
                     background.text = it.textWithoutRoles()
                     background.tokens = it.wordSpans(begin, end)
@@ -473,6 +474,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                     backgroundLanguage = it.attr("lang", XML_NS, mainLanguage)
                 }
             }
+            // Width-dependent fragmentation happens later, on the selected script and voice.
+            main.language = mainLanguage
+            background.language = backgroundLanguage
             background.text = unwrapBackingText(background.text)
             background.tokens = unwrapBackingTokens(background.tokens)
             background.pronunciation = unwrapBackingText(background.pronunciation)

@@ -1619,7 +1619,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (payloads.isNotEmpty() && payloads.all { it === AnnotationChange }) {
                 val row = displayed[position]
                 val view = holder.itemView as LyricInkView
-                view.bind(row.lyric, song?.timing ?: "None", row.credits, row.attribution, row.dots,
+                view.bind(row.lyric, song, row.credits, row.attribution, row.dots,
                     translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot,
                     row.sweepState)
                 updateInk(view, row, snapScaleChanges, SystemClock.uptimeMillis())
@@ -1650,7 +1650,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                     else -> dp(20f)
                 }
             }
-            view.bind(row.lyric, timing, row.credits, row.attribution, row.dots,
+            view.bind(row.lyric, song, row.credits, row.attribution, row.dots,
                 translation, showAgentNames, pronunciation, lyricFontWeight, layoutOptions.minimumFillFraction, phraseMatches, fontSnapshot,
                 row.sweepState)
             if (row.lyric != null) {
