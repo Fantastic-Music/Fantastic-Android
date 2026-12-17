@@ -23,6 +23,8 @@
     <string name="catalog_library_search_title">Search Library</string>
     <string name="catalog_library_search_message">Enter a keyword to find saved songs, artists, and albums.</string>
     <string name="catalog_search_suggestions">Search Suggestions</string>
+    <string name="catalog_search_hot_rankings">Search Hot Rankings</string>
+    <string name="catalog_search_hot_rankings_failed">Search hot rankings are unavailable. Try again.</string>
     <string name="catalog_see_all">See All</string>
     <string name="catalog_source_search_failed">%1$s search failed: %2$s</string>
     <string name="catalog_retry">Try Again</string>

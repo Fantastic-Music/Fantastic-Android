@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.JsonArray
 import okhttp3.Request
 import java.io.IOException
 import java.net.URI
@@ -43,6 +44,16 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
 
     suspend fun suggest(query: String): NeteaseSuggestions =
         get("/ncm/suggest?q=${enc(query)}", NeteaseSuggestions.serializer())
+
+    suspend fun hotSearches(): List<String> {
+        val root = getJson("/api/search/hot/detail", server = "https://music.163.com") as? JsonObject
+            ?: throw IOException(BackendText.neteaseResponseInvalid)
+        if ((root["code"] as? JsonPrimitive)?.intOrNull != 200) throw IOException(BackendText.neteaseResponseInvalid)
+        val data = root["data"] as? JsonArray ?: throw IOException(BackendText.neteaseResponseInvalid)
+        return data.mapNotNull { item ->
+            ((item as? JsonObject)?.get("searchWord") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
+        }
+    }
 
     suspend fun song(id: String): NeteaseSongInfo {
         val data = getJson("/ncm/song/${validId(id)}") as? JsonObject

@@ -31,6 +31,16 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
     data class Page(val items: List<CatalogHit>, val next: Cursor? = null)
     data class Suggestion(val title: String, val query: String? = null, val hit: CatalogHit? = null)
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    data class TrendingSearch(val query: String)
+    suspend fun trendingSearches(source: Source): List<TrendingSearch> = providerRequest(chain = 6, source = source.ordinal + 1) {
+        val searches = when (source) {
+            Source.QQ -> qq.hotSearches()
+            Source.Netease -> netease.hotSearches()
+            Source.Apple -> emptyList()
+        }
+        searches.asSequence().map(String::trim).filter(String::isNotEmpty).distinct().take(20)
+            .map(::TrendingSearch).toList()
+    }
 
     suspend fun search(source: Source, kind: Kind?, query: String, storefront: String): Page = load(Cursor(source, kind, query.trim(), 0, storefront = storefront))
 

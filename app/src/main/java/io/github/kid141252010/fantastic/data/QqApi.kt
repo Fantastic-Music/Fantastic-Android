@@ -22,6 +22,26 @@ class QqApi(private val api: FantasticApi) {
 
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
+    suspend fun hotSearches(): List<String> {
+        val payload = buildJsonObject {
+            put("comm", buildJsonObject { put("ct", 24); put("cv", 0) })
+            put("req_1", buildJsonObject {
+                put("module", "music.search.SearchCgiService")
+                put("method", "GetHotkey")
+                put("param", buildJsonObject { put("search_id", ""); put("remoteplace", "txt.yqq.center") })
+            })
+        }
+        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
+            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
+        val root = getJson(Request.Builder().url(url).header("Accept", "application/json").get().build())
+        val response = root["req_1"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
+        if ((response["ret"] as? JsonPrimitive)?.intOrNull != 0) throw IOException(BackendText.qqResponseInvalid)
+        val data = response["data"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
+        return (data["hotkey"] as? JsonArray).orEmpty().mapNotNull { item ->
+            ((item as? JsonObject)?.get("k") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
+        }
+    }
+
     suspend fun search(query: String, type: String, limit: Int = 30, offset: Int = 0): Page {
         require(type in setOf("song", "album", "artist", "playlist", "mv")) { BackendText.qqSearchKindInvalid }
         val pageSize = limit.coerceIn(1, 100)
