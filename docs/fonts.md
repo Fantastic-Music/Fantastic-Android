@@ -6,11 +6,21 @@
 
 登录、授权和 sample 解密由隔离进程内的 Kotlin Hiro 实现提供，不再需要私有认证运行库、客户端 JSON 或随包证书。Debug 和 Release 均要求显式传入 `-PprivateAppleMemoryJniDir`；该目录只能包含纯共享缓冲运输库 `libfantastic_apple_memory.so`，必须至少有 `arm64-v8a`。缺少运输层时构建停止，不退回 Binder 大数组或明文临时文件。
 
-用 Android NDK 26.3.11579264 从项目源码生成该库，再构建：
+Use the project-pinned Android NDK 28.2.13676358 to build this library from source; Gradle and CI use the same NDK version.
+
+Run from the active isolated task worktree. Choose a unique `TASK_ID`; the input directory below is a sibling under the main repository's `.work/`, not a nested `.work/` inside the worktree. Place the exact hash-verified TTC there before building.
 
 ```sh
-python tools/build_apple_memory.py --ndk "$ANDROID_NDK_HOME" --output .work/apple-memory-jni
-gradle :app:assembleFullRelease :app:assembleLiteRelease -PprivateAppleMemoryJniDir=.work/apple-memory-jni -PpingFangFile="$PINGFANG_TTC"
+TASK_ID='unique-task-id'
+PACKAGE_INPUTS="$(dirname "$PWD")/${TASK_ID}-package-inputs"
+PRIVATE_MEMORY_JNI_DIR="$PACKAGE_INPUTS/apple-memory-jni"
+PINGFANG_TTC="$PACKAGE_INPUTS/pingfang_ui_vf.ttc"
+ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+python tools/build_apple_memory.py --ndk "$ANDROID_NDK_HOME" --output "$PRIVATE_MEMORY_JNI_DIR"
+gradle :app:assembleFullRelease :app:assembleLiteRelease \
+  -PprivateAppleMemoryJniDir="$PRIVATE_MEMORY_JNI_DIR" \
+  -PpingFangFile="$PINGFANG_TTC"
 python tools/check_font_packages.py app/build/outputs/apk/full/release/app-full-release-unsigned.apk app/build/outputs/apk/lite/release/app-lite-release-unsigned.apk
 ```
 

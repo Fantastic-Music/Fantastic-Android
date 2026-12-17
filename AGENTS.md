@@ -52,17 +52,68 @@ Paths below are relative to `app/src/main/java/io/github/kid141252010/fantastic/
 
 ## Development Commands
 
-There is no Gradle wrapper. Use Gradle 9.9.1, JDK 27, and Android SDK 37 from the repository root:
+There is no Gradle wrapper. Build only from the isolated task worktree. The pinned toolchain is JDK 27, Gradle 9.9.1, Android SDK platform 37 (extension level 1), and NDK 28.2.13676358. The version source of truth is `.github/workflows/android.yml` plus `app/build.gradle.kts`; do not substitute a locally available but incompatible version.
 
-```sh
-gradle :app:assembleFullDebug :app:assembleLiteDebug -PprivateAppleMemoryJniDir=.work/apple-memory-jni -PpingFangFile="$PINGFANG_TTC"
+### 环境定位与核对
+
+- On Windows, inspect the active shell before building:
+
+```powershell
+$env:JAVA_HOME
+$env:ANDROID_HOME
+$env:ANDROID_SDK_ROOT
+$env:ANDROID_NDK_HOME
+if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+Get-Command java, gradle, sdkmanager -ErrorAction SilentlyContinue | Select-Object Name, Source
+java -version
+gradle --version
+& "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" --list_installed
 ```
 
-Debug APKs are under `app/build/outputs/apk/{full,lite}/debug/`. Set `sdk.dir` in ignored `local.properties` or configure the Android SDK through the environment; do not commit machine-specific paths.
+- `JAVA_HOME` must point to a JDK 27 installation; `gradle` on `PATH` must report 9.9.1 and use that JDK. `gradle --version` shows both. No wrapper is checked in, so the executable selected by `PATH` is the one that runs.
+- Android SDK root comes from `ANDROID_HOME` or `ANDROID_SDK_ROOT`; if neither is configured, set `sdk.dir=<absolute SDK root>` in the ignored `local.properties` in this task worktree. Install/check `platforms;android-37` and `ndk;28.2.13676358` with the SDK Manager. `ANDROID_NDK_HOME`, when used, must resolve to that exact NDK directory. `zipalign`, `apksigner`, and `aapt2` are under `<SDK root>/build-tools/<installed version>/`.
+- `python`/`python3` on `PATH` runs the repository JNI builder and APK font checker. Their sources are `tools/build_apple_memory.py` and `tools/check_font_packages.py`.
+- CI's pinned Java, Gradle, SDK/NDK install and build commands are in `.github/workflows/android.yml`. Keep absolute SDK/JDK/font/key paths in local environment or ignored files; never commit them. Stop if the selected versions do not match this section rather than attempting a build with a different JDK/Gradle pair.
+
+### 字体资产与 Full/Lite 内容
+
+- Full's 24 committed font binaries are in `app/src/full/assets/am-fonts/`; `app/src/main/assets/am-fonts/manifest.json` describes the complete 25-file pack, including the separately supplied PingFang TTC. The pack includes SF Pro UI and rounded UI, script-specific SF families, Hiragino Sans for Japanese, Apple SD Gothic Neo for Korean, Noto Nastaliq Urdu, and Roboto medium numerals. CJK selection uses PingFang SC/TC/HK (Macau uses HK). Detailed behavior and licensing are in `docs/fonts.md` and `app/src/main/assets/licenses/bundled-fonts.txt`.
+- The only accepted PingFang input is the original `PingFangUI.tahoe.26.4.1.wght.wdth.ttc` from [ACT-02/PingFangUI-VF 21.4d1e1](https://github.com/ACT-02/PingFangUI-VF/releases/tag/21.4d1e1): 70,100,384 bytes, SHA-256 `d1705d6a5e8e4c5981ec39ffd12effb7854c8bd4c20b5dba7e2db922f558e7c7`. Do not use a same-named file with different bytes, crop/rebuild the TTC, or commit the local input. `app/build.gradle.kts` defaults to `<active worktree>/.gradle/font-input/pingfang_ui_vf.ttc`; an explicit `-PpingFangFile=<absolute path>` overrides it. Keep task-specific copies under the main repository's ignored `.work/`, outside the task worktree, and pass the exact path.
+- Full embeds all manifest fonts and stages them into app-private storage on first initialization. Lite embeds the manifest/license metadata but zero font binaries; it requires a compatible font pack already prepared by Full and does not repair a missing pack from the APK. For a fresh install or missing/incompatible font store, install and open Full before switching to Lite. This APK payload rule is separate from the app-level font download/import controls documented in `docs/fonts.md`.
+- The project AGPL license does not grant third-party font redistribution rights. Preserve the existing audited font bytes and notices; do not add, replace, or redistribute fonts without checking the applicable license.
+
+### 本机 APK 打包
+
+- Always build in the task worktree; Gradle outputs stay under that worktree's `app/build/`. Put the generated JNI directory and local PingFang input in a unique sibling directory under the main repository `.work/`, not in another nested `.work/` inside the worktree.
+- Every Debug and Release variant requires `-PprivateAppleMemoryJniDir`. Build the protocol-free shared-memory transport from repository source with NDK 28.2.13676358; `tools/build_apple_memory.py` defaults to `arm64-v8a`, which the app requires. Add explicit `--abi` arguments only for other ABIs that the package is intended to carry. No prebuilt/private protocol library is an input.
+- Example PowerShell flow; replace `$taskId` with a unique task name and place the hash-verified TTC at `$pingFangTtc` before the Full build:
+
+```powershell
+$taskId = 'release-package'
+$projectRoot = (git rev-parse --show-toplevel).Trim()
+$packageInputs = Join-Path (Split-Path $projectRoot -Parent) "$taskId-package-inputs"
+$privateJni = Join-Path $packageInputs 'apple-memory-jni'
+if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+$ndk = Join-Path $env:ANDROID_HOME 'ndk\28.2.13676358'
+New-Item -ItemType Directory -Force $packageInputs | Out-Null
+$env:GITHUB_SHA = (git rev-parse HEAD).Trim()
+Remove-Item Env:GITHUB_RUN_NUMBER -ErrorAction SilentlyContinue
+python tools/build_apple_memory.py --ndk "$ndk" --output "$privateJni"
+gradle :app:assembleFullRelease :app:assembleLiteRelease `
+  "-PprivateAppleMemoryJniDir=$privateJni" `
+  "-PpingFangFile=$pingFangTtc"
+python tools/check_font_packages.py `
+  app/build/outputs/apk/full/release/app-full-release-unsigned.apk `
+  app/build/outputs/apk/lite/release/app-lite-release-unsigned.apk
+```
+
+- `-PpingFangFile` is required for Full; Lite does not need the private font input. To build Debug, use `:app:assembleFullDebug :app:assembleLiteDebug` instead. Outputs are `app/build/outputs/apk/{full,lite}/{release,debug}/`; Release Gradle outputs are unsigned. The source baseline `versionCode` is used for local builds after clearing `GITHUB_RUN_NUMBER`; set `GITHUB_SHA` to the exact source commit so the diagnostic build identity is reproducible.
+- Before signing, check both unsigned APKs with `tools/check_font_packages.py`. For Release, align each unsigned APK with the SDK's `zipalign` first, then sign the aligned result with the existing approved release-signing workflow. The release key and signing tools are not repository assets: locate them only through trusted local signing configuration and the prior delivery/QA receipt. Verify signer identity/certificate continuity before use; never put the key, password, or machine-specific signer path in Git. If the approved signer or matching receipt cannot be located, stop and ask the user instead of guessing.
+- After signing, rerun the font checker on the final Full/Lite APKs; verify each packaged JNI ABI against the generated transport, 16 KiB alignment with `zipalign`, signature/certificate with `apksigner verify --print-certs`, and package/version with `aapt2 dump badging`. The Android tools are in `<SDK root>/build-tools/<installed version>/`. Release Full and Lite must have the same production application ID, signing certificate, `versionName`, and `versionCode`; Debug uses the configured debug keystore and `.debug` application ID suffix. CI builds Debug/nightly artifacts only, not production-signed Release APKs.
 
 ### Local release APKs
 
-Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs in [Fonts and local packaging](docs/fonts.md). Align both unsigned APKs with `zipalign`, then sign them with `apksigner` and the existing release key. The certificate must match the previous release for an in-place update.
+Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs above. Align and sign only after the font/JNI inputs are verified. For an in-place update, the release certificate must match the previous release.
 
 ## 提交与 APK 交付
 
@@ -76,7 +127,7 @@ Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs 
 - `main` 与 `origin/main` 保持同步，保留正式应用 ID `io.github.kid141252010.fantastic` 和发行签名。`fix/debug-side-by-side` 不推远端、不反向合入 `main`；保留 Debug 的 `.debug` 应用 ID 后缀和现有调试签名，以便与正式版并存。两条线的功能源码保持一致，合入后核对差异只涉及 Debug 安装身份。
 - 用户明确只要求交付 Debug 包供其自行验收时，可先将指定任务提交合入本地 `fix/debug-side-by-side`；不得因打 Debug 包而将该功能合入 `main`。必须从 `.work/debug-local` 的实际 Debug 分支构建，不在任务分支临时注入 `.debug` 后缀。
 - 本机交付使用上文固定的工具链和独立构建目录。Release APK 从 `main` 构建并用既有发行密钥签署。仅在用户明确要求 Debug APK 时，从本地 Debug 分支对相应变体执行 `:app:compileFullDebugKotlin`、`:app:compileLiteDebugKotlin`（`--offline --rerun-tasks --console=plain`）和对应的离线 assemble 任务。
-- 每次正式发行同时提供同包名、同签名、同版本的 Full 完整版和 Lite 升级包。Full 构建传 `-PpingFangFile`，必须包含清单内全部字体；Lite 必须零字体。禁止提交本机苹方、私有字体或签名材料。两包均不在运行时下载字体。
+- Every release includes Full and Lite with identical production application ID, release certificate, and version. Full must receive the pinned `-PpingFangFile` input and contain all 25 manifest files; Lite contains no font binaries and is an upgrade package for a font store prepared by Full. Do not commit the local PingFang TTC, private fonts, release key, or signing material. App-level font management is separate from the APK payload; follow `docs/fonts.md`.
 - 功能、修复等需发行的任务合入 `main` 时，必须在同一次合入中更新 `app/build.gradle.kts` 的 `versionName` 和本地基准 `versionCode`，无需用户另行提醒；仅文档／日常维护任务保持版本不变。依据合入前 `main` 的版本及本次全部改动判断升级级别，不按提交数量重复升级。
 - 小版本（patch，`X.Y.Z → X.Y.(Z+1)`）：缺陷修复、小范围界面或交互调整、常规性能优化等，且不增加显著新能力。中版本（minor，`X.Y.Z → X.(Y+1).0`）：新增功能或显著扩展现有能力；混合改动取较高级别。仅文档／日常维护不升级版本；不要因普通合入自动升级主版本（major）。
 - 本地基准 `versionCode` 每次升级必须递增，并高于合入前 `main` 的基准及本地 Release、Debug 各自最近一次交付的 `versionCode`，两者不必来自同一版本。保留 `GITHUB_RUN_NUMBER` 的 CI 构建号规则，但不得低于源码基准。版本直接固化在源码，不使用临时 init 脚本覆盖。
@@ -117,9 +168,9 @@ Build `:app:assembleFullRelease` and `:app:assembleLiteRelease` with the inputs 
 
 ## Runtime/Tooling Preferences
 
-- CI and local development use JDK 27 and Gradle 9.9.1. Kotlin is 2.5.0, AGP is 9.5.3, NDK is 28.2.13676358, compile/target SDK is 37, minimum SDK is 31, and Java/Kotlin output targets 27. KSP remains independently versioned at 2.3.15.
-- Android builds and runtime require only the Android and Gradle toolchain.
-- Keep downloaded tools, temporary build setup, and diagnostic artifacts under ignored `.work/`. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets version code and `GITHUB_SHA` supplies the diagnostic build identity.
+- CI and local builds use JDK 27 and Gradle 9.9.1. Kotlin is 2.5.0, AGP is 9.5.3, NDK is 28.2.13676358, compile/target SDK is 37, minimum SDK is 31, and Java/Kotlin output targets 27. KSP remains independently versioned at 2.3.15; `.github/workflows/android.yml` is the CI toolchain reference.
+- Locate local tools through `JAVA_HOME`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, and `PATH`; use the ignored task-worktree `local.properties` only for `sdk.dir` when needed. Never copy absolute machine paths into repository documentation or tracked configuration.
+- Keep downloaded tools, temporary build setup, and diagnostic artifacts under the main repository's task-specific ignored `.work/` directory. `app/debug.keystore` is a public debug key, not a production signing secret. `GITHUB_RUN_NUMBER` sets CI version code and `GITHUB_SHA` supplies the diagnostic build identity.
 
 ## Testing & QA（验收仅由用户负责，强制）
 
