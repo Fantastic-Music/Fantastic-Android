@@ -142,7 +142,19 @@ class QqApi(private val api: FantasticApi) {
 
     private fun JsonObject.text(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
-    suspend fun song(id: String): JsonObject = getJson("/qq/song/${mid(id)}")
+suspend fun song(id: String): JsonObject {
+    val songMid = mid(id)
+    val data = official("track", "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo",
+        buildJsonObject {
+            put("ctx", 0); put("client", 1); put("ids", JsonArray(emptyList()))
+            put("types", JsonArray(listOf(JsonPrimitive(1)))); put("modify_stamp", JsonArray(emptyList()))
+            put("mids", JsonArray(listOf(JsonPrimitive(songMid)))); put("scene", 0); put("mnc", 0)
+        })
+    val track = data.arrayAt("tracks").singleOrNull()?.let { it as? JsonObject }
+        ?: throw IOException(BackendText.qqResponseInvalid)
+    if (track.text("mid") != songMid) throw IOException(BackendText.qqResponseInvalid)
+    return songSummary(track)
+}
 
     internal suspend fun songTrack(id: String): Track = json.decodeFromJsonElement<QqSong>(song(id)).toTrack()
 
@@ -195,24 +207,185 @@ class QqApi(private val api: FantasticApi) {
         return if (entries.isEmpty()) emptyList() else listOf(SongCreditSection(null, entries.toList()))
     }
 
-    suspend fun album(id: String): JsonObject = getJson("/qq/album/${mid(id)}")
+suspend fun album(id: String): JsonObject {
+    val albumMid = mid(id)
+    val detail = official("album", "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail",
+        buildJsonObject { put("albumMid", albumMid) })
+    val data = detail.objectAt("data")
+    val basic = data.objectAt("basicInfo")
+    val singerList = data.objectAt("singer").arrayAt("singerList")
+    val songPage = official("albumSongs", "music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
+        buildJsonObject { put("albumMid", albumMid); put("begin", 0); put("num", 100) })
+        .objectAt("data")
+    val tracks = songPage.arrayAt("songList").mapNotNull { (it as? JsonObject)?.get("songInfo") as? JsonObject }
+    return buildJsonObject {
+        put("album", buildJsonObject {
+            put("mid", albumMid)
+            put("name", basic.text("albumName"))
+            put("cover", "https://y.gtimg.cn/music/photo_new/T002R800x800M000$albumMid.jpg")
+            put("publishTime", dateMillis(basic.text("publishDate")))
+            put("size", songPage.long("totalNum"))
+            put("description", basic.text("desc"))
+            put("artists", JsonArray(singerList.mapNotNull { it as? JsonObject }.map(::artistCredit)))
+        })
+        put("songs", JsonArray(tracks.map(::songSummary)))
+    }
+}
 
-    internal suspend fun albumArtists(id: String): String =
-        json.decodeFromJsonElement<NeteaseAlbum>(album(id).getValue("album")).artists.joinToString(" / ") { it.name }
+internal suspend fun albumArtists(id: String): String {
+    val albumMid = mid(id)
+    val data = official("album", "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail",
+        buildJsonObject { put("albumMid", albumMid) }).objectAt("data")
+    return data.objectAt("singer").arrayAt("singerList").mapNotNull { it as? JsonObject }
+        .joinToString(" / ") { it.text("name").ifEmpty { it.text("title") } }
+}
 
-    suspend fun artist(id: String): JsonObject = getJson("/qq/artist/${mid(id)}")
-    suspend fun artistSongs(id: String, limit: Int = 50, offset: Int = 0): JsonObject =
-        getJson("/qq/artist/${mid(id)}/songs?${page(limit, offset)}")
-    suspend fun artistAlbums(id: String, limit: Int = 30, offset: Int = 0): JsonObject =
-        getJson("/qq/artist/${mid(id)}/albums?${page(limit, offset)}")
-    suspend fun artistVideos(id: String, limit: Int = 12, offset: Int = 0): JsonObject =
-        getJson("/qq/artist/${mid(id)}/mvs?${page(limit, offset)}")
-    suspend fun playlist(id: String, limit: Int = 100, offset: Int = 0): JsonObject =
-        getJson("/qq/playlist/${mid(id)}?${page(limit, offset)}")
-    suspend fun musicVideo(id: String): JsonObject = getJson("/qq/mv/${mid(id)}")
-    fun playUrl(id: String, quality: String): String = api.qqPlayUrl(mid(id), quality)
-    fun downloadUrl(id: String, quality: String): String = api.url("/qq/song/${mid(id)}/download?quality=${enc(quality)}")
+suspend fun artistInfo(id: String): JsonObject {
+    val singerMid = mid(id)
+    val header = official("singer", "music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
+        buildJsonObject { put("SingerMid", singerMid) }).objectAt("data")
+    val info = header.objectAt("Info")
+    val base = info.objectAt("BaseInfo")
+    val detail = info.objectAt("Singer")
+    return buildJsonObject {
+        put("artist", buildJsonObject {
+            put("mid", singerMid)
+            put("name", base.text("Name"))
+            put("avatar", base.text("Avatar").replaceFirst("http://", "https://"))
+            put("cover", base.text("BackgroundImage").replaceFirst("http://", "https://"))
+            put("briefDesc", detail.text("Desc"))
+            put("description", detail.text("Desc"))
+            put("transNames", JsonArray(emptyList()))
+        })
+    }
+}
 
+suspend fun artist(id: String): JsonObject {
+    val singerMid = mid(id)
+    val profile = artistInfo(singerMid).objectAt("artist")
+    val songs = artistSongs(singerMid, 50, 0)
+    val albums = artistAlbums(singerMid, 30, 0)
+    return buildJsonObject {
+        put("artist", buildJsonObject {
+            profile.forEach { (key, value) -> put(key, value) }
+            put("musicSize", songs.long("total"))
+            put("albumSize", albums.long("total"))
+            put("mvSize", 0)
+        })
+        put("songs", songs.arrayAt("songs"))
+        put("totalSongs", songs.long("total"))
+        put("moreSongs", songs.bool("more"))
+        put("albums", albums.arrayAt("albums"))
+        put("moreAlbums", albums.bool("more"))
+        put("mvs", JsonArray(emptyList()))
+        put("moreMvs", false)
+    }
+}
+
+suspend fun artistSongs(id: String, limit: Int = 50, offset: Int = 0): JsonObject {
+    val singerMid = mid(id)
+    val count = limit.coerceIn(1, 100)
+    val start = offset.coerceIn(0, 10_000)
+    val response = official("artistSongs", "musichall.song_list_server", "GetSingerSongList",
+        buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
+        .objectAt("data")
+    val songs = response.arrayAt("songList").mapNotNull { (it as? JsonObject)?.get("songInfo") as? JsonObject }
+    return buildJsonObject {
+        put("songs", JsonArray(songs.map(::songSummary)))
+        put("total", response.long("totalNum"))
+        put("more", start + songs.size < response.long("totalNum"))
+    }
+}
+
+suspend fun artistAlbums(id: String, limit: Int = 30, offset: Int = 0): JsonObject {
+    val singerMid = mid(id)
+    val count = limit.coerceIn(1, 100)
+    val start = offset.coerceIn(0, 10_000)
+    val response = official("artistAlbums", "music.musichallAlbum.AlbumListServer", "GetAlbumList",
+        buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
+        .objectAt("data")
+    val albums = response.arrayAt("albumList").mapNotNull { it as? JsonObject }
+    return buildJsonObject {
+        put("albums", JsonArray(albums.map { album ->
+            val albumMid = album.text("albumMID").ifEmpty { album.text("albumMid") }
+            buildJsonObject {
+                put("mid", albumMid)
+                put("name", album.text("albumName").ifEmpty { album.text("name") })
+                put("cover", "https://y.gtimg.cn/music/photo_new/T002R800x800M000$albumMid.jpg")
+                put("publishTime", dateMillis(album.text("publishDate")))
+                put("size", album.long("totalNum"))
+                put("artists", JsonArray(listOf(buildJsonObject { put("mid", singerMid); put("name", album.text("singerName")) })))
+            }
+        }))
+        put("more", start + albums.size < response.long("total"))
+        put("total", response.long("total"))
+    }
+}
+
+suspend fun artistVideos(id: String, limit: Int = 12, offset: Int = 0): JsonObject =
+    buildJsonObject { put("mvs", JsonArray(emptyList())); put("more", false) }
+
+suspend fun playlist(id: String, limit: Int = 100, offset: Int = 0): JsonObject =
+    getJson("/qq/playlist/${mid(id)}?${page(limit, offset)}")
+suspend fun musicVideo(id: String): JsonObject = getJson("/qq/mv/${mid(id)}")
+fun playUrl(id: String, quality: String): String = api.qqPlayUrl(mid(id), quality)
+fun downloadUrl(id: String, quality: String): String = api.url("/qq/song/${mid(id)}/download?quality=${enc(quality)}")
+
+    private suspend fun official(key: String, module: String, method: String, param: JsonObject): JsonObject {
+        val payload = buildJsonObject {
+            put("comm", buildJsonObject {
+                put("ct", 11); put("cv", 13020508); put("v", 13020508); put("tmeAppID", "qqmusic")
+                put("format", "json"); put("inCharset", "utf-8"); put("outCharset", "utf-8")
+            })
+            put(key, buildJsonObject { put("module", module); put("method", method); put("param", param) })
+        }
+        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
+            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
+        val request = Request.Builder().url(url).header("Accept", "application/json")
+            .header("User-Agent", "QQMusic 21000508(android ${android.os.Build.VERSION.RELEASE})")
+            .get().build()
+        val root = getJson(request)
+        if (!root.hasSuccessCode()) throw IOException(BackendText.qqResponseInvalid)
+        val result = root.objectAt(key)
+        if (!result.hasSuccessCode()) throw IOException(BackendText.qqResponseInvalid)
+        return result
+    }
+
+    private fun artistCredit(value: JsonObject) = buildJsonObject {
+        val artistMid = value.text("mid")
+        put("mid", artistMid)
+        put("name", value.text("name").ifEmpty { value.text("title") })
+        put("avatar", "https://y.gtimg.cn/music/photo_new/T001R300x300M000$artistMid.jpg")
+    }
+
+    private fun songSummary(value: JsonObject) = buildJsonObject {
+        val songMid = value.text("mid")
+        val albumMid = value.objectAt("album").text("mid")
+        val file = value.objectAt("file")
+        put("id", songMid)
+        put("name", value.text("name").ifEmpty { value.text("title") })
+        put("artists", JsonArray(value.arrayAt("singer").mapNotNull { it as? JsonObject }.map(::artistCredit)))
+        put("album", value.objectAt("album").text("name").ifEmpty { value.objectAt("album").text("title") })
+        put("albumMid", albumMid)
+        put("durationMs", value.long("interval") * 1000L)
+        put("cover", "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg")
+        put("vip", value.objectAt("pay").long("pay_play") > 0)
+        put("ttml", false)
+        put("mv", value.objectAt("mv").text("vid"))
+        put("albumArtist", "")
+        put("discNumber", value.long("index_cd"))
+        put("trackNumber", value.long("index_album"))
+        put("meta", buildJsonObject { put("disc", value.long("index_cd")); put("trackNumber", value.long("index_album")) })
+        put("fileSize", file.long("size_320mp3"))
+    }
+
+    private fun JsonObject.objectAt(key: String): JsonObject = this[key] as? JsonObject
+        ?: throw IOException(BackendText.qqResponseInvalid)
+    private fun JsonObject.arrayAt(key: String): JsonArray = this[key] as? JsonArray
+        ?: throw IOException(BackendText.qqResponseInvalid)
+    private fun dateMillis(value: String): Long = value.toLongOrNull() ?: runCatching {
+        java.time.LocalDate.parse(value.take(10)).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+    }.getOrDefault(0L)
     private suspend fun getJson(path: String): JsonObject = getJson(Request.Builder().url(api.url(path)).build())
 
     private suspend fun getJson(request: Request): JsonObject {
