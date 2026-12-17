@@ -9,13 +9,16 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Request
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-/** Native client for Fantastic's server-side NetEase adapter. Account credentials stay on the server. */
+/** Native NetEase client; public search and hot rankings use music.163.com directly. */
 class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val prefs: Prefs) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -35,14 +38,66 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         offset: Int = 0,
     ): NeteaseSearchResult {
         val (pageLimit, pageOffset) = page(limit, offset)
-        return get(
-            "/ncm/search?q=${enc(query)}&kind=${kind.wireValue}&limit=$pageLimit&offset=$pageOffset",
-            NeteaseSearchResult.serializer(),
-        )
+        val type = when (kind) {
+            NeteaseSearchKind.Song -> 1
+            NeteaseSearchKind.Album -> 10
+            NeteaseSearchKind.Artist -> 100
+            NeteaseSearchKind.Playlist -> 1000
+        }
+        val root = getJson("/api/search/get/web?s=${enc(query)}&type=$type&limit=$pageLimit&offset=$pageOffset",
+            server = "https://music.163.com") as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
+        if ((root["code"] as? JsonPrimitive)?.intOrNull != 200) throw IOException(BackendText.neteaseResponseInvalid)
+        val result = root["result"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
+        fun rows(key: String) = (result[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        fun JsonObject.number(key: String) = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
+        val songs = rows("songs").map { raw ->
+            val album = (raw["al"] ?: raw["album"]) as? JsonObject
+            val artists = ((raw["ar"] ?: raw["artists"]) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
+                NeteaseArtistCredit(a.text("name"), a.text("id"), a.text("picUrl"))
+            } }
+            NeteaseSong(raw.text("id"), raw.text("name"), artists, album?.text("name").orEmpty(), album?.text("id").orEmpty(),
+                raw.number("dt").takeIf { it > 0 } ?: raw.number("duration"), album?.text("picUrl").orEmpty(),
+                vip = raw.number("fee") == 1L, mv = raw.text("mv").ifBlank { raw.text("mvid") })
+        }
+        val albums = rows("albums").map { raw ->
+            val artists = (raw["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
+                NeteaseArtistCredit(a.text("name"), a.text("id"), a.text("picUrl"))
+            } }
+            NeteaseAlbumSummary(raw.text("id"), raw.text("name"), raw.text("picUrl"), raw.number("publishTime"), raw.number("size"), artists)
+        }
+        val artists = rows("artists").map { raw ->
+            NeteaseArtistSummary(raw.text("id"), raw.text("name"), raw.text("picUrl"), raw.number("albumSize"), raw.number("mvSize"))
+        }
+        val playlists = rows("playlists").map { raw ->
+            NeteasePlaylistSummary(raw.text("id"), raw.text("name"), raw.text("coverImgUrl"), raw.number("trackCount"),
+                raw.number("playCount"), (raw["creator"] as? JsonObject)?.text("nickname").orEmpty(), raw.text("description"))
+        }
+        val count = when (kind) {
+            NeteaseSearchKind.Song -> result.number("songCount")
+            NeteaseSearchKind.Album -> result.number("albumCount")
+            NeteaseSearchKind.Artist -> result.number("artistCount")
+            NeteaseSearchKind.Playlist -> result.number("playlistCount")
+        }
+        return NeteaseSearchResult(songs, albums, artists, playlists, count)
     }
 
-    suspend fun suggest(query: String): NeteaseSuggestions =
-        get("/ncm/suggest?q=${enc(query)}", NeteaseSuggestions.serializer())
+    suspend fun suggest(query: String): NeteaseSuggestions = NeteaseSuggestions(
+        songs = search(query, NeteaseSearchKind.Song, 8).songs.map { NeteaseSuggestSong(it.id, it.name, it.artists.joinToString(" / ") { a -> a.name }) },
+        artists = search(query, NeteaseSearchKind.Artist, 4).artists,
+        albums = search(query, NeteaseSearchKind.Album, 4).albums.map { NeteaseSuggestAlbum(it.mid, it.name, it.artists.joinToString(" / ") { a -> a.name }, it.cover) },
+    )
+
+    suspend fun hotSearches(): List<String> {
+        val root = getJson("/api/search/hot", server = "https://music.163.com") as? JsonObject
+            ?: throw IOException(BackendText.neteaseResponseInvalid)
+        if ((root["code"] as? JsonPrimitive)?.intOrNull != 200) throw IOException(BackendText.neteaseResponseInvalid)
+        val result = root["result"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
+        val hots = result["hots"] as? JsonArray ?: throw IOException(BackendText.neteaseResponseInvalid)
+        return hots.mapNotNull { item ->
+            ((item as? JsonObject)?.get("first") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
+        }
+    }
 
     suspend fun song(id: String): NeteaseSongInfo {
         val data = getJson("/ncm/song/${validId(id)}") as? JsonObject
@@ -184,8 +239,15 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         throw IOException(BackendText.neteaseResponseInvalid, e)
     }
 
-    private suspend fun request(path: String, server: String = prefs.baseUrl): String =
-        api.client.responseText(Request.Builder().url(server.trimEnd('/') + path).get().build())
+    private suspend fun request(path: String, server: String = prefs.baseUrl): String {
+        val request = Request.Builder().url(server.trimEnd('/') + path).get().apply {
+            if (server == "https://music.163.com") {
+                header("Referer", "https://music.163.com/")
+                header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            }
+        }.build()
+        return api.client.responseText(request)
+    }
 
     internal fun validateCdnUrl(value: String) {
         val uri = try {

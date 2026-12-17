@@ -23,6 +23,8 @@
     <string name="catalog_library_search_title">搜索资料库</string>
     <string name="catalog_library_search_message">输入关键词查找已保存的歌曲、艺人和专辑。</string>
     <string name="catalog_search_suggestions">搜索建议</string>
+    <string name="catalog_search_hot_rankings">搜索热榜</string>
+    <string name="catalog_search_hot_rankings_failed">暂时无法加载搜索热榜，请重试。</string>
     <string name="catalog_see_all">查看全部</string>
     <string name="catalog_source_search_failed">%1$s搜索失败：%2$s</string>
     <string name="catalog_retry">重试</string>

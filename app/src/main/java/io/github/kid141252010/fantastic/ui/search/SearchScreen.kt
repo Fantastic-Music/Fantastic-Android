@@ -120,6 +120,11 @@ private class SearchResults(
     var groups by mutableStateOf<List<SearchCatalog.Group>>(emptyList())
     var failures by mutableStateOf<List<SearchCatalog.GroupFailure>>(emptyList())
     var next by mutableStateOf(initialNext)
+    var trending by mutableStateOf<List<SearchCatalog.TrendingSearch>>(emptyList())
+    var trendingLoaded by mutableStateOf(false)
+    var trendingBusy by mutableStateOf(false)
+    var trendingError by mutableStateOf(false)
+    var trendingRequest by mutableIntStateOf(0)
     var suggestions by mutableStateOf<List<SearchCatalog.Suggestion>>(emptyList())
     var suggestionError by mutableStateOf(false)
     var suggestionRequest by mutableIntStateOf(0)
@@ -275,6 +280,22 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         }
     }
 
+    LaunchedEffect(active, result, term, librarySelected, source, result.trendingRequest) {
+        if (!active || librarySelected || term.isNotEmpty() || source == Source.Apple || result.trendingLoaded) return@LaunchedEffect
+        result.trendingBusy = true
+        result.trendingError = false
+        try {
+            result.trending = search.trendingSearches(source)
+            result.trendingLoaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            result.trendingError = true
+        } finally {
+            result.trendingBusy = false
+        }
+    }
+
     if (regionPickerOpen && appleSearchActive) {
         AppleRegionPicker(app, accountRegion.country, appleAccount.login == AppleLoginState.SignedIn,
             onDismiss = { regionPickerOpen = false })
@@ -394,6 +415,31 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 }
             }
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = LocalBarsPadding.current) {
+                if (!librarySelected && term.isEmpty() && source != Source.Apple) {
+                    item("trending-title") { Md3MediaSectionHeader(stringResource(R.string.catalog_search_hot_rankings)) }
+                    if (result.trendingBusy) item("trending-loading") {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
+                    } else if (result.trendingError) item("trending-error") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.catalog_search_hot_rankings_failed), Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { result.trendingRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
+                        }
+                    } else {
+                        items(result.trending, key = { "trending:${source}:${it.query}" }) { trending ->
+                            Md3MediaRow(
+                                title = trending.query,
+                                modifier = Modifier.amListDivider(AmSongRowStyle.Search),
+                                leading = {
+                                    Text((result.trending.indexOf(trending) + 1).toString(),
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        style = MaterialTheme.typography.titleMedium)
+                                },
+                                onClick = { kind = null; query = trending.query; focus.clearFocus() },
+                            )
+                        }
+                    }
+                }
                 if (librarySelected && librarySnapshot.loading) item("library-loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
                 } else if (librarySelected && term.isEmpty()) item("library-prompt") {

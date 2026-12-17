@@ -23,6 +23,8 @@
     <string name="catalog_library_search_title">搜尋資料庫</string>
     <string name="catalog_library_search_message">輸入關鍵字尋找已儲存的歌曲、藝人和專輯。</string>
     <string name="catalog_search_suggestions">搜尋建議</string>
+    <string name="catalog_search_hot_rankings">搜尋熱榜</string>
+    <string name="catalog_search_hot_rankings_failed">暫時無法載入搜尋熱榜，請重試。</string>
     <string name="catalog_see_all">查看全部</string>
     <string name="catalog_source_search_failed">%1$s搜尋失敗：%2$s</string>
     <string name="catalog_retry">重試</string>
