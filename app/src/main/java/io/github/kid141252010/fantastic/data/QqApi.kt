@@ -26,22 +26,15 @@ class QqApi(private val api: FantasticApi) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     suspend fun hotSearches(): List<String> {
-        val payload = buildJsonObject {
-            put("comm", buildJsonObject { put("ct", 24); put("cv", 0) })
-            put("req_1", buildJsonObject {
-                put("module", "music.search.SearchCgiService")
-                put("method", "GetHotkey")
-                put("param", buildJsonObject { put("search_id", ""); put("remoteplace", "txt.yqq.center") })
-            })
-        }
-        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
-            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
-        val root = getJson(Request.Builder().url(url).header("Accept", "application/json").get().build())
-        val response = root["req_1"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
-        if ((response["ret"] as? JsonPrimitive)?.intOrNull != 0) throw IOException(BackendText.qqResponseInvalid)
-        val data = response["data"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
+        val url = HttpUrl.Builder().scheme("https").host("c.y.qq.com")
+            .addPathSegments("splcloud/fcgi-bin/gethotkey.fcg")
+            .addQueryParameter("format", "json").addQueryParameter("inCharset", "utf-8")
+            .addQueryParameter("outCharset", "utf-8").addQueryParameter("platform", "yqq.json").build()
+        val root = getJson(Request.Builder().url(url).header("Accept", "application/json")
+            .header("Referer", "https://y.qq.com/").get().build())
+        val data = root["data"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
         return (data["hotkey"] as? JsonArray).orEmpty().mapNotNull { item ->
-            ((item as? JsonObject)?.get("k") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
+            ((item as? JsonObject)?.get("k") as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty)
         }
     }
 
@@ -49,31 +42,22 @@ class QqApi(private val api: FantasticApi) {
         require(type in setOf("song", "album", "artist", "playlist", "mv")) { BackendText.qqSearchKindInvalid }
         val pageSize = limit.coerceIn(1, 100)
         val pageOffset = offset.coerceIn(0, 10_000)
-        val searchType = when (type) { "song" -> 0; "artist" -> 1; "album" -> 2; "mv" -> 4; else -> 6 }
-        val payload = buildJsonObject {
-            put("comm", buildJsonObject { put("ct", 24); put("cv", 0); put("format", "json") })
-            put("req_1", buildJsonObject {
-                put("module", "music.search.SearchCgiService")
-                put("method", "DoSearchForQQMusicMobile")
-                put("param", buildJsonObject {
-                    put("query", query); put("page_num", pageOffset / pageSize + 1)
-                    put("num_per_page", pageSize); put("search_type", searchType)
-                    put("remoteplace", "txt.yqq.center")
-                })
-            })
-        }
-        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
-            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
-        val root = getJson(Request.Builder().url(url).header("Accept", "application/json").get().build())
-        val response = root["req_1"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
-        if ((response["ret"] as? JsonPrimitive)?.intOrNull != 0) throw IOException(BackendText.qqResponseInvalid)
-        val body = (response["data"] as? JsonObject)?.get("body") as? JsonObject ?: return Page(emptyList(), 0, false)
+        val searchType = when (type) { "song" -> 0; "artist" -> 9; "album" -> 8; "mv" -> 12; else -> 6 }
+        val url = HttpUrl.Builder().scheme("https").host("c.y.qq.com")
+            .addPathSegments("soso/fcgi-bin/client_search_cp")
+            .addQueryParameter("format", "json").addQueryParameter("p", (pageOffset / pageSize + 1).toString())
+            .addQueryParameter("n", pageSize.toString()).addQueryParameter("w", query)
+            .addQueryParameter("t", searchType.toString()).build()
+        val root = getJson(Request.Builder().url(url).header("Accept", "application/json")
+            .header("Referer", "https://y.qq.com/").get().build())
+        val data = root["data"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
         val section = when (type) { "song" -> "song"; "artist" -> "singer"; "album" -> "album"; "playlist" -> "songlist"; else -> "mv" }
-        val data = body[section] as? JsonObject ?: return Page(emptyList(), 0, false)
-        val rows = (data["list"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-        val total = (data["totalnum"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val result = data[section] as? JsonObject ?: return Page(emptyList(), 0, false)
+        val rows = (result["list"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val total = (result["totalnum"] as? JsonPrimitive)?.longOrNull ?: rows.size.toLong()
         return Page(rows.mapNotNull { normalizeSearchItem(type, it) }, total, pageOffset + rows.size < total)
     }
+
 
     private fun normalizeSearchItem(type: String, raw: JsonObject): JsonObject? {
         fun value(vararg keys: String): String = keys.firstNotNullOfOrNull { key ->
@@ -86,14 +70,15 @@ class QqApi(private val api: FantasticApi) {
                 if (mid.isEmpty()) return null
                 val singers = (raw["singer"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 val album = raw["album"] as? JsonObject
+                val albumMid = album?.text("mid").orEmpty().ifBlank { raw.text("albummid") }
                 buildJsonObject {
                     put("id", mid); put("name", name)
                     put("artists", buildJsonArray { singers.forEach { singer -> add(buildJsonObject {
                         put("name", singer.text("name")); put("mid", singer.text("mid").ifBlank { singer.text("id") })
                     }) } })
-                    put("album", album?.text("name").orEmpty()); put("albumMid", album?.text("mid").orEmpty())
+                    put("album", album?.text("name").orEmpty().ifBlank { raw.text("albumname") }); put("albumMid", albumMid)
                     put("durationMs", ((raw["interval"] as? JsonPrimitive)?.longOrNull ?: 0L) * 1000)
-                    put("cover", album?.text("mid")?.takeIf(String::isNotBlank)?.let {
+                    put("cover", albumMid.takeIf(String::isNotBlank)?.let {
                         "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$it.jpg"
                     }.orEmpty())
                 }
@@ -104,7 +89,7 @@ class QqApi(private val api: FantasticApi) {
             "album" -> value("albumMID", "albumMid", "mid").takeIf(String::isNotBlank)?.let { id ->
                 buildJsonObject {
                     put("mid", id); put("name", name); put("artist", raw.text("singerName"))
-                    put("cover", "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$id.jpg")
+                    put("cover", raw.text("albumPic").ifBlank { "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$id.jpg" })
                 }
             }
             "playlist" -> value("dissid", "id").takeIf(String::isNotBlank)?.let { id ->

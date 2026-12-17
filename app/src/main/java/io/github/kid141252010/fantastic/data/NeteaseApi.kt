@@ -52,12 +52,13 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
         fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
         fun JsonObject.number(key: String) = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
         val songs = rows("songs").map { raw ->
-            val album = raw["al"] as? JsonObject
-            val artists = (raw["ar"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
+            val album = (raw["al"] ?: raw["album"]) as? JsonObject
+            val artists = ((raw["ar"] ?: raw["artists"]) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
                 NeteaseArtistCredit(a.text("name"), a.text("id"), a.text("picUrl"))
             } }
             NeteaseSong(raw.text("id"), raw.text("name"), artists, album?.text("name").orEmpty(), album?.text("id").orEmpty(),
-                raw.number("dt"), album?.text("picUrl").orEmpty(), vip = raw.number("fee") == 1L, mv = raw.text("mv"))
+                raw.number("dt").takeIf { it > 0 } ?: raw.number("duration"), album?.text("picUrl").orEmpty(),
+                vip = raw.number("fee") == 1L, mv = raw.text("mv").ifBlank { raw.text("mvid") })
         }
         val albums = rows("albums").map { raw ->
             val artists = (raw["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
@@ -88,12 +89,13 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
     )
 
     suspend fun hotSearches(): List<String> {
-        val root = getJson("/api/search/hot/detail", server = "https://music.163.com") as? JsonObject
+        val root = getJson("/api/search/hot", server = "https://music.163.com") as? JsonObject
             ?: throw IOException(BackendText.neteaseResponseInvalid)
         if ((root["code"] as? JsonPrimitive)?.intOrNull != 200) throw IOException(BackendText.neteaseResponseInvalid)
-        val data = root["data"] as? JsonArray ?: throw IOException(BackendText.neteaseResponseInvalid)
-        return data.mapNotNull { item ->
-            ((item as? JsonObject)?.get("searchWord") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
+        val result = root["result"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
+        val hots = result["hots"] as? JsonArray ?: throw IOException(BackendText.neteaseResponseInvalid)
+        return hots.mapNotNull { item ->
+            ((item as? JsonObject)?.get("first") as? JsonPrimitive)?.content?.takeIf(String::isNotBlank)
         }
     }
 
