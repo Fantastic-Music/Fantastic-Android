@@ -623,7 +623,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         super.onVisibilityAggregated(isVisible)
         if (isVisible && canRunPlaybackFrames()) {
             updateFramePeriod()
-            updatePosition(force = true)
+            val now = SystemClock.uptimeMillis()
+            // Screen-off time need not advance uptime, and an interlude has no word boundary to resync at.
+            if (playing && hasTimedLyrics()) {
+                playbackClock.sync(playbackPosition(), playing, now, discontinuity = false)
+                positionCorrectionRequested = true
+            }
+            updatePosition(force = true, now = now)
             sampleLineMoves()
             schedulePlaybackFrame()
         } else cancelPlaybackFrame()
@@ -844,7 +850,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var duration = timeline?.duration ?: 560L
         val gap = if (timed) gapRows.firstOrNull { currentTime >= it.begin && currentTime < it.end } else null
         // Vacate the playback slot once, at the end of the verse. The dots still light at presentationAt.
-        val gapAnchors = gap != null && (timeline?.lastSinging ?: -1) < gap.gapBeforeOrdinal
+        // Keep the dots in the adapter through their exit, but release the slot to the incoming spring.
+        val gapAnchors = gap != null && (timeline?.lastSinging ?: -1) < gap.gapBeforeOrdinal &&
+            (!animate || (timeline?.anchor ?: -1) < gap.gapBeforeOrdinal)
         val activeBlurGap = gap?.takeIf { currentTime >= it.presentationAt }
         if (blurGap !== activeBlurGap) {
             blurGap = activeBlurGap
@@ -875,7 +883,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val gapId = gap?.id ?: 0
         val topologyReflow = gapId != nextGapId
-        if (explicitJump || returnMovePending || userOwnsList()) openingGap = false
+        if (!gapAnchors || explicitJump || returnMovePending || userOwnsList()) openingGap = false
         if (topologyReflow) {
             gapSlotHeight = if (gapAnchors) measureGapSlot(gap) else LayoutParams.WRAP_CONTENT
             openingGap = gapSlotHeight > 0
@@ -883,6 +891,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             if (old >= 0) {
                 displayed = displayed.toMutableList().apply { removeAt(old) }
                 ink.notifyItemRemoved(old)
+                // Removing dots shifts an already prewarmed destination, not its playback deadline.
+                if (pendingMovePosition > old) pendingMovePosition--
+                if (pendingStaggerFrom > old) pendingStaggerFrom--
+                if (moveStaggerFrom > old) moveStaggerFrom--
             }
             if (gap != null) {
                 val at = gap.gapBeforeOrdinal
@@ -912,7 +924,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val aligned = anchor != null && layout.getDecoratedTop(anchor) -
                     (anchor.layoutParams as LayoutParams).topMargin == paddingTop
                 val seekReplacesMove = explicitJump && (movesRunning || pendingMovePosition != NO_POSITION || pendingResize)
-                if (topologyReflow || snap || seekReplacesMove ||
+                if (topologyReflow && gap == null && !selectionChanged && !snap && !explicitJump) {
+                    layout.scrollToPositionWithOffset(selected, 0)
+                } else if (topologyReflow || snap || seekReplacesMove ||
                     (pendingMovePosition != selected && (selectionChanged || !aligned))) {
                     val playbackMove = if (
                         playing && !explicitJump && !returnMovePending && target?.lyric != null &&
@@ -951,12 +965,12 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val next = gap.gapBeforeOrdinal
         if (next == 0 || nextGapId != 0 || selected == NO_POSITION || instant || explicitJump ||
             returnMovePending || userOwnsList() || !isLaidOut) return LayoutParams.WRAP_CONTENT
+        // After a background jump, old attached rows (including extra layout space) may be a verse away.
+        // Only a visible waiting row has a screen position worth preserving.
         val waiting = findViewHolderForItemId(lyricRows[next].id.toLong())?.itemView
-        if (waiting != null) return (waiting.y.roundToInt() - paddingTop).coerceAtLeast(1)
-        val last = findViewHolderForItemId(lyricRows[next - 1].id.toLong())?.itemView
-        val bottom = if (last == null) height else
-            last.y.roundToInt() + last.height + (last.layoutParams as LayoutParams).bottomMargin
-        return (bottom - paddingTop).coerceAtLeast(1)
+            ?: return LayoutParams.WRAP_CONTENT
+        val top = waiting.y.roundToInt()
+        return if (top in (paddingTop + 1) until height) top - paddingTop else LayoutParams.WRAP_CONTENT
     }
 
     private fun updateSweepDeadlines(timeline: LyricLineTimeline) {
@@ -1408,7 +1422,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
             if (openingGap && p >= pivot) {
-                // Preserve even an unfinished stagger. The next onset captures these same screen coordinates.
+                // Preserve even an unfinished stagger until the interlude's exit move.
                 if (managed || row.moveLayout != moveLayout - 1L) {
                     val held = p > pivot && row.moveSnapshot == moveLayout
                     row.move.reset(if (held) row.moveVisualTop else child.top.toFloat())
@@ -1561,10 +1575,11 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var id = 1
         for ((index, lyric) in song.lines.withIndex()) {
             val entry = lyric.entryBegin()
-            val gap = entry - end
+            val gapEnd = if (index == 0) entry else lyric.playbackBegin()
+            val gap = gapEnd - end
             if (song.timing != "None" && gap >= LyricMotion.interludeMinimum) {
                 val gapPresentationAt = if (index == 0) end else end + 300L
-                add(Row(id++, end, entry, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
+                add(Row(id++, end, gapEnd, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
             }
             add(Row(id++, entry, lyric.end, lyric = lyric, lyricIndex = index))
             end = maxOf(end, lyric.end)

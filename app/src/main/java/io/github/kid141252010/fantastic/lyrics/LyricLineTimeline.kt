@@ -1,22 +1,24 @@
 package io.github.kid141252010.fantastic.lyrics
 
+/** Use the same onset for the final interlude frame and the first singing frame. */
+internal fun LyricLine.playbackBegin(): Long {
+    val start = paragraphBegin
+    val stop = paragraphEnd
+    return entryBegin(if (start != null && stop != null && stop > start) start else begin)
+}
+
 /** Source-time emphasis and the list's playback-driven movement schedule. */
 internal class LyricLineTimeline(
     private val lines: List<LyricLine>,
     /**
-     * 该行在列表里的上一行是间奏呼吸点：呼吸点要先把自己的退场播完，这一行不得提前进组。
+     * 前奏后的首行起唱时才移动；曲中间奏后的行提前上移，在起唱时到位。两者都不提前激活。
      * 该行在列表里的下一行是间奏呼吸点或创作者信息行：没有可赶的后继歌词行，这一行不得提前离组。
      * 两类行都不在 [lines] 里，由调用方按行顺序给出。
      */
     private val naturalBegin: BooleanArray,
     private val naturalEnd: BooleanArray,
 ) {
-    private val begins = LongArray(lines.size) { index ->
-        val line = lines[index]
-        val begin = line.paragraphBegin
-        val end = line.paragraphEnd
-        line.entryBegin(if (begin != null && end != null && end > begin) begin else line.begin)
-    }
+    private val begins = LongArray(lines.size) { lines[it].playbackBegin() }
     private val ends = LongArray(lines.size) { index ->
         val line = lines[index]
         val begin = line.paragraphBegin
@@ -35,12 +37,15 @@ internal class LyricLineTimeline(
         val natural: Boolean,
         val joinsOverlap: Boolean,
     ) {
+        val afterIntro = natural && anchor == 0
+
         // An upper row's negative stagger must not start its exit before its last word.
         var sweepFloor = 0L
 
         // A fast successor leaves the previous group its singing frame before taking the slot.
         private fun firstFrame(frameMs: Long): Long = when {
-            natural || frameMs == 0L -> begin
+            afterIntro || frameMs == 0L -> begin
+            natural -> begin - duration
             boundary == Long.MIN_VALUE -> 0L
             else -> minOf(begin, boundary + frameMs)
         }
@@ -48,7 +53,8 @@ internal class LyricLineTimeline(
         fun earliest(frameMs: Long): Long = maxOf(firstFrame(frameMs), sweepFloor)
 
         fun arrival(frameMs: Long): Long {
-            if (natural) return begin + duration
+            if (afterIntro) return begin + duration
+            if (natural) return begin
             val beforeOnset = begin - frameMs
             val first = firstFrame(frameMs)
             val planned = if (beforeOnset >= first) beforeOnset else begin
@@ -128,7 +134,7 @@ internal class LyricLineTimeline(
         if (frameMs <= 0L || position >= begins[index]) return 0f
         val ordinal = groupOf[index]
         val group = groups.getOrNull(ordinal) ?: return 0f
-        if (ordinal != 0 && !group.natural && !group.joinsOverlap && index == group.anchor) return 0f
+        if (ordinal != 0 && !group.joinsOverlap && index == group.anchor) return 0f
         val arrival = (group.begin - frameMs).coerceAtLeast(0L)
         val start = (arrival - LyricMotion.backingEnterMs).coerceAtLeast(0L)
         if (position < start) return 0f
@@ -210,7 +216,7 @@ internal class LyricLineTimeline(
         while (next + 1 < groups.size) {
             val group = groups[next + 1]
             if (position < group.begin) {
-                if (sourceOnly || group.natural || group.joinsOverlap || frameMs == 0L ||
+                if (sourceOnly || group.afterIntro || group.joinsOverlap || frameMs == 0L ||
                     firstSinging != lastSinging || handoff) break
                 val stagger = LyricMotion.stagger(minOf(0, firstVisible - group.anchor))
                 if (position < maxOf(group.earliest(frameMs), start(group, frameMs) + stagger)) break
@@ -244,7 +250,7 @@ internal class LyricLineTimeline(
             moveStartsAt = start(group, frameMs)
             moveEarliestAt = group.earliest(frameMs)
             moveArrivesAt = group.arrival(frameMs)
-            moveStartsNaturally = group.natural
+            moveStartsNaturally = group.afterIntro
         }
     }
 
