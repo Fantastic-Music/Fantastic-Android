@@ -12,20 +12,42 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-/** Native NetEase client; public search and hot rankings use music.163.com directly. */
-class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val prefs: Prefs) {
+/** Native NetEase client; direct requests use the current app session when available. */
+class NeteaseApi private constructor(
+    private val api: FantasticApi,
+    @Suppress("unused") private val prefs: Prefs,
+    private val requestCookieHeaderProvider: (HttpUrl) -> String?,
+    private val directUserAgent: String,
+) {
+    constructor(api: FantasticApi, prefs: Prefs) : this(api, prefs, { null }, DEFAULT_DIRECT_USER_AGENT)
+
+    internal constructor(api: FantasticApi, prefs: Prefs, accountClient: NeteaseAccountClient) :
+        this(api, prefs, accountClient::requestCookieHeader, accountClient.mobileUserAgent)
+
+    internal fun requestCookieHeader(url: HttpUrl): String? {
+        if (url.scheme != "https" || url.port != 443 || url.host !in DIRECT_API_HOSTS ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
+        return requestCookieHeaderProvider(url)
+    }
+    internal val mobileUserAgent: String get() = directUserAgent
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
         explicitNulls = false
     }
     private val playClient by lazy { api.client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+    private val directCatalogClient by lazy {
+        api.client.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
+    }
 
     suspend fun capabilities(server: String = prefs.baseUrl): NeteaseCapabilities = get("/ncm/capabilities", NeteaseCapabilities.serializer(), server).let { response ->
         response.copy(qualities = response.qualities.filter { it.quality in Prefs.NETEASE_QUALITY_IDS })
@@ -240,13 +262,17 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
     }
 
     private suspend fun request(path: String, server: String = prefs.baseUrl): String {
-        val request = Request.Builder().url(server.trimEnd('/') + path).get().apply {
-            if (server == "https://music.163.com") {
+        val url = (server.trimEnd('/') + path).toHttpUrlOrNull()
+            ?: throw IOException(BackendText.serverInvalid)
+        val directNetease = url.scheme == "https" && url.port == 443 && url.host == "music.163.com"
+        val request = Request.Builder().url(url).get().apply {
+            if (directNetease) {
                 header("Referer", "https://music.163.com/")
-                header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                header("User-Agent", directUserAgent)
+                requestCookieHeader(url)?.takeIf(String::isNotBlank)?.let { header("Cookie", it) }
             }
         }.build()
-        return api.client.responseText(request)
+        return if (directNetease) directCatalogClient.responseText(request) else api.client.responseText(request)
     }
 
     internal fun validateCdnUrl(value: String) {
@@ -284,6 +310,9 @@ class NeteaseApi(private val api: FantasticApi, @Suppress("unused") private val 
     private companion object {
         val ID_PATTERN = Regex("[1-9][0-9]{0,18}")
         const val MAX_ID = "9223372036854775807"
+        private const val DEFAULT_DIRECT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val DIRECT_API_HOSTS = setOf("music.163.com", "interface3.music.163.com", "interfacepc.music.163.com")
     }
 }
 

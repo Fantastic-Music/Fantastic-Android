@@ -111,7 +111,7 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
     }
     internal val serverRegions by lazy { ServerRegions(this, api.client) }
     internal val motionArtworkDataSource by lazy { createMotionArtworkDataSource(this) }
-    val netease by lazy { NeteaseApi(api, prefs) }
+    val netease by lazy { NeteaseApi(api, prefs, neteaseAccount) }
     internal val providerAccounts by lazy { ProviderAccountStore(this) }
     internal val qqAccount by lazy { QqAccountClient(providerAccounts) }
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }

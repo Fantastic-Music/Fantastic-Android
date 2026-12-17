@@ -121,11 +121,15 @@ class LyricsController(
         .callTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
+    private val neteaseDirectClient by lazy {
+        directClient.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
+    }
     private val manualStore = ManualLyricSelectionStore(context.applicationContext)
     private val qqClient = QqLyricClient(directClient)
     private val directBackup = DirectLyricBackup(
         qqClient,
-        NeteaseLyricClient(directClient),
+        NeteaseLyricClient(neteaseDirectClient, netease.mobileUserAgent, netease::requestCookieHeader),
     ) { event -> recordSourceDiagnostic(event) }
 
     private val _candidates = MutableStateFlow<List<LyricCandidate>>(emptyList())

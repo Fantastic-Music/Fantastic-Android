@@ -61,6 +61,17 @@ import kotlin.coroutines.resumeWithException
 internal class NeteaseAccountClient(private val store: ProviderAccountStore) : ProviderWebAccountClient, ProviderOnlineLibraryAdapter {
     override val provider = MusicProvider.Netease
     override val source = Source.Netease
+    internal val mobileUserAgent: String get() = EAPI_USER_AGENT
+    private val mobileRequestContext by lazy {
+        mapOf(
+            "os" to "android",
+            "osver" to Build.VERSION.RELEASE,
+            "appver" to ANDROID_APP_VERSION,
+            "buildver" to ANDROID_BUILD_VERSION,
+            "versioncode" to ANDROID_VERSION_CODE,
+            "channel" to "netease",
+        )
+    }
 
     override val supportsPlaylistTrackRemoval = true
     override val supportsPrivatePlaylistCreation = true
@@ -107,6 +118,21 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val session = store.session(provider) ?: return null
         if (generation != store.generation(provider) || store.session(provider)?.sessionId != session.sessionId) return null
         return OnlineAccountKey(source, session.accountId, generation, sessionId = session.sessionId)
+    }
+    internal fun requestCookieHeader(url: HttpUrl): String? {
+        if (url.scheme != "https" || url.port != 443 || url.host !in API_HOSTS ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
+        val generation = store.generation(provider)
+        val session = store.session(provider)
+        val account = session?.let { Account(it, generation) }
+        account?.let(::ensureAccount)
+        val cookies = session?.let { stored ->
+            decodeCookies(stored.credentials[COOKIE_KEY] ?: throw IOException("NetEase credentials are missing"))
+        } ?: CookieBundle()
+        if (session != null) requireAuthenticationCookie(cookies)
+        val header = cookies.header(url, mobileRequestContext).takeIf(String::isNotBlank)
+        account?.let(::ensureAccount)
+        return header
     }
 
     private fun ensureOnlineAccount(key: OnlineAccountKey) {
