@@ -27,22 +27,27 @@ internal object LyricSpanFragments {
         return if (count == ends.size) ends else ends.copyOf(count)
     }
 
-    private fun isChinese(text: String, language: String): Boolean {
-        val tag = language.substringBefore('-').substringBefore('_')
-        if (tag.isNotEmpty() && !tag.equals("zh", true) && !tag.equals("und", true)) return false
+    private enum class SpanLanguage { ZH, JA, OTHER }
+
+    private fun spanLanguage(text: String, language: String): SpanLanguage {
+        val tag = language.trim().substringBefore('-').substringBefore('_')
+        if (tag.equals("ja", true)) return SpanLanguage.JA
+        val infer = tag.isEmpty() || tag.equals("und", true)
+        if (!infer && !tag.equals("zh", true)) return SpanLanguage.OTHER
         var han = false
         var offset = 0
         while (offset < text.length) {
             val cp = text.codePointAt(offset)
             when (Character.UnicodeScript.of(cp)) {
                 Character.UnicodeScript.HAN -> han = true
-                Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,
-                Character.UnicodeScript.HANGUL -> return false
+                Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA ->
+                    return if (infer) SpanLanguage.JA else SpanLanguage.OTHER
+                Character.UnicodeScript.HANGUL -> return SpanLanguage.OTHER
                 else -> Unit
             }
             offset += Character.charCount(cp)
         }
-        return han
+        return if (han) SpanLanguage.ZH else SpanLanguage.OTHER
     }
 
     /** Untimed, whole-line romanization is usable only when every syllable has exactly one base. */
@@ -51,13 +56,15 @@ internal object LyricSpanFragments {
         overwide: (String) -> Boolean,
     ): List<LyricToken>? {
         if (reading.none { it.isWhitespace() } || tokens.none {
-                it.text.length > 1 && isChinese(it.text, it.language.ifEmpty { fallbackLanguage }) && overwide(it.text)
+                it.text.length > 1 && spanLanguage(it.text, it.language.ifEmpty { fallbackLanguage }) == SpanLanguage.ZH &&
+                    overwide(it.text)
             }) return null
         val ends = IntArray(tokens.size)
         var cursor = 0
         for ((index, token) in tokens.withIndex()) {
             val text = token.text
-            if (!text.isLyricPunctuationOnly() && !isChinese(text, token.language.ifEmpty { fallbackLanguage })) return null
+            if (!text.isLyricPunctuationOnly() &&
+                spanLanguage(text, token.language.ifEmpty { fallbackLanguage }) != SpanLanguage.ZH) return null
             var offset = 0
             while (offset < text.length) {
                 val codePoint = text.codePointAt(offset)
@@ -164,7 +171,8 @@ internal object LyricSpanFragments {
     ): List<LyricSpanPart> {
         val visible = visibleEnds(text, analysis.characters, right)
         if (visible.size < 2) return emptyList()
-        val chinese = isChinese(text, language)
+        val spanLanguage = spanLanguage(text, language)
+        val chinese = spanLanguage == SpanLanguage.ZH
         val perCharacter = chinese && overwide
         val syllables = if (chinese && reading.isNotBlank()) syllableEnds(text, visible, reading, right) else null
         fun countAt(offset: Int): Int {
@@ -172,7 +180,7 @@ internal object LyricSpanFragments {
             return if (index >= 0) index + 1 else -index - 1
         }
         fun rubyAt(count: Int) = projected(count, rubyCount, visible.size)
-        val greedy = overwide && !chinese && !LyricBreakHints.hasHyphen(text)
+        val greedy = overwide && spanLanguage == SpanLanguage.OTHER && !LyricBreakHints.hasHyphen(text)
         val readingChars = if (!chinese && !greedy && reading.isNotBlank()) characters(reading) else null
         fun readingAt(count: Int): Int = when {
             greedy || count == 0 -> 0
@@ -185,9 +193,14 @@ internal object LyricSpanFragments {
             LyricLineBreakPlanner.fragmentEnds(text, analysis, available, minimumFill, phrases, greedy) { start, end ->
                 val a = countAt(start)
                 val b = countAt(end)
-                val from = if (a == 0) 0 else visible[a - 1]
-                val to = if (b == 0) 0 else visible[b - 1]
-                if (to == from) 0f else measure(from, to, readingAt(a), readingAt(b), rubyAt(a), rubyAt(b))
+                if (spanLanguage == SpanLanguage.JA) {
+                    // Keep the original shaped run and its reading together when measuring Japanese cuts.
+                    measure(start, end, readingAt(a), readingAt(b), rubyAt(a), rubyAt(b))
+                } else {
+                    val from = if (a == 0) 0 else visible[a - 1]
+                    val to = if (b == 0) 0 else visible[b - 1]
+                    if (to == from) 0f else measure(from, to, readingAt(a), readingAt(b), rubyAt(a), rubyAt(b))
+                }
             }
         }
         if (greedy && rows != null) {
