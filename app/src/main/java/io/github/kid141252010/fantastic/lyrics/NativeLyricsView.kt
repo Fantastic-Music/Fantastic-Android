@@ -886,7 +886,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (!gapAnchors || explicitJump || returnMovePending || userOwnsList()) openingGap = false
         if (topologyReflow) {
             gapSlotHeight = if (gapAnchors) measureGapSlot(gap) else LayoutParams.WRAP_CONTENT
-            openingGap = gapSlotHeight > 0
+            openingGap = gapAnchors && gap.gapBeforeOrdinal > 0 && !explicitJump && !returnMovePending && !userOwnsList()
             val old = displayed.indexOfFirst { it.id == nextGapId }
             if (old >= 0) {
                 displayed = displayed.toMutableList().apply { removeAt(old) }
@@ -960,17 +960,22 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         invalidate()
     }
 
-    /** Reuse the space above the waiting verse, including wrapped lines and any still-visible backing. */
+    /** Hold a visible verse only when it follows a single row at the playback slot. */
     private fun measureGapSlot(gap: Row): Int {
         val next = gap.gapBeforeOrdinal
-        if (next == 0 || nextGapId != 0 || selected == NO_POSITION || instant || explicitJump ||
+        if (next == 0 || nextGapId != 0 || selected != next - 1 || instant || explicitJump ||
             returnMovePending || userOwnsList() || !isLaidOut) return LayoutParams.WRAP_CONTENT
-        // After a background jump, old attached rows (including extra layout space) may be a verse away.
-        // Only a visible waiting row has a screen position worth preserving.
+        val previous = findViewHolderForItemId(lyricRows[next - 1].id.toLong())?.itemView as? LyricInkView
+            ?: return LayoutParams.WRAP_CONTENT
         val waiting = findViewHolderForItemId(lyricRows[next].id.toLong())?.itemView
             ?: return LayoutParams.WRAP_CONTENT
-        val top = waiting.y.roundToInt()
-        return if (top in (paddingTop + 1) until height) top - paddingTop else LayoutParams.WRAP_CONTENT
+        // A restored list can still have off-screen or displaced holders from an earlier verse.
+        if (!previous.isShown || !waiting.isShown || previous.height <= 0 || waiting.height <= 0 ||
+            previous.y.roundToInt() != paddingTop || waiting.y >= height || previous.hasMultipleTextRows()) {
+            return LayoutParams.WRAP_CONTENT
+        }
+        val pitch = previous.height + (previous.layoutParams as LayoutParams).bottomMargin
+        return if (waiting.y.roundToInt() == paddingTop + pitch) pitch else LayoutParams.WRAP_CONTENT
     }
 
     private fun updateSweepDeadlines(timeline: LyricLineTimeline) {
@@ -1421,8 +1426,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val row = rowFor(child) ?: continue
             val p = getChildAdapterPosition(child)
             if (p == NO_POSITION) continue
-            if (openingGap && p >= pivot) {
-                // Preserve even an unfinished stagger until the interlude's exit move.
+            if (openingGap && (p == pivot || (p > pivot && gapSlotHeight > 0))) {
+                // Keep dots at the playback slot. Only a single-line exit holds the following verse.
                 if (managed || row.moveLayout != moveLayout - 1L) {
                     val held = p > pivot && row.moveSnapshot == moveLayout
                     row.move.reset(if (held) row.moveVisualTop else child.top.toFloat())
@@ -1577,7 +1582,9 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             val entry = lyric.entryBegin()
             val gapEnd = if (index == 0) entry else lyric.playbackBegin()
             val gap = gapEnd - end
-            if (song.timing != "None" && gap >= LyricMotion.interludeMinimum) {
+            // Empty trailing paragraphs and zero-length markers have no upcoming vocal onset.
+            if (song.timing != "None" && gap >= LyricMotion.interludeMinimum && gapEnd < lyric.end &&
+                (lyric.main.hasLyricText() || lyric.background.hasLyricText())) {
                 val gapPresentationAt = if (index == 0) end else end + 300L
                 add(Row(id++, end, gapEnd, gapPresentationAt, 750, dots = true, gapBeforeOrdinal = index))
             }

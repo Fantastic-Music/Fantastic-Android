@@ -306,6 +306,17 @@ internal class LyricInkView(context: Context) : View(context) {
     private var touchActivationAllowed = true
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
+    // Compare baselines, not block count: a single timed line can contain many word cells.
+    internal fun hasMultipleTextRows(): Boolean {
+        var baseline = Float.NaN
+        for (block in blocks) {
+            if (block.layout.lineCount > 1) return true
+            val current = block.y + block.layout.getLineBaseline(0)
+            if (baseline.isNaN()) baseline = current else if (baseline != current) return true
+        }
+        return false
+    }
+
     private var collapsedContentHeight = 0
     private var expandedContentHeight = 0
     private var line: LyricLine? = null
