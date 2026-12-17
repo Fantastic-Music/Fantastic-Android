@@ -2,20 +2,23 @@ package io.github.kid141252010.fantastic.data
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.Request
 import java.io.IOException
 import java.net.URLEncoder
 
-/** Native facade for Fantastic's complete QQ search/detail adapter; all account tokens remain server-side. */
+/** Native QQ Music catalog transport; account tokens remain server-side and are not needed for public search. */
 class QqApi(private val api: FantasticApi) {
     data class Page(val items: List<JsonObject>, val total: Long, val more: Boolean)
     data class SearchResults(val songs: List<Track>, val groups: Map<String, Page>)
@@ -46,10 +49,71 @@ class QqApi(private val api: FantasticApi) {
         require(type in setOf("song", "album", "artist", "playlist", "mv")) { BackendText.qqSearchKindInvalid }
         val pageSize = limit.coerceIn(1, 100)
         val pageOffset = offset.coerceIn(0, 10_000)
-        val response = getJson("/qq/search?${params(mapOf("q" to query, "type" to type, "limit" to pageSize.toString(), "offset" to pageOffset.toString()))}")
-        val key = when (type) { "song" -> "songs"; "album" -> "albums"; "artist" -> "artists"; "playlist" -> "playlists"; else -> "mvs" }
-        return Page((response[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject },
-            response.long("total"), response.bool("more") || response.bool("hasMore"))
+        val searchType = when (type) { "song" -> 0; "artist" -> 1; "album" -> 2; "mv" -> 4; else -> 6 }
+        val payload = buildJsonObject {
+            put("comm", buildJsonObject { put("ct", 24); put("cv", 0); put("format", "json") })
+            put("req_1", buildJsonObject {
+                put("module", "music.search.SearchCgiService")
+                put("method", "DoSearchForQQMusicMobile")
+                put("param", buildJsonObject {
+                    put("query", query); put("page_num", pageOffset / pageSize + 1)
+                    put("num_per_page", pageSize); put("search_type", searchType)
+                    put("remoteplace", "txt.yqq.center")
+                })
+            })
+        }
+        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
+            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
+        val root = getJson(Request.Builder().url(url).header("Accept", "application/json").get().build())
+        val response = root["req_1"] as? JsonObject ?: throw IOException(BackendText.qqResponseInvalid)
+        if ((response["ret"] as? JsonPrimitive)?.intOrNull != 0) throw IOException(BackendText.qqResponseInvalid)
+        val body = (response["data"] as? JsonObject)?.get("body") as? JsonObject ?: return Page(emptyList(), 0, false)
+        val section = when (type) { "song" -> "song"; "artist" -> "singer"; "album" -> "album"; "playlist" -> "songlist"; else -> "mv" }
+        val data = body[section] as? JsonObject ?: return Page(emptyList(), 0, false)
+        val rows = (data["list"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val total = (data["totalnum"] as? JsonPrimitive)?.longOrNull ?: 0L
+        return Page(rows.mapNotNull { normalizeSearchItem(type, it) }, total, pageOffset + rows.size < total)
+    }
+
+    private fun normalizeSearchItem(type: String, raw: JsonObject): JsonObject? {
+        fun value(vararg keys: String): String = keys.firstNotNullOfOrNull { key ->
+            (raw[key] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+        }.orEmpty()
+        val name = value("songname", "albumName", "singerName", "dissname", "title", "name")
+        return when (type) {
+            "song" -> {
+                val mid = value("songmid", "mid")
+                if (mid.isEmpty()) return null
+                val singers = (raw["singer"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                val album = raw["album"] as? JsonObject
+                buildJsonObject {
+                    put("id", mid); put("name", name)
+                    put("artists", buildJsonArray { singers.forEach { singer -> add(buildJsonObject {
+                        put("name", singer.text("name")); put("mid", singer.text("mid").ifBlank { singer.text("id") })
+                    }) } })
+                    put("album", album?.text("name").orEmpty()); put("albumMid", album?.text("mid").orEmpty())
+                    put("durationMs", ((raw["interval"] as? JsonPrimitive)?.longOrNull ?: 0L) * 1000)
+                    put("cover", album?.text("mid")?.takeIf(String::isNotBlank)?.let {
+                        "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$it.jpg"
+                    }.orEmpty())
+                }
+            }
+            "artist" -> value("singerMID", "singerMid", "mid").takeIf(String::isNotBlank)?.let { id ->
+                buildJsonObject { put("mid", id); put("name", name); put("avatar", raw.text("singerPic").ifBlank { raw.text("pic") }) }
+            }
+            "album" -> value("albumMID", "albumMid", "mid").takeIf(String::isNotBlank)?.let { id ->
+                buildJsonObject {
+                    put("mid", id); put("name", name); put("artist", raw.text("singerName"))
+                    put("cover", "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$id.jpg")
+                }
+            }
+            "playlist" -> value("dissid", "id").takeIf(String::isNotBlank)?.let { id ->
+                buildJsonObject { put("id", id); put("name", name); put("creator", raw.text("creator")); put("cover", raw.text("imgurl")) }
+            }
+            else -> value("vid").takeIf(String::isNotBlank)?.let { id ->
+                buildJsonObject { put("vid", id); put("name", name); put("title", name); put("singer_name", raw.text("singer_name")); put("cover", raw.text("picurl")) }
+            }
+        }
     }
 
     suspend fun searchAll(query: String): SearchResults {
@@ -60,7 +124,39 @@ class QqApi(private val api: FantasticApi) {
         return SearchResults(songs, groups)
     }
 
-    suspend fun suggest(query: String): JsonObject = getJson("/qq/suggest?${params(mapOf("q" to query))}")
+    suspend fun suggest(query: String): JsonObject {
+        val url = HttpUrl.Builder().scheme("https").host("c.y.qq.com")
+            .addPathSegments("splcloud/fcgi-bin/smartbox_new.fcg")
+            .addQueryParameter("key", query).addQueryParameter("format", "json")
+            .addQueryParameter("inCharset", "utf-8").addQueryParameter("outCharset", "utf-8")
+            .addQueryParameter("platform", "yqq.json").addQueryParameter("remoteplace", "txt.yqq.center").build()
+        val root = getJson(Request.Builder().url(url).header("Accept", "application/json")
+            .header("Referer", "https://y.qq.com/").get().build())
+        val data = root["data"] as? JsonObject ?: return JsonObject(emptyMap())
+        fun items(section: String) = (((data[section] as? JsonObject)?.get("itemlist")) as? JsonArray).orEmpty()
+        return buildJsonObject {
+            put("songs", buildJsonArray { items("song").forEach { item ->
+                (item as? JsonObject)?.let { song -> add(buildJsonObject {
+                    put("mid", song.text("mid")); put("name", song.text("name")); put("artist", song.text("singer"))
+                    put("album", song.text("album")); put("durationMs", 0)
+                }) }
+            } })
+            put("artists", buildJsonArray { items("singer").forEach { item ->
+                (item as? JsonObject)?.let { singer -> add(buildJsonObject {
+                    put("mid", singer.text("mid")); put("name", singer.text("name")); put("avatar", singer.text("pic"))
+                }) }
+            } })
+            put("albums", buildJsonArray { items("album").forEach { item ->
+                (item as? JsonObject)?.let { album -> add(buildJsonObject {
+                    put("mid", album.text("mid")); put("name", album.text("name")); put("artist", album.text("singer"))
+                    put("cover", album.text("pic"))
+                }) }
+            } })
+        }
+    }
+
+    private fun JsonObject.text(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
     suspend fun song(id: String): JsonObject = getJson("/qq/song/${mid(id)}")
 
     internal suspend fun songTrack(id: String): Track = json.decodeFromJsonElement<QqSong>(song(id)).toTrack()
