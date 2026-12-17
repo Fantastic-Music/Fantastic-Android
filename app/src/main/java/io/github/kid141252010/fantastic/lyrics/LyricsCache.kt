@@ -29,7 +29,7 @@ internal class LyricsCache(context: Context) {
             val cached = snapshot.use {
                 val size = disk.fileSystem.metadata(it.data).size ?: 0L
                 if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
-                disk.fileSystem.read(it.data) { Json.decodeFromString<CachedLyrics>(readUtf8(size)) }
+                disk.fileSystem.read(it.data) { json.decodeFromString<CachedLyrics>(readUtf8(size)) }
             }
             if (cached.isQq && cached.qrcPolicy != QRC_POLICY) return@withContext null
             if (cached.song.lines.isNotEmpty()) {
@@ -47,7 +47,7 @@ internal class LyricsCache(context: Context) {
     suspend fun store(key: String, lyrics: CachedLyrics) = withContext(Dispatchers.IO) {
         if (lyrics.song.lines.isEmpty()) return@withContext
         val current = if (lyrics.isQq) lyrics.copy(qrcPolicy = QRC_POLICY) else lyrics
-        val data = Json.encodeToString(current).encodeToByteArray()
+        val data = json.encodeToString(current).encodeToByteArray()
         if (data.size.toLong() > MAX_DOCUMENT_BYTES) return@withContext
         try {
             val editor = disk.openEditor(key) ?: return@withContext
@@ -65,6 +65,8 @@ internal class LyricsCache(context: Context) {
     }
 
     private companion object {
+        // Older lyrics-v3 entries also stored a per-line narrow flag.
+        val json = Json { ignoreUnknownKeys = true }
         const val QRC_POLICY = 1
         val CachedLyrics.isQq get() = source == "qq" || source == "qqDirect"
         const val MAX_BYTES = 16L * 1024 * 1024

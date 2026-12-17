@@ -22,8 +22,8 @@ internal data class LyricLine(
     val end: Long,
     val main: LyricVoice,
     val background: LyricVoice = LyricVoice(),
+    // Null for ordinary songs; both left and right rows of a duet use the narrow frame.
     val duetRightAligned: Boolean? = null,
-    val narrow: Boolean = false,
     val paragraphBegin: Long? = null,
     val paragraphEnd: Long? = null,
     val backgroundBegin: Long? = null,

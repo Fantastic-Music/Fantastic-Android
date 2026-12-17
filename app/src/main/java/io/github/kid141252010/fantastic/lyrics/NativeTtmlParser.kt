@@ -550,14 +550,14 @@ internal fun startsRtl(text: String): Boolean {
     return false
 }
 
-internal fun duetLineLayout(song: ParsedSong): List<DuetLineLayout>? {
+internal fun duetRightAlignments(song: ParsedSong): BooleanArray? {
     if (song.timing != "Word" && song.timing != "Line") return null
-    val people = song.agents.values.count { it.type == "person" }
-    if (people + song.agents.values.count { it.type == "other" } < 2) return null
+    if (song.agents.values.count { it.type == "person" || it.type == "other" } < 2) return null
     var previous = -1
     var opposite = false
     var hasOpposite = false
-    val layout = song.lines.mapIndexed { index, line ->
+    val layout = BooleanArray(song.lines.size) { index ->
+        val line = song.lines[index]
         val type = song.agents[line.agent]?.type
         var lineOpposite = false
         if (line.agent.isNotEmpty() && type != "group" && (previous >= 0 || type == "person" || type == "other")) {
@@ -571,7 +571,7 @@ internal fun duetLineLayout(song: ParsedSong): List<DuetLineLayout>? {
             lineOpposite = opposite
             hasOpposite = hasOpposite || opposite
         }
-        DuetLineLayout(startsRtl(line.main.text) != lineOpposite, type != "person" || people > 1)
+        startsRtl(line.main.text) != lineOpposite
     }
     return layout.takeIf { hasOpposite }
 }

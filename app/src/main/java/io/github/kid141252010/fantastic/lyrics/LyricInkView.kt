@@ -1441,14 +1441,13 @@ internal class LyricInkView(context: Context) : View(context) {
         foregroundPivotY = 0f
         val model = line
         val edge = dp(32f)
-        val usable = (width - 2 * edge).toInt().coerceAtLeast(1)
         val duetRightAligned = model?.duetRightAligned
         val wordRightAligned = if (isWord && model != null) duetRightAligned ?: startsRtl(model.main.text) else false
-        val available = if (model?.narrow == true && duetRightAligned != null) {
+        val available = if (duetRightAligned != null) {
             // The width fraction applies inside the row margins, before text padding.
             val margin = dp(KARAOKE_ROW_MARGIN_DP)
             ((width - 2 * margin) * .85f - 2 * (edge - margin)).roundToInt().coerceAtLeast(1)
-        } else usable
+        } else (width - 2 * edge).toInt().coerceAtLeast(1)
         val x = if (duetRightAligned == true) width - edge - available else edge
         val padding = edge - dp(KARAOKE_ROW_MARGIN_DP)
         val frameLeft = x - padding

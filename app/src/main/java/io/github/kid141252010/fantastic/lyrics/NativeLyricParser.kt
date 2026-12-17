@@ -57,7 +57,6 @@ internal class ParsedLine(
 internal class ParsedSection(val begin: Long, val end: Long, val type: String, val lines: List<ParsedLine>)
 internal class ParsedAgent(val type: String, val name: String)
 internal class ParsedAnnotation(val language: String, val type: String, val automatic: Boolean)
-internal class DuetLineLayout(val duetRightAligned: Boolean, val narrow: Boolean)
 
 internal class ParsedSong(
     val timing: String,
@@ -158,7 +157,7 @@ internal suspend fun selectNativeLyrics(kind: String, data: JsonObject, language
 
 internal suspend fun ParsedSong.toLyricSong(): LyricSong {
     val context = currentCoroutineContext()
-    val layout = duetLineLayout(this)
+    val alignments = duetRightAlignments(this)
     return LyricSong(
         timing = timing,
         duration = duration,
@@ -175,15 +174,14 @@ internal suspend fun ParsedSong.toLyricSong(): LyricSong {
                 latest = max(latest, token.end)
             }
             val begin = if (line.begin != 0L) line.begin else earliest.takeUnless { it == Long.MAX_VALUE } ?: 0L
-            val duet = layout?.get(index)
-            val rightAligned = duet?.duetRightAligned == true
+            val duetRightAligned = alignments?.get(index)
+            val rightAligned = duetRightAligned == true
             LyricLine(
                 begin = begin,
                 end = max(begin, latest),
                 main = line.main.toLyricVoice(timing == "Word", rightAligned),
                 background = line.background.toLyricVoice(timing == "Word", rightAligned),
-                duetRightAligned = duet?.duetRightAligned,
-                narrow = duet?.narrow == true,
+                duetRightAligned = duetRightAligned,
                 paragraphBegin = line.paragraphBegin,
                 paragraphEnd = line.paragraphEnd,
                 backgroundBegin = line.backgroundBegin,
