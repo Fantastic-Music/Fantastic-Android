@@ -1239,14 +1239,14 @@ internal class LyricInkView(context: Context) : View(context) {
             } else emptyList()
             val overwide = naturalMainWidth > available || naturalReadingWidth > available ||
                 (hasRuby && ruby.sumOf { it.width.toDouble() } > available)
-            val interior = analysis.hints.hasInteriorSeam(mainStart, gapEnd)
-            val parts = if (mainText.length > 1 && (overwide || interior)) {
-                LyricSpanFragments.split(mainText, readingText, ruby.size, token.language.ifEmpty { fallbackLanguage },
+            val language = LyricSpanFragments.mergedLanguage(mainText, token.language.ifEmpty { fallbackLanguage })
+            val chinese = language == LyricSpanFragments.SpanLanguage.ZH
+            val parts = if (language != null && (chinese || overwide || analysis.hints.hasInteriorSeam(mainStart, gapEnd))) {
+                LyricSpanFragments.split(mainText, readingText, ruby.size, language,
                     duetRightAligned == true, available.toFloat(), minimumFill,
-                    phraseMatches?.spans(rawSource, mainStart, gapEnd) ?: LyricPhraseMatcher.EMPTY_SPANS, overwide,
-                    LyricTextWrapEngine.boundaries(mainText),
-                    { LyricTextWrapEngine.boundaries(it).characters },
-                    analysis.hints, mainStart,
+                    if (chinese) LyricPhraseMatcher.EMPTY_SPANS else
+                        phraseMatches?.spans(rawSource, mainStart, gapEnd) ?: LyricPhraseMatcher.EMPTY_SPANS,
+                    overwide, analysis, mainStart, LyricTextWrapEngine::boundaries,
                 ) { start, end, rs, re, rubyStart, rubyEnd ->
                     val body = Layout.getDesiredWidth(mainLayoutText, mainSpaced.displayOffset(start),
                         mainSpaced.displayEndOffset(end), mainPaint)
@@ -1579,9 +1579,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 val canPair = timed && showPronunciation
                 val hasPairs = canPair && tokens.any { it.pronunciation.isNotBlank() }
                 val linePairs = if (canPair && !hasPairs && voice.pronunciation.isNotBlank()) {
-                    LyricSpanFragments.pairLine(tokens, voice.pronunciation, fallbackLanguage, duetRightAligned == true) {
-                        Layout.getDesiredWidth(LyricTextAutospace.apply(it).layoutText(), paint) > available
-                    }
+                    LyricSpanFragments.pairLine(tokens, voice.pronunciation, fallbackLanguage, duetRightAligned == true)
                 } else null
                 paired = hasPairs || linePairs != null
                 y = addTimedVoice(linePairs ?: tokens, paint, backing, duetRightAligned, x, y, available, paired, animated = timed)
