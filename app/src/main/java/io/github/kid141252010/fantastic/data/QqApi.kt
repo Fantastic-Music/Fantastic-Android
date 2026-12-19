@@ -64,6 +64,7 @@ class QqApi(private val api: FantasticApi) {
             (raw[key] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
         }.orEmpty()
         val name = value("songname", "albumName", "singerName", "dissname", "mv_name", "title", "name")
+        val subtitle = value("subtitle", "subTitle", "sub_title", "songsubtitle", "albumSubtitle")
         return when (type) {
             "song" -> {
                 val mid = value("songmid", "mid")
@@ -77,6 +78,7 @@ class QqApi(private val api: FantasticApi) {
                         put("name", singer.text("name")); put("mid", singer.text("mid").ifBlank { singer.text("id") })
                     }) } })
                     put("album", album?.text("name").orEmpty().ifBlank { raw.text("albumname") }); put("albumMid", albumMid)
+                    put("subtitle", subtitle)
                     put("durationMs", ((raw["interval"] as? JsonPrimitive)?.longOrNull ?: 0L) * 1000)
                     put("cover", albumMid.takeIf(String::isNotBlank)?.let {
                         "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$it.jpg"
@@ -89,6 +91,7 @@ class QqApi(private val api: FantasticApi) {
             "album" -> value("albumMID", "albumMid", "mid").takeIf(String::isNotBlank)?.let { id ->
                 buildJsonObject {
                     put("mid", id); put("name", name); put("artist", raw.text("singerName"))
+                    put("subtitle", value("subtitle", "subTitle", "sub_title", "albumSubtitle"))
                     put("cover", raw.text("albumPic").ifBlank { "https://y.gtimg.cn/music/photo_new/T002R{w}x{h}M000$id.jpg" })
                 }
             }
@@ -124,6 +127,7 @@ class QqApi(private val api: FantasticApi) {
                 (item as? JsonObject)?.let { song -> add(buildJsonObject {
                     put("mid", song.text("mid")); put("name", song.text("name")); put("artist", song.text("singer"))
                     put("album", song.text("album")); put("durationMs", 0)
+                    put("subtitle", song.text("subtitle").ifBlank { song.text("subTitle") })
                 }) }
             } })
             put("artists", buildJsonArray { items("singer").forEach { item ->
@@ -134,6 +138,7 @@ class QqApi(private val api: FantasticApi) {
             put("albums", buildJsonArray { items("album").forEach { item ->
                 (item as? JsonObject)?.let { album -> add(buildJsonObject {
                     put("mid", album.text("mid")); put("name", album.text("name")); put("artist", album.text("singer"))
+                    put("subtitle", album.text("subtitle").ifBlank { album.text("subTitle") })
                     put("cover", album.text("pic"))
                 }) }
             } })
@@ -222,6 +227,7 @@ suspend fun album(id: String): JsonObject {
         put("album", buildJsonObject {
             put("mid", albumMid)
             put("name", basic.text("albumName"))
+            put("subtitle", basic.text("albumSubtitle").ifBlank { basic.text("subtitle") }.ifBlank { basic.text("subTitle") })
             put("cover", "https://y.gtimg.cn/music/photo_new/T002R800x800M000$albumMid.jpg")
             put("publishTime", dateMillis(basic.text("publishDate")))
             put("size", songPage.long("totalNum"))
@@ -364,6 +370,7 @@ fun downloadUrl(id: String, quality: String): String = api.url("/qq/song/${mid(i
         val file = value.objectAt("file")
         put("id", songMid)
         put("name", value.text("name").ifEmpty { value.text("title") })
+        put("subtitle", value.text("subtitle").ifBlank { value.text("subTitle") }.ifBlank { value.text("songsubtitle") })
         put("artists", JsonArray(value.arrayAt("singer").mapNotNull { it as? JsonObject }.map(::artistCredit)))
         put("album", value.objectAt("album").text("name").ifEmpty { value.objectAt("album").text("title") })
         put("albumMid", albumMid)

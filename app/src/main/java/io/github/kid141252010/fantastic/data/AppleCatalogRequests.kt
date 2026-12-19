@@ -206,6 +206,8 @@ internal object AppleCatalogRequests {
     val SEARCH_PAGE_PARAMS = mapOf(
         "limit" to SEARCH_LIMIT.toString(), "with" to "serverBubbles", "omit[resource]" to "autos",
         "include[songs]" to "artists", "relate[songs]" to "albums",
+        "fields[songs]" to "name,artistName,albumName,albumArtistName,artwork,contentRating,url,durationInMillis",
+        "fields[albums]" to "name,artistName,artwork,contentRating,url,releaseDate,trackCount",
     )
     private val PAGINATION_PARAMS = mapOf("limit" to SEARCH_LIMIT.toString(), "offset" to "", "with" to "attributes", "l" to "")
     val TRACK_PARAMS = mapOf(
