@@ -14,20 +14,33 @@ internal class LyricSpanPart(
 
 internal object LyricSpanFragments {
     /** Preserve graphemes, including variation selectors. Whitespace belongs to the aligned side. */
-    private fun visibleEnds(text: String, characters: IntArray, right: Boolean): IntArray {
-        val ends = IntArray(characters.lastIndex)
+    private fun visibleEnds(text: String, characters: IntArray, sourceStart: Int, right: Boolean): IntArray {
+        // Reuse the voice's grapheme boundaries instead of running word/phrase analysis per span.
+        val first = characters.binarySearch(sourceStart).let { if (it >= 0) it else -it - 2 }
+        val last = characters.binarySearch(sourceStart + text.length).let { if (it >= 0) it else -it - 1 }
+        val ends = IntArray(last - first)
         var count = 0
-        for (index in 0 until characters.lastIndex) {
-            val start = characters[index]
+        for (index in first until last) {
+            val start = (characters[index] - sourceStart).coerceAtLeast(0)
             if (text[start].isWhitespace()) continue
             if (count > 0 && !right) ends[count - 1] = start
-            ends[count++] = characters[index + 1]
+            ends[count++] = characters[index + 1] - sourceStart
         }
         if (count > 0) ends[count - 1] = text.length
         return if (count == ends.size) ends else ends.copyOf(count)
     }
 
-    private enum class SpanLanguage { ZH, JA, OTHER }
+    enum class SpanLanguage { ZH, JA, OTHER }
+
+    /** Ignore alignment spaces around a single code point; split still checks grapheme boundaries. */
+    fun mergedLanguage(text: String, language: String): SpanLanguage? {
+        if (text.length < 2) return null
+        val first = text.indexOfFirst { !it.isWhitespace() }
+        if (first < 0) return null
+        val afterFirst = first + Character.charCount(text.codePointAt(first))
+        if (text.indexOfLast { !it.isWhitespace() } < afterFirst) return null
+        return spanLanguage(text, language)
+    }
 
     private fun spanLanguage(text: String, language: String): SpanLanguage {
         val tag = language.trim().substringBefore('-').substringBefore('_')
@@ -53,11 +66,9 @@ internal object LyricSpanFragments {
     /** Untimed, whole-line romanization is usable only when every syllable has exactly one base. */
     fun pairLine(
         tokens: List<LyricToken>, reading: String, fallbackLanguage: String, right: Boolean,
-        overwide: (String) -> Boolean,
     ): List<LyricToken>? {
         if (reading.none { it.isWhitespace() } || tokens.none {
-                it.text.length > 1 && spanLanguage(it.text, it.language.ifEmpty { fallbackLanguage }) == SpanLanguage.ZH &&
-                    overwide(it.text)
+                mergedLanguage(it.text, it.language.ifEmpty { fallbackLanguage }) == SpanLanguage.ZH
             }) return null
         val ends = IntArray(tokens.size)
         var cursor = 0
@@ -159,21 +170,19 @@ internal object LyricSpanFragments {
     private fun projected(count: Int, size: Int, total: Int) = ((count.toLong() * size + total / 2) / total).toInt()
 
     /**
-     * Only over-wide Chinese spans acquire per-character reading columns. Other scripts keep
+     * Chinese spans always acquire per-character columns. Other scripts keep
      * contiguous runs for shaping; their visual line cuts are not language or timing boundaries.
      */
     fun split(
-        text: String, reading: String, rubyCount: Int, language: String, right: Boolean,
+        text: String, reading: String, rubyCount: Int, spanLanguage: SpanLanguage, right: Boolean,
         available: Float, minimumFill: Float, phrases: IntArray, overwide: Boolean,
-        analysis: LyricLineBreakPlanner.Boundaries, characters: (String) -> IntArray,
-        sourceHints: LyricBreakHints, sourceStart: Int,
+        source: LyricLineBreakPlanner.Boundaries, sourceStart: Int,
+        boundaries: (String) -> LyricLineBreakPlanner.Boundaries,
         measure: (start: Int, end: Int, readingStart: Int, readingEnd: Int, rubyStart: Int, rubyEnd: Int) -> Float,
     ): List<LyricSpanPart> {
-        val visible = visibleEnds(text, analysis.characters, right)
+        val visible = visibleEnds(text, source.characters, sourceStart, right)
         if (visible.size < 2) return emptyList()
-        val spanLanguage = spanLanguage(text, language)
         val chinese = spanLanguage == SpanLanguage.ZH
-        val perCharacter = chinese && overwide
         val syllables = if (chinese && reading.isNotBlank()) syllableEnds(text, visible, reading, right) else null
         fun countAt(offset: Int): Int {
             val index = visible.binarySearch(offset)
@@ -181,7 +190,7 @@ internal object LyricSpanFragments {
         }
         fun rubyAt(count: Int) = projected(count, rubyCount, visible.size)
         val greedy = overwide && spanLanguage == SpanLanguage.OTHER && !LyricBreakHints.hasHyphen(text)
-        val readingChars = if (!chinese && !greedy && reading.isNotBlank()) characters(reading) else null
+        val readingChars = if (!chinese && !greedy && reading.isNotBlank()) boundaries(reading).characters else null
         fun readingAt(count: Int): Int = when {
             greedy || count == 0 -> 0
             syllables != null -> syllables[count - 1]
@@ -190,7 +199,7 @@ internal object LyricSpanFragments {
         }
         // A chain or pause can straddle provider span boundaries. The outer planner sees every seam.
         val rows = if (chinese || !overwide) null else {
-            LyricLineBreakPlanner.fragmentEnds(text, analysis, available, minimumFill, phrases, greedy) { start, end ->
+            LyricLineBreakPlanner.fragmentEnds(text, boundaries(text), available, minimumFill, phrases, greedy) { start, end ->
                 val a = countAt(start)
                 val b = countAt(end)
                 if (spanLanguage == SpanLanguage.JA) {
@@ -219,7 +228,7 @@ internal object LyricSpanFragments {
                     if (index == 0) 0 else rows[index - 1], visible.size)
             }
         }
-        val parts = ArrayList<LyricSpanPart>(if (perCharacter) visible.size else 2)
+        val parts = ArrayList<LyricSpanPart>(if (chinese) visible.size else 2)
         var prior = 0
         var row = 0
         var nextRow = if (rows == null) Int.MAX_VALUE else countAt(rows[0])
@@ -231,7 +240,7 @@ internal object LyricSpanFragments {
                 row++
                 nextRow = if (row < rows.size) countAt(rows[row]) else Int.MAX_VALUE
             }
-            if (!perCharacter && !rowEnd && !sourceHints.seam(sourceStart + end) && end != text.length) continue
+            if (!chinese && !rowEnd && !source.hints.seam(sourceStart + end) && end != text.length) continue
             if (prior == 0 && end == text.length) return emptyList()
             parts += LyricSpanPart(end, readingAt(count), rubyAt(count), prior, visible.size)
             prior = count
