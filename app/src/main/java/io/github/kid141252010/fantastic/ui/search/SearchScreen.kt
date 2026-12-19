@@ -375,18 +375,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         }
         if (term.isNotEmpty()) {
             val tabs = remember(source, librarySelected) {
-                val available = searchTabs.filter { (librarySelected || source != Source.Netease || it.kind != SearchCatalog.Kind.Video) &&
+                searchTabs.filter { (librarySelected || source != Source.Netease || it.kind != SearchCatalog.Kind.Video) &&
                     (!librarySelected || it.kind in setOf(null, SearchCatalog.Kind.Artist, SearchCatalog.Kind.Album, SearchCatalog.Kind.Song)) }
-                if (source == Source.Apple && !librarySelected) available.sortedBy { tab ->
-                    when (tab.kind) {
-                        null -> 0
-                        SearchCatalog.Kind.Playlist -> 1
-                        SearchCatalog.Kind.Artist -> 2
-                        SearchCatalog.Kind.Album -> 3
-                        SearchCatalog.Kind.Song -> 4
-                        SearchCatalog.Kind.Video -> 5
-                    }
-                } else available
             }
             val selected = tabs.indexOfFirst { it.kind == kind }.coerceAtLeast(0)
             SecondaryScrollableTabRow(selectedTabIndex = selected, edgePadding = Dimens.Page) {
