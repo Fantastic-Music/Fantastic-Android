@@ -133,6 +133,11 @@ private class SearchResults(
     var error by mutableStateOf<String?>(null)
     var pageRequest by mutableIntStateOf(0)
     var handledPageRequest = 0
+    var playlistBusy by mutableStateOf(false)
+    var playlistLoaded by mutableStateOf(false)
+    var playlistError by mutableStateOf<String?>(null)
+    var playlistRequest by mutableIntStateOf(0)
+    var handledPlaylistRequest = 0
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -260,6 +265,33 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
             result.error = e.message ?: AppText.get(R.string.catalog_server_connection)
         } finally {
             result.busy = false
+        }
+    }
+    LaunchedEffect(active, overview, appleTopResults, appleSearchBlocked, overview.playlistRequest) {
+        if (!active || !appleTopResults || appleSearchBlocked || term.isEmpty()) return@LaunchedEffect
+        if (overview.playlistLoaded && overview.playlistRequest == overview.handledPlaylistRequest) return@LaunchedEffect
+        if (overview.playlistRequest == 0) delay(330)
+        overview.playlistBusy = true
+        overview.playlistError = null
+        overview.handledPlaylistRequest = overview.playlistRequest
+        try {
+            val page = search.search(source, SearchCatalog.Kind.Playlist, term, requestStorefront)
+            val playlistGroup = SearchCatalog.Group(
+                SearchCatalog.Kind.Playlist.id,
+                SearchCatalog.Kind.Playlist.title,
+                SearchCatalog.Kind.Playlist,
+                page.items,
+                page.next,
+            )
+            overview.groups = overview.groups.filterNot { it.kind == SearchCatalog.Kind.Playlist } +
+                listOfNotNull(playlistGroup.takeIf { it.items.isNotEmpty() })
+            overview.playlistLoaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            overview.playlistError = e.message ?: AppText.get(R.string.catalog_server_connection)
+        } finally {
+            overview.playlistBusy = false
         }
     }
 
@@ -510,6 +542,17 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                             TextButton(enabled = !result.busy, onClick = { result.pageRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
                         }
                     }
+                } else if (appleTopResults) {
+                    val previewCount = minOf(result.items.size, 6)
+                    items(previewCount, key = { index ->
+                        val hit = result.items[index]
+                        "${hit.source}:${hit.kind}:${hit.id}"
+                    }) { index ->
+                        val hit = result.items[index]
+                        SearchHitRow(app, hit, player, requestStorefront, focus, onOpen, favoriteKeys, downloadsByTrack,
+                            librarySelected = librarySelected, onOpenLibraryAlbum = onOpenLibraryAlbum,
+                            showLibrarySources = showLibrarySources)
+                    }
                 } else {
                     items(result.items, key = { "${it.source}:${it.kind}:${it.id}" }) { hit ->
                         SearchHitRow(app, hit, player, requestStorefront, focus, onOpen, favoriteKeys, downloadsByTrack,
@@ -517,10 +560,60 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                             showLibrarySources = showLibrarySources)
                     }
                 }
+                if (appleTopResults) {
+                    val playlistGroup = overview.groups.firstOrNull { it.kind == SearchCatalog.Kind.Playlist }
+                    if (overview.playlistBusy && !overview.playlistLoaded) item("apple-playlists-loading") {
+                        Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
+                    }
+                    if (playlistGroup != null) {
+                        item(key = "group-title:${playlistGroup.key}") {
+                            Md3MediaSectionHeader(playlistGroup.title) {
+                                if (playlistGroup.items.size > 6 || playlistGroup.next != null) {
+                                    TextButton(onClick = { kind = SearchCatalog.Kind.Playlist; focus.clearFocus() }) {
+                                        Text(stringResource(R.string.catalog_see_all))
+                                    }
+                                }
+                            }
+                        }
+                        items(playlistGroup.items.take(6), key = { "${playlistGroup.key}:${it.source}:${it.kind}:${it.id}" }) { hit ->
+                            SearchHitRow(app, hit, player, requestStorefront, focus, onOpen, favoriteKeys, downloadsByTrack,
+                                librarySelected = librarySelected, onOpenLibraryAlbum = onOpenLibraryAlbum,
+                                showLibrarySources = showLibrarySources)
+                        }
+                    }
+                    if (overview.playlistError != null) item("apple-playlists-error") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.catalog_source_search_failed,
+                                SearchCatalog.Kind.Playlist.title, overview.playlistError.orEmpty()),
+                                Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
+                            TextButton(enabled = !overview.playlistBusy, onClick = { overview.playlistRequest++ }) {
+                                Text(stringResource(R.string.catalog_retry))
+                            }
+                        }
+                    }
+                }
+                if (appleTopResults) {
+                    val remainingStart = minOf(result.items.size, 6)
+                    items(result.items.size - remainingStart, key = { index ->
+                        val hit = result.items[remainingStart + index]
+                        "${hit.source}:${hit.kind}:${hit.id}"
+                    }) { index ->
+                        val hit = result.items[remainingStart + index]
+                        SearchHitRow(app, hit, player, requestStorefront, focus, onOpen, favoriteKeys, downloadsByTrack,
+                            librarySelected = librarySelected, onOpenLibraryAlbum = onOpenLibraryAlbum,
+                            showLibrarySources = showLibrarySources)
+                    }
+                }
+                val hasApplePlaylistResults = appleTopResults && overview.groups.any {
+                    it.kind == SearchCatalog.Kind.Playlist && it.items.isNotEmpty()
+                }
+                val applePlaylistPending = appleTopResults && !overview.playlistLoaded && overview.playlistError == null
+                val noResults = if (kind == null && !appleTopResults) result.groups.isEmpty() && result.failures.isEmpty()
+                    else result.items.isEmpty() && !hasApplePlaylistResults && !applePlaylistPending &&
+                        (!appleTopResults || overview.playlistError == null)
                 if (librarySelected && librarySnapshot.persistenceError && result.loaded && result.groups.isEmpty()) item("library-error") {
                     Md3EmptyState(stringResource(R.string.catalog_library_unavailable_title), stringResource(R.string.catalog_library_unavailable_message), icon = Icons.Rounded.ErrorOutline)
                 }
-                val noResults = if (kind == null && !appleTopResults) result.groups.isEmpty() && result.failures.isEmpty() else result.items.isEmpty()
                 val error = result.error
                 if (result.busy) item("loading") {
                     Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
