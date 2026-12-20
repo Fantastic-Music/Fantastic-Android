@@ -9,6 +9,18 @@ internal fun String?.normalizedAppleCountry(): String? =
     this?.takeIf { it.length == 2 && it.all { char -> char in 'a'..'z' || char in 'A'..'Z' } }
         ?.lowercase(java.util.Locale.ROOT)
 
+internal fun appendCatalogSubtitle(title: String, subtitle: String): String {
+    val main = title.trim()
+    val extra = subtitle.trim()
+    return when {
+        main.isEmpty() -> extra
+        extra.isEmpty() || extra.equals(main, ignoreCase = true) || main.endsWith(" - $extra") -> main
+        else -> "$main - $extra"
+    }
+}
+
+
+
 /** 界面统一使用的歌曲。 */
 @Serializable
 data class Track(
@@ -56,7 +68,7 @@ data class Track(
 fun NeteaseSong.toTrack() = Track(
     id = id,
     source = Source.Netease,
-    title = name,
+    title = appendCatalogSubtitle(name, subtitle),
     artist = artists.joinToString(" / ") { it.name },
     album = album,
     artworkTemplate = cover.ifBlank { null },
@@ -93,11 +105,12 @@ data class QqSong(
     val discNumber: Int = 0,
     val trackNumber: Int = 0,
     val meta: QqSongMeta? = null,
+    val subtitle: String = "",
 ) {
     fun toTrack() = Track(
         id = id,
         source = Source.QQ,
-        title = name,
+        title = appendCatalogSubtitle(name, subtitle),
         artist = artists.joinToString(" / ") { it.name },
         album = album,
         artworkTemplate = cover,

@@ -73,20 +73,34 @@ class NeteaseApi private constructor(
         fun rows(key: String) = (result[key] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
         fun JsonObject.number(key: String) = (this[key] as? JsonPrimitive)?.longOrNull ?: 0L
+        fun JsonObject.texts(vararg keys: String): List<String> = keys.flatMap { key ->
+            when (val value = this[key]) {
+                is JsonPrimitive -> listOf(value.contentOrNull.orEmpty())
+                is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                else -> emptyList()
+            }
+        }.map(String::trim).filter(String::isNotEmpty).distinct()
+        fun JsonObject.catalogSubtitle(): String = texts("subtitle", "subTitle", "sub_title", "tns", "alia", "alias", "transNames")
+            .joinToString(" / ")
         val songs = rows("songs").map { raw ->
             val album = (raw["al"] ?: raw["album"]) as? JsonObject
             val artists = ((raw["ar"] ?: raw["artists"]) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
                 NeteaseArtistCredit(a.text("name"), a.text("id"), a.text("picUrl"))
             } }
-            NeteaseSong(raw.text("id"), raw.text("name"), artists, album?.text("name").orEmpty(), album?.text("id").orEmpty(),
-                raw.number("dt").takeIf { it > 0 } ?: raw.number("duration"), album?.text("picUrl").orEmpty(),
-                vip = raw.number("fee") == 1L, mv = raw.text("mv").ifBlank { raw.text("mvid") })
+            NeteaseSong(
+                id = raw.text("id"), name = raw.text("name"), artists = artists,
+                album = album?.text("name").orEmpty(), albumMid = album?.text("id").orEmpty(),
+                durationMs = raw.number("dt").takeIf { it > 0 } ?: raw.number("duration"),
+                cover = album?.text("picUrl").orEmpty(), vip = raw.number("fee") == 1L,
+                mv = raw.text("mv").ifBlank { raw.text("mvid") }, subtitle = raw.catalogSubtitle(),
+            )
         }
         val albums = rows("albums").map { raw ->
             val artists = (raw["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { a ->
                 NeteaseArtistCredit(a.text("name"), a.text("id"), a.text("picUrl"))
             } }
-            NeteaseAlbumSummary(raw.text("id"), raw.text("name"), raw.text("picUrl"), raw.number("publishTime"), raw.number("size"), artists)
+            NeteaseAlbumSummary(raw.text("id"), raw.text("name"), raw.text("picUrl"), raw.number("publishTime"), raw.number("size"), artists,
+                subtitle = raw.catalogSubtitle())
         }
         val artists = rows("artists").map { raw ->
             NeteaseArtistSummary(raw.text("id"), raw.text("name"), raw.text("picUrl"), raw.number("albumSize"), raw.number("mvSize"))
@@ -105,9 +119,9 @@ class NeteaseApi private constructor(
     }
 
     suspend fun suggest(query: String): NeteaseSuggestions = NeteaseSuggestions(
-        songs = search(query, NeteaseSearchKind.Song, 8).songs.map { NeteaseSuggestSong(it.id, it.name, it.artists.joinToString(" / ") { a -> a.name }) },
+        songs = search(query, NeteaseSearchKind.Song, 8).songs.map { NeteaseSuggestSong(it.id, it.name, it.artists.joinToString(" / ") { a -> a.name }, it.subtitle) },
         artists = search(query, NeteaseSearchKind.Artist, 4).artists,
-        albums = search(query, NeteaseSearchKind.Album, 4).albums.map { NeteaseSuggestAlbum(it.mid, it.name, it.artists.joinToString(" / ") { a -> a.name }, it.cover) },
+        albums = search(query, NeteaseSearchKind.Album, 4).albums.map { NeteaseSuggestAlbum(it.mid, it.name, it.artists.joinToString(" / ") { a -> a.name }, it.cover, it.subtitle) },
     )
 
     suspend fun hotSearches(): List<String> {
@@ -359,6 +373,7 @@ data class NeteaseSong(
     val vip: Boolean = false,
     val ttml: Boolean = false,
     val mv: String = "",
+    val subtitle: String = "",
 )
 
 @Serializable
@@ -375,6 +390,7 @@ data class NeteaseAlbumSummary(
     val publishTime: Long = 0,
     val size: Long = 0,
     val artists: List<NeteaseArtistCredit> = emptyList(),
+    val subtitle: String = "",
 )
 
 @Serializable
@@ -407,7 +423,7 @@ data class NeteaseSearchResult(
 )
 
 @Serializable
-data class NeteaseSuggestSong(val mid: String = "", val name: String = "", val artist: String = "")
+data class NeteaseSuggestSong(val mid: String = "", val name: String = "", val artist: String = "", val subtitle: String = "")
 
 @Serializable
 data class NeteaseSuggestAlbum(
@@ -415,6 +431,7 @@ data class NeteaseSuggestAlbum(
     val name: String = "",
     val artist: String = "",
     val cover: String = "",
+    val subtitle: String = "",
 )
 
 @Serializable
@@ -435,6 +452,7 @@ data class NeteaseAlbum(
     val language: String = "",
     val description: String = "",
     val artists: List<NeteaseArtistCredit> = emptyList(),
+    val subtitle: String = "",
 )
 
 @Serializable

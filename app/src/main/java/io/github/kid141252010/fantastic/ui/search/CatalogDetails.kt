@@ -101,6 +101,7 @@ import coil3.compose.AsyncImage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.R
+import io.github.kid141252010.fantastic.data.appendCatalogSubtitle
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleCatalogPage
@@ -818,7 +819,7 @@ private fun DetailBody(
                             if (multipleDiscs && track.discNumber > 0) "${track.discNumber}-$it" else it.toString()
                         }
                         AmSongRow(
-                            title = track.title,
+                            title = entry.title,
                             subtitle = if (numberedAlbumSection) "" else track.source.librarySubtitle(track.artist, showSource = true),
                             style = rowStyle,
                             artworkUrl = entry.artwork ?: track.artwork(120),
@@ -1452,7 +1453,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
         }
         val description = listOf("description", "plainEditorialNotes", "editorialNotes", "artistBio")
             .firstNotNullOfOrNull { key -> detailPlainText(resource.attributes[key]).takeIf { it.isNotBlank() } }.orEmpty()
-        return DetailPage(resource.name, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+        return DetailPage(resource.displayName, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
             resource.artworkUrl(600), description, facts, resource.toTrack(resourceCountry).takeIf { target.kind == "song" }, sections,
             if (target.kind == "music-video") AppText.get(R.string.catalog_music_video_notice) else null,
             country = resourceCountry, artistArtwork = resource.artistArtwork())
@@ -1481,7 +1482,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
             albumArtist = song.albumArtist.ifBlank { album.artist },
         ) }
         return DetailEntry(DetailTarget(Source.Apple, normalizedKind(resource.type), resource.id, entryCountry),
-            resource.name, resource.artist, resource.artworkUrl(600) ?: track?.artwork(600), track, resource.durationMs,
+            resource.displayName, resource.artist, resource.artworkUrl(600) ?: track?.artwork(600), track, resource.durationMs,
             releaseDate = resource.attributes.detailString("releaseDate").takeIf(String::isNotBlank),
             trackCount = resource.attributes.detailString("trackCount").toIntOrNull()?.takeIf { it >= 0 })
     }
@@ -1495,7 +1496,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
             if (song.id != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_song))
             val metadata = info.meta as? JsonObject
             val track = if (qqSong == null) song.toTrack() else json.decodeFromJsonElement<QqSong>(qqSong).toTrack()
-            DetailPage(song.name, song.artists.joinToString(" / ") { it.name }, artwork(song.cover),
+            DetailPage(track.title, song.artists.joinToString(" / ") { it.name }, artwork(song.cover),
                 detailPlainText(metadata?.get("intro")), buildList {
                     if (song.album.isNotBlank()) add(AppText.get(R.string.catalog_section_albums) to song.album)
                     if (song.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(song.durationMs))
@@ -1525,7 +1526,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 app.library.recordAlbumMetadata(LibraryAlbumMetadata(target.source, target.id, albumArtist, albumTracks, count,
                     artists = albumArtistHits(target.source, album.artists)), expectedRevision)
             }
-            DetailPage(album.name, albumArtist, artwork(album.cover), detailPlainText(JsonPrimitive(album.description)),
+            DetailPage(appendCatalogSubtitle(album.name, album.subtitle), albumArtist, artwork(album.cover), detailPlainText(JsonPrimitive(album.description)),
                 buildList {
                     album.size?.takeIf { it >= 0 }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it.toString()) }
                     detailDate(album.publishTime)?.let { add(AppText.get(R.string.catalog_fact_release_date) to it) }
@@ -1586,7 +1587,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
         track.title, track.artist, track.artwork(160), track)
 
     private fun albumEntries(albums: List<NeteaseAlbumSummary>): List<DetailEntry> = albums.filter { it.mid.isNotBlank() }.map {
-        DetailEntry(DetailTarget(target.source, "album", it.mid), it.name,
+        DetailEntry(DetailTarget(target.source, "album", it.mid), appendCatalogSubtitle(it.name, it.subtitle),
             it.artists.joinToString(" / ") { artist -> artist.name }, artwork(it.cover))
     }
 

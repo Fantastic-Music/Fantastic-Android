@@ -137,7 +137,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             items = when (kind) {
                 Kind.Song -> page.songs.map { trackHit(it.toTrack()) }
                 Kind.Artist -> page.artists.map { CatalogHit(source, kind.id, it.mid, it.name, artwork = it.avatar) }
-                Kind.Album -> page.albums.map { CatalogHit(source, kind.id, it.mid, it.name, it.artists.joinToString(" / ") { a -> a.name }, it.cover) }
+                Kind.Album -> page.albums.map { CatalogHit(source, kind.id, it.mid, appendCatalogSubtitle(it.name, it.subtitle), it.artists.joinToString(" / ") { a -> a.name }, it.cover) }
                 Kind.Playlist -> page.playlists.map { CatalogHit(source, kind.id, it.id, it.name, it.creator, it.cover) }
                 Kind.Video -> emptyList()
             }
@@ -166,16 +166,16 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         if (query.isBlank()) return emptyList()
         val values = when (source) {
             Source.Apple -> apple.suggestions(query, storefront = storefront).mapNotNull { item ->
-                item.content?.let { resource -> Suggestion(resource.name, hit = appleHit(resource, storefront)) }
+                item.content?.let { resource -> Suggestion(resource.displayName, hit = appleHit(resource, storefront)) }
                     ?: item.searchTerm?.let { Suggestion(item.displayTerm ?: it, query = it) }
             }
             Source.Netease -> netease.suggest(query).let { result ->
                 result.songs.map { song ->
-                    val track = Track(song.mid, source, song.name, song.artist, "", null, 0L)
-                    Suggestion(song.name, hit = trackHit(track))
+                    val track = Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "", null, 0L)
+                    Suggestion(track.title, hit = trackHit(track))
                 } +
                     result.artists.map { Suggestion(it.name, hit = CatalogHit(source, "artist", it.mid, it.name, artwork = it.avatar)) } +
-                    result.albums.map { Suggestion(it.name, hit = CatalogHit(source, "album", it.mid, it.name, it.artist, it.cover)) }
+                    result.albums.map { Suggestion(appendCatalogSubtitle(it.name, it.subtitle), hit = CatalogHit(source, "album", it.mid, appendCatalogSubtitle(it.name, it.subtitle), it.artist, it.cover)) }
             }
             Source.QQ -> qq.suggest(query).let { response ->
                 listOf(Kind.Song to "songs", Kind.Artist to "artists", Kind.Album to "albums").flatMap { (kind, key) ->
@@ -193,7 +193,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             .ifBlank { raw.text("id").ifBlank { raw.text("mid") } }
         if (id.isEmpty()) return null
         val artists = (raw["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("name") }.joinToString(" / ")
-        val title = raw.text("name").ifBlank { id }
+        val title = appendCatalogSubtitle(raw.text("name").ifBlank { id }, raw.text("subtitle").ifBlank { raw.text("subTitle") })
         if (kind == Kind.Song) {
             if (!suggestion) return trackHit(json.decodeFromJsonElement<QqSong>(raw).toTrack())
             val artist = raw.text("artist").ifBlank { artists }
@@ -225,7 +225,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             return CatalogHit(Source.Apple,
                 when (resource.type) { "songs" -> "song"; "artists" -> "artist"; "albums" -> "album"; "playlists" -> "playlist";
                     "music-videos" -> "music-video"; "stations" -> "station"; "uploaded-videos" -> "post"; else -> resource.type },
-                resource.id, resource.name, resource.artist, resource.artworkUrl(500),
+                resource.id, resource.displayName, resource.artist, resource.artworkUrl(500),
                 resource.toTrack(country).takeIf { resource.type == "songs" }, resource.explicit,
                 resource.type != "songs", resource.attributes, country = country)
         }

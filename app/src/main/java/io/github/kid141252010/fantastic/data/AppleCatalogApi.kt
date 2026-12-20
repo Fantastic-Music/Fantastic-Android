@@ -915,6 +915,11 @@ data class AppleCatalogResource(
     val artwork: JsonObject? get() = attributes["artwork"] as? JsonObject
     val durationMs: Long get() = (attributes["durationInMillis"] as? JsonPrimitive)?.longOrNull ?: 0
     val explicit: Boolean get() = attributes.text("contentRating") == "explicit"
+    val displayName: String get() = when (attributes.text("contentRating")?.lowercase(Locale.ROOT)) {
+        "explicit" -> "$name [E]"
+        "clean" -> "$name [C]"
+        else -> name
+    }
 
     /** Non-song catalogue entries must remain navigable entities, not fake playable audio tracks. */
     fun toTrack(fallbackCountry: String? = null): Track? {
