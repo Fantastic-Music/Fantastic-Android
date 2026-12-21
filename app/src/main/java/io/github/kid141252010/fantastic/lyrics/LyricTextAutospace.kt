@@ -38,41 +38,70 @@ internal object LyricTextAutospace {
         if (source.isEmpty()) return Result(source, null, null)
 
         val iterator = BreakIterator.getCharacterInstance().apply { setText(source) }
-        val bookTitles = LyricBookTitles.ranges(source)
         var output: StringBuilder? = null
         var offsets: IntArray? = null
         var gaps: ArrayList<Int>? = null
-        var title = 0
+        var pendingMarkStart = -1
+        var pendingMarkEnd = -1
         var previous = Kind.OTHER
         var start = iterator.first()
         var end = iterator.next()
+        fun appendRange(builder: StringBuilder, from: Int, to: Int) {
+            if (from >= to) return
+            val displayStart = builder.length
+            val sourceOffsets = checkNotNull(offsets)
+            for (index in from..to) sourceOffsets[index] = displayStart + index - from
+            builder.append(source, from, to)
+        }
+        fun appendGap(builder: StringBuilder) {
+            builder.append(GAP_CHAR)
+            val gapOffsets = gaps ?: ArrayList<Int>().also { gaps = it }
+            gapOffsets += builder.length - 1
+        }
         while (end != BreakIterator.DONE) {
-            while (title < bookTitles.size && bookTitles[title + 1] <= start) title += 2
-            val insideTitle = title < bookTitles.size && start >= bookTitles[title] && start < bookTitles[title + 1]
-            val current = if (insideTitle) Kind.OTHER else classify(source, start, end)
-            if (!insideTitle && needsGap(previous, current)) {
-                if (output == null) {
-                    output = StringBuilder(source.length + 8).append(source, 0, start)
-                    offsets = IntArray(source.length + 1)
-                    for (index in 0..start) offsets[index] = index
+            val base = source.codePointAt(start)
+            if (base == 0x300A || base == 0x300B) {
+                if (pendingMarkStart < 0) pendingMarkStart = start
+                pendingMarkEnd = end
+                start = end
+                end = iterator.next()
+                continue
+            }
+            val current = classify(source, start, end)
+            val insertGap = needsGap(previous, current)
+            var gapOffset = start
+            if (insertGap && pendingMarkStart >= 0) {
+                gapOffset = pendingMarkEnd
+                for (index in pendingMarkStart until pendingMarkEnd) {
+                    if (source[index] == '《') {
+                        gapOffset = index
+                        break
+                    }
                 }
-                output.append(GAP_CHAR)
-                val gapOffsets = gaps ?: ArrayList<Int>().also { gaps = it }
-                gapOffsets += output.length - 1
+            }
+            val initializeOutput = insertGap && output == null
+            if (initializeOutput) {
+                output = StringBuilder(source.length + 8).append(source, 0, gapOffset)
+                offsets = IntArray(source.length + 1)
+                for (index in 0 until gapOffset) offsets[index] = index
             }
             output?.let { builder ->
-                val displayStart = builder.length
-                val sourceOffsets = checkNotNull(offsets)
-                for (index in start..end) sourceOffsets[index] = displayStart + index - start
-                builder.append(source, start, end)
+                if (insertGap && pendingMarkStart >= 0 && !initializeOutput) {
+                    appendRange(builder, pendingMarkStart, gapOffset)
+                }
+                if (insertGap) appendGap(builder)
+                if (pendingMarkStart >= 0) appendRange(builder, gapOffset, pendingMarkEnd)
+                appendRange(builder, start, end)
             }
+            pendingMarkStart = -1
+            pendingMarkEnd = -1
             previous = current
             start = end
             end = iterator.next()
         }
+        if (pendingMarkStart >= 0) output?.let { appendRange(it, pendingMarkStart, pendingMarkEnd) }
         return output?.let { Result(it.toString(), offsets, gaps?.toIntArray(), source) } ?: Result(source, null, null)
     }
-
     private fun classify(text: String, start: Int, end: Int): Kind {
         var index = start
         val base = text.codePointAt(start)
