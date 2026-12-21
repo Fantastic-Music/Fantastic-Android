@@ -118,23 +118,43 @@ internal object LyricPhraseWrapPlanner {
         naturalBreaks: IntArray,
         characterBreaks: IntArray,
         spans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
+        protectedSpans: IntArray = LyricPhraseMatcher.EMPTY_SPANS,
         fits: (start: Int, end: Int) -> Boolean,
     ): IntArray {
         val candidates = java.util.TreeSet<Int>()
         candidates += 0
         candidates += source.length
+        fun insideFitting(offset: Int, ranges: IntArray): Boolean {
+            val range = containingPhrase(offset, ranges)
+            return range >= 0 && fits(ranges[range * 2], ranges[range * 2 + 1])
+        }
+        fun isProtected(offset: Int) = insideFitting(offset, spans) || insideFitting(offset, protectedSpans)
         for (offset in naturalBreaks) {
-            if (characterBreaks.binarySearch(offset) >= 0 && !isInsidePhrase(offset, spans)) candidates += offset
+            if (characterBreaks.binarySearch(offset) >= 0 && !isProtected(offset)) candidates += offset
         }
         for (index in spans.indices step 2) {
             val start = spans[index]
             val end = spans[index + 1]
-            if (characterBreaks.binarySearch(start) >= 0) candidates += start
-            if (characterBreaks.binarySearch(end) >= 0) candidates += end
+            if (!insideFitting(start, protectedSpans)) candidates += start
+            if (!insideFitting(end, protectedSpans)) candidates += end
             if (!fits(start, end)) {
                 var character = characterBreaks.binarySearch(start) + 1
                 while (character >= 0 && character < characterBreaks.size && characterBreaks[character] < end) {
-                    candidates += characterBreaks[character++]
+                    val offset = characterBreaks[character++]
+                    if (!insideFitting(offset, protectedSpans)) candidates += offset
+                }
+            }
+        }
+        for (index in protectedSpans.indices step 2) {
+            val start = protectedSpans[index]
+            val end = protectedSpans[index + 1]
+            candidates += start
+            candidates += end
+            if (!fits(start, end)) {
+                var character = characterBreaks.binarySearch(start) + 1
+                while (character >= 0 && character < characterBreaks.size && characterBreaks[character] < end) {
+                    val offset = characterBreaks[character++]
+                    if (!insideFitting(offset, spans)) candidates += offset
                 }
             }
         }
@@ -146,7 +166,7 @@ internal object LyricPhraseWrapPlanner {
             var character = characterBreaks.binarySearch(start) + 1
             while (character >= 0 && character < characterBreaks.size && characterBreaks[character] < end) {
                 val offset = characterBreaks[character++]
-                if (!isInsidePhrase(offset, spans)) candidates += offset
+                if (!isProtected(offset)) candidates += offset
             }
         }
         return candidates.toIntArray()

@@ -38,15 +38,19 @@ internal object LyricTextAutospace {
         if (source.isEmpty()) return Result(source, null, null)
 
         val iterator = BreakIterator.getCharacterInstance().apply { setText(source) }
+        val bookTitles = LyricBookTitles.ranges(source)
         var output: StringBuilder? = null
         var offsets: IntArray? = null
         var gaps: ArrayList<Int>? = null
+        var title = 0
         var previous = Kind.OTHER
         var start = iterator.first()
         var end = iterator.next()
         while (end != BreakIterator.DONE) {
-            val current = classify(source, start, end)
-            if (needsGap(previous, current)) {
+            while (title < bookTitles.size && bookTitles[title + 1] <= start) title += 2
+            val insideTitle = title < bookTitles.size && start >= bookTitles[title] && start < bookTitles[title + 1]
+            val current = if (insideTitle) Kind.OTHER else classify(source, start, end)
+            if (!insideTitle && needsGap(previous, current)) {
                 if (output == null) {
                     output = StringBuilder(source.length + 8).append(source, 0, start)
                     offsets = IntArray(source.length + 1)

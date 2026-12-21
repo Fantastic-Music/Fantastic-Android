@@ -30,6 +30,7 @@ internal object LyricLineBreakPlanner {
             naturalBreaks = analysis.hints.keepCompounds(analysis.lines) { start, end -> measure(start, end) <= available },
             characterBreaks = analysis.characters,
             spans = phraseSpans,
+            protectedSpans = analysis.hints.bookTitles,
         ) { start, end -> measure(start, end) <= available }
         if (greedy) {
             // These offsets are local. Reuse the consumed prefix for final UTF-16 cuts.
@@ -90,16 +91,22 @@ internal object LyricLineBreakPlanner {
         val oversizedPhrases = BooleanArray(phraseSpans.size / 2) { phrase ->
             !runFits(phraseSpans[phrase * 2], phraseSpans[phrase * 2 + 1])
         }
+        val oversizedTitles = BooleanArray(analysis.hints.bookTitles.size / 2) { title ->
+            !runFits(analysis.hints.bookTitles[title * 2], analysis.hints.bookTitles[title * 2 + 1])
+        }
         fun phraseAllowsBreak(offset: Int): Boolean {
+            if (analysis.hints.titleBoundary(offset)) return true
             val phrase = LyricPhraseWrapPlanner.containingPhrase(offset, phraseSpans)
-            return phrase < 0 || oversizedPhrases[phrase]
+            val title = analysis.hints.titleContaining(offset)
+            return (phrase < 0 || oversizedPhrases[phrase]) && (title < 0 || oversizedTitles[title])
         }
         val allowed = BooleanArray(offsets.size) { index ->
             val offset = offsets[index]
             index == 0 || index == columns.size ||
                 (analysis.characters.binarySearch(offset) >= 0 &&
-                    (analysis.lines.binarySearch(offset) >= 0 || analysis.spaces?.get(offset) == true ||
-                        phraseSpans.binarySearch(offset) >= 0) && phraseAllowsBreak(offset))
+                    (analysis.hints.titleBoundary(offset) || analysis.lines.binarySearch(offset) >= 0 ||
+                        analysis.spaces?.get(offset) == true || phraseSpans.binarySearch(offset) >= 0) &&
+                    phraseAllowsBreak(offset))
         }
         for (word in analysis.hints.compounds) {
             val seam = offsets.binarySearch(word.seam)
@@ -195,17 +202,20 @@ internal object LyricLineBreakPlanner {
                     val end = (low + high) ushr 1
                     if (measure(item(start), item(end)) < minimumWidth) low = end + 1 else high = end - 1
                 }
-                var priority = 4
-                for (end in fit downTo low) {
-                    if (lines(start, end) + suffixLines[end] > remaining) continue
+                var priority = 5
+                for (end in fit downTo start + 1) {
                     val offset = offsets[item(end)]
+                    val titleBoundary = analysis.hints.titleBoundary(offset)
+                    if (end < low && !titleBoundary) continue
+                    if (lines(start, end) + suffixLines[end] > remaining) continue
                     val candidatePriority = when {
-                        analysis.hints.punctuation(offset) -> 0
-                        analysis.spaces?.get(offset) == true -> 1
-                        analysis.hints.chain(offset) -> 4
-                        analysis.preferred[offset] -> 2
-                        analysis.words[offset] -> 3
-                        else -> 4
+                        titleBoundary -> 0
+                        analysis.hints.punctuation(offset) -> 1
+                        analysis.spaces?.get(offset) == true -> 2
+                        analysis.hints.chain(offset) -> 5
+                        analysis.preferred[offset] -> 3
+                        analysis.words[offset] -> 4
+                        else -> 5
                     }
                     if (candidatePriority < priority) {
                         chosen = end
