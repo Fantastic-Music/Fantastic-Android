@@ -56,7 +56,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var singingSlotId = id
         var retiring = false
         val blur = LyricBlurTransition()
-        val sweepState = LyricInkView.SweepState(lyric?.main?.tokens.orEmpty())
+        val sweepState = LyricInkView.SweepState()
         val move = LyricMotion.LineMove()
         var moveLayout = -1L
         var moveSnapshot = -1L
@@ -455,7 +455,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val timeline = lineTimeline ?: return
         if (song?.timing != "Word") return
         timeline.planSweeps(tailAccelerationEnabled) { lyricRows[it].sweepState.naturalEnd }
-        updateSweepDeadlines(timeline)
+        updateSweepSchedule(timeline, following = false)
     }
 
     internal fun setBlur(enabled: Boolean, radiusOffsetPx: Int) {
@@ -475,6 +475,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private fun pauseFollowing() {
         cancelFollowRestore()
         browsing = true
+        lineTimeline?.let { updateSweepSchedule(it, following = false) }
         firstVisibleLyric = Int.MAX_VALUE
         finishMoves()
     }
@@ -533,8 +534,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         updateFramePeriod()
         refreshAnimationScale()
         val now = SystemClock.uptimeMillis()
-        if (discontinuity) {
-        }
         if (discontinuity && moveInPlaybackTime) {
             // A seek resets source time. Carry the displayed trajectory into frame time first.
             for (i in 0 until childCount) {
@@ -950,8 +949,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 }
             }
         }
-        if (timed && value.timing == "Word" && timeline != null && (timeline.groupChanged || refreshChanged)) {
-            updateSweepDeadlines(timeline)
+        if (timed && value.timing == "Word" && timeline != null) {
+            val following = playing && animate && !explicitJump && !returnMovePending && !userOwnsList()
+            val jump = timeline.advanceSweepWindow(currentTime, frameMs, following)
+            updateSweepSchedule(timeline, following, jump)
         }
         positionCorrectionRequested = false
         explicitJump = false
@@ -978,11 +979,25 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         return if (waiting.y.roundToInt() == paddingTop + pitch) pitch else LayoutParams.WRAP_CONTENT
     }
 
-    private fun updateSweepDeadlines(timeline: LyricLineTimeline) {
-        for (row in activeSweepRows) {
-            if (!timeline.contains(row.lyricIndex)) continue
-            val deadline = timeline.sweepCompletionAt(row.lyricIndex, frameMs)
-            row.sweepState.completeBy(if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs)
+    private fun updateSweepSchedule(timeline: LyricLineTimeline, following: Boolean, jump: Boolean = false) {
+        val maskTime = currentTime + LyricMotion.wordLeadMs
+        val enabled = following && tailAccelerationEnabled
+        for (i in activeSweepRows.indices) {
+            val row = activeSweepRows[i]
+            val index = row.lyricIndex
+            val deadline = if (enabled && timeline.contains(index)) timeline.sweepCompletionAt(index, frameMs)
+                else Long.MAX_VALUE
+            row.sweepState.schedule(enabled, if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs,
+                maskTime)
+            if (jump && timeline.participatesInSweep(index)) row.sweepState.commitHandoff(maskTime)
+        }
+        if (!jump) return
+        // An incoming group can be in the mask lead without owning the playback slot yet.
+        for (row in lyricRows) {
+            if (!row.sweepState.active && timeline.participatesInSweep(row.lyricIndex) &&
+                timeline.beforeOnset(row.lyricIndex, currentTime) && row.sweepState.canLead(currentTime)) {
+                row.sweepState.commitHandoff(maskTime)
+            }
         }
     }
 
