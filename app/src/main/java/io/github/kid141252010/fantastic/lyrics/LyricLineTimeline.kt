@@ -35,9 +35,8 @@ internal class LyricLineTimeline(
         val boundary: Long,
         val duration: Long,
         val natural: Boolean,
-        val previousEnd: Long,
+        val joinsOverlap: Boolean,
     ) {
-        val joinsOverlap = previousEnd > begin
         val afterIntro = natural && anchor == 0
 
         // An upper row's negative stagger must not start its exit before its last word.
@@ -75,7 +74,7 @@ internal class LyricLineTimeline(
         var previousEnd = Long.MIN_VALUE
         var groupStartsNaturally = false
         var firstInGroup = -1
-        var precedingEnd = Long.MIN_VALUE
+        var joinsOverlap = false
         for (i in ordered.indices) {
             val index = ordered[i]
             val begin = begins[index]
@@ -83,13 +82,13 @@ internal class LyricLineTimeline(
             val next = ordered.getOrNull(i + 1)
             if (firstInGroup < 0) {
                 firstInGroup = index
-                precedingEnd = previousEnd
+                joinsOverlap = previousEnd > begin
             }
             previousEnd = maxOf(previousEnd, ends[index])
             groupOf[index] = groups.size
             if (next != null && begins[next] == begin) continue
             val previous = groups.lastOrNull()?.begin ?: Long.MIN_VALUE
-            groups.add(MoveGroup(firstInGroup, begin, previous, durations[firstInGroup], groupStartsNaturally, precedingEnd))
+            groups.add(MoveGroup(firstInGroup, begin, previous, durations[firstInGroup], groupStartsNaturally, joinsOverlap))
             groupStartsNaturally = false
             firstInGroup = -1
         }
@@ -99,8 +98,6 @@ internal class LyricLineTimeline(
     private var anchorGroup = -1
     // The visual anchor can already be prewarmed. Track the next actual onset separately.
     private var nextOnset = 0
-    private var nextSweepGroup = 0
-    private var sweepGroup = -1
     private var soloSince = Long.MIN_VALUE
     private var nextMembershipAt = Long.MIN_VALUE
     private var firstSinging = -1
@@ -131,32 +128,6 @@ internal class LyricLineTimeline(
         ends[index] <= begins[incoming] && (!accepted[index] || firstSinging == lastSinging)
 
     fun beforeOnset(index: Int, position: Long): Boolean = groupOf[index] >= 0 && position < begins[index]
-
-    // Select the current short handoff window without changing source membership or visual focus.
-    // The caller samples every participating row independently; this is not a continuous gap multiplier.
-    fun advanceSweepWindow(position: Long, frameMs: Long, following: Boolean): Boolean {
-        sweepGroup = -1
-        if (!following || !tailAccelerationEnabled || frameMs <= 0L) {
-            nextSweepGroup = maxOf(nextSweepGroup, anchorGroup + 1)
-            return false
-        }
-        while (nextSweepGroup <= anchorGroup) {
-            val group = groups[nextSweepGroup]
-            val start = start(group, frameMs)
-            // A tight pair shares one sample once the incoming onset is within the existing lead.
-            val leadStart = group.begin - LyricMotion.wordLeadMs
-            val sampleAt = if (group.previousEnd > leadStart) maxOf(start, leadStart) else start
-            if (position < sampleAt) break
-            val candidate = nextSweepGroup++
-            if (candidate == 0 || group.natural || group.previousEnd < start || position > group.begin + frameMs) continue
-            sweepGroup = candidate
-            return true
-        }
-        return false
-    }
-
-    fun participatesInSweep(index: Int): Boolean = sweepGroup >= 0 &&
-        (groupOf[index] == sweepGroup || (accepted[index] && groupOf[index] < sweepGroup && !naturalEnd[index]))
 
     // Only voices without an incoming spring need a separate clock. Do not change focus or membership.
     fun backingPreview(index: Int, position: Long, frameMs: Long): Float {
@@ -218,8 +189,6 @@ internal class LyricLineTimeline(
     fun resetForSeek() {
         anchorGroup = -1
         nextOnset = 0
-        nextSweepGroup = 0
-        sweepGroup = -1
         nextMembershipAt = Long.MIN_VALUE
         firstSinging = -1
         overlapMove = false
