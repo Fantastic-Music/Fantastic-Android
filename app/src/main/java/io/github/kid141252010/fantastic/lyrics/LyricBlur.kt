@@ -8,6 +8,7 @@ import kotlin.math.roundToInt
 /** Distances are document ordinals; radii deliberately stay in physical pixels. */
 internal object LyricBlur {
     const val MAX_RADIUS = 32
+    const val DOWNSAMPLE_RADIUS = 12
 
     fun radius(distance: Int): Float = when {
         distance <= -3 -> 18f
@@ -22,6 +23,8 @@ internal object LyricBlur {
 
     fun offset(radius: Float, offsetPx: Int): Float =
         if (radius <= 0f) 0f else (radius + offsetPx).coerceIn(0f, MAX_RADIUS.toFloat())
+
+    fun downsampleRadius(radius: Int): Int = (radius * .5f).roundToInt().coerceAtLeast(1)
 }
 
 /** Owned by a logical row, not its recycled View. Equal targets never restart the transition. */

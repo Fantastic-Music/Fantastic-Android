@@ -249,6 +249,7 @@ internal fun NowPlayingContent(
                     BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (target == PlayerPane.Queue) 32.5.dp else 32.dp)
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
                         val inset = maxHeight * PlayerControlsHeight
+                        val scrubLyrics = interactive && target == PlayerPane.Lyrics
                         val controls: @Composable (Modifier) -> Unit = { modifier ->
                             TransportControls(
                                 state, player, preferredPane == PlayerPane.Lyrics, preferredPane == PlayerPane.Queue,
@@ -256,6 +257,13 @@ internal fun NowPlayingContent(
                                 toggleQueue = { if (interactive) togglePane(PlayerPane.Queue) },
                                 onQuality = { if (interactive) changePanel(PlayerPanel.Quality) },
                                 onRoute = { if (interactive) route() },
+                                onScrubStart = { if (scrubLyrics) lyrics.attachedView?.beginScrubPreview(it) },
+                                onScrubPreview = { if (scrubLyrics) lyrics.attachedView?.updateScrubPreview(it) },
+                                onScrubCommit = { position ->
+                                    if (scrubLyrics) lyrics.attachedView?.commitScrubPreview(position)
+                                    player.seekTo(position)
+                                },
+                                onScrubCancel = { if (scrubLyrics) lyrics.attachedView?.cancelScrubPreview() },
                                 modifier = modifier.then(contentFade),
                             )
                         }

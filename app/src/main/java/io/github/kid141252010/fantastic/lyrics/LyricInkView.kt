@@ -5,6 +5,7 @@ import io.github.kid141252010.fantastic.data.LyricLayoutOptions
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -35,6 +36,7 @@ import java.text.Bidi
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.exp
 
 /** Paints one actual wrapped row, then masks its glyphs AND glow together as in the APK. */
 internal class LyricInkView(context: Context) : View(context) {
@@ -190,6 +192,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private class Group(val begin: Long, val duration: Long, val count: Int) {
         val peak = .14f * (duration / 1000f - 1f).coerceIn(0f, 1f)
+        val glowStrength = (duration / 1500f).coerceIn(0f, 1f)
         val glyphs = ArrayList<Glyph>()
         var rtl = false
     }
@@ -370,21 +373,62 @@ internal class LyricInkView(context: Context) : View(context) {
     private var wordLiftReturnRate = 1.0
 
     private var appliedBlurRadius = -1
+    private var downsampleBlurRadius = 0
+    private var downsampleBlurEffect: android.graphics.RenderEffect? = null
+    private var downsampleBlurBitmap: Bitmap? = null
+    private val downsampleBlurPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val downsampleBlurBounds = Rect()
 
     internal fun setBlurRadius(radius: Int, effects: LyricBlurEffects) {
         if (Build.VERSION.SDK_INT < 31 || appliedBlurRadius == radius) return
-        setRenderEffect(effects.effect(radius))
+        if (radius >= LyricBlur.DOWNSAMPLE_RADIUS) {
+            setRenderEffect(null)
+            downsampleBlurRadius = radius
+            downsampleBlurEffect = effects.effect(LyricBlur.downsampleRadius(radius))
+            setRenderEffect(downsampleBlurEffect)
+        } else {
+            setRenderEffect(effects.effect(radius))
+            downsampleBlurRadius = 0
+            downsampleBlurEffect = null
+        }
         appliedBlurRadius = radius
     }
 
     internal fun clearBlur() {
-        if (Build.VERSION.SDK_INT >= 31 && appliedBlurRadius > 0) setRenderEffect(null)
+        if (Build.VERSION.SDK_INT >= 31) {
+            setRenderEffect(null)
+        }
+        downsampleBlurRadius = 0
+        downsampleBlurEffect = null
+        downsampleBlurBitmap?.recycle()
+        downsampleBlurBitmap = null
         appliedBlurRadius = -1
     }
 
     override fun onDetachedFromWindow() {
         clearBlur()
         super.onDetachedFromWindow()
+    }
+
+    override fun draw(canvas: Canvas) {
+        val bitmap = downsampleBlurBitmap
+        if (Build.VERSION.SDK_INT < 31 || downsampleBlurRadius < LyricBlur.DOWNSAMPLE_RADIUS ||
+            width <= 0 || height <= 0) {
+            super.draw(canvas)
+            return
+        }
+        val bitmapWidth = (width + 1) / 2
+        val bitmapHeight = (height + 1) / 2
+        val target = if (bitmap == null || bitmap.width != bitmapWidth || bitmap.height != bitmapHeight) {
+            bitmap?.recycle()
+            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888).also { downsampleBlurBitmap = it }
+        } else bitmap
+        target.eraseColor(Color.TRANSPARENT)
+        val offscreen = Canvas(target)
+        offscreen.scale(target.width.toFloat() / width, target.height.toFloat() / height)
+        super.draw(offscreen)
+        downsampleBlurBounds.set(0, 0, width, height)
+        canvas.drawBitmap(target, null, downsampleBlurBounds, downsampleBlurPaint)
     }
 
     var position = 0L
@@ -396,6 +440,33 @@ internal class LyricInkView(context: Context) : View(context) {
     internal val canAnimateBacking: Boolean get() = hasBackground && !isStatic && !reduceMotion
     var interludeStart = 0L
     var interludeEnd = 0L
+
+    private var scrubPreview = false
+    private var scrubMaskTarget = 0.0
+    private var scrubMaskSample = 0.0
+    private var scrubSampleAt = Long.MIN_VALUE
+
+    internal fun setScrubPreview(position: Long, active: Boolean, now: Long) {
+        if (active && !scrubPreview) {
+            scrubMaskSample = (this.position + LyricMotion.wordLeadMs).toDouble()
+            scrubSampleAt = now
+        }
+        scrubPreview = active
+        if (active) scrubMaskTarget = (position + LyricMotion.wordLeadMs).toDouble()
+        else scrubSampleAt = Long.MIN_VALUE
+    }
+
+    private fun sampleScrubMask(now: Long): Long {
+        if (scrubSampleAt == Long.MIN_VALUE) scrubSampleAt = now
+        val elapsed = (now - scrubSampleAt).coerceAtLeast(0L)
+        if (elapsed > 0L) {
+            val follow = 1.0 - exp(-elapsed.toDouble() / LyricMotion.scrubMaskTauMs)
+            scrubMaskSample += (scrubMaskTarget - scrubMaskSample) * follow
+            if (abs(scrubMaskTarget - scrubMaskSample) < 0.5) scrubMaskSample = scrubMaskTarget
+            scrubSampleAt = now
+        }
+        return scrubMaskSample.toLong()
+    }
 
     private fun resetWordLift() {
         wordLiftTime = Long.MIN_VALUE
@@ -598,19 +669,21 @@ internal class LyricInkView(context: Context) : View(context) {
         focusTop: Int,
         drawing: Boolean,
         backingPreview: Float,
+        scrubPreview: Boolean = false,
     ): Boolean {
         val state = sweepState
-        if (state != null && sweepPlaybackGeneration != state.playbackGeneration) {
+        if (!scrubPreview && state != null && sweepPlaybackGeneration != state.playbackGeneration) {
             resetWordLift()
             if (emphasized || leadingSweep || snap) lastPaintedMaskTime = Long.MIN_VALUE
             sweepPlaybackGeneration = state.playbackGeneration
         }
-        if (isWord) state?.observe(position + LyricMotion.wordLeadMs)
-        val retirementStarted = this.emphasized && !emphasized
-        val sourceRetired = this.sweepActive && !sourceEmphasized
+        if (!scrubPreview && isWord) state?.observe(position + LyricMotion.wordLeadMs)
+        val retirementStarted = !scrubPreview && this.emphasized && !emphasized
+        val sourceRetired = !scrubPreview && this.sweepActive && !sourceEmphasized
 
         // Sweep retirement follows source membership independently of row translation.
-        val sweepRetired = isWord && !sourceEmphasized && state?.retire(position + LyricMotion.wordLeadMs) == true
+        val sweepRetired = !scrubPreview && isWord && !sourceEmphasized &&
+            state?.retire(position + LyricMotion.wordLeadMs) == true
         val entering = focus == LyricMotion.FocusMotion.ENTER
         val fadingOut = alphaTarget == 0f && alphaDuration > 0L && now < alphaAt + alphaDuration
         val exiting = focus == LyricMotion.FocusMotion.EXIT &&
@@ -639,7 +712,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val ink = if (lit) 1f else 0f
         if (!exiting || snap || reduceMotion) exitPosition = Long.MIN_VALUE
         if ((!entering && preview == 0f) || snap || reduceMotion) followingEnter = false
-        if (interlude && !reduceMotion && interludeEnd - position <= LyricMotion.dotRowExitMs) {
+        if (!scrubPreview && interlude && !reduceMotion && interludeEnd - position <= LyricMotion.dotRowExitMs) {
             exitDots(now, snap || !scaleInitialized)
         } else if (snap || reduceMotion) {
             resetWordLift()
@@ -651,7 +724,7 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         } else {
             val startsExit = exiting && exitPosition == Long.MIN_VALUE
-            if ((leadingSweep || emphasized) && !this.leadingSweep && !this.emphasized) resetWordLift()
+            if (!scrubPreview && (leadingSweep || emphasized) && !this.leadingSweep && !this.emphasized) resetWordLift()
             else if ((startsExit || retirementStarted || sourceRetired) && wordLiftTime != Long.MIN_VALUE &&
                 wordLiftReturnAt == Long.MIN_VALUE) {
                 wordLiftReturnAt = now
@@ -659,7 +732,7 @@ internal class LyricInkView(context: Context) : View(context) {
             }
             // A completed or absent move has no intermediate frames. Fade in place instead of snapping.
             if (exiting && (progress < 1f || exitPosition != Long.MIN_VALUE)) followExit(progress, now)
-            else updateEmphasis(entering, progress, preview, lit, now)
+            else updateEmphasis(entering, progress, preview, lit, now, scrubPreview)
         }
         scaleInitialized = true
         this.emphasized = emphasized
@@ -730,7 +803,11 @@ internal class LyricInkView(context: Context) : View(context) {
         }
     }
 
-    private fun updateEmphasis(entering: Boolean, progress: Float, preview: Float, singing: Boolean, now: Long) {
+    private fun updateEmphasis(entering: Boolean, progress: Float, preview: Float, singing: Boolean, now: Long, scrubbing: Boolean) {
+        if (scrubbing) {
+            updateScrubEmphasis(singing, now)
+            return
+        }
         val scale = if (singing || entering) 1f else LyricMotion.normalScale
         if (preview > 0f || (entering && (followingEnter || (progress > 0f && progress < 1f)))) {
             if (!followingEnter) {
@@ -763,6 +840,23 @@ internal class LyricInkView(context: Context) : View(context) {
         alphaTarget = ink
         alphaAt = if (interlude && singing) now + LyricMotion.lineAlphaEnterDelayMs else now
         alphaDuration = if (singing || interlude) LyricMotion.lineAlphaEnterMs else LyricMotion.lineAlphaExitMs
+    }
+
+    private fun updateScrubEmphasis(singing: Boolean, now: Long) {
+        val scale = if (singing) 1f else LyricMotion.normalScale
+        if (scaleTarget != scale) {
+            scaleFrom = currentScale(now)
+            scaleTarget = scale
+            scaleAt = now
+            scaleDuration = LyricMotion.scrubFollowMs
+        }
+        val ink = if (singing) 1f else 0f
+        if (alphaTarget != ink) {
+            alphaFrom = currentAlpha(now)
+            alphaTarget = ink
+            alphaAt = now
+            alphaDuration = LyricMotion.scrubFollowMs
+        }
     }
 
     /** Sample the actual ink once, even if a quick phrase has not finished fading in. */
@@ -1829,24 +1923,26 @@ internal class LyricInkView(context: Context) : View(context) {
         return frontier
     }
 
-    private fun prepareWordMotion(ink: Float): Long {
+    private fun prepareWordMotion(ink: Float, now: Long): Long {
         val time = position + LyricMotion.wordLeadMs
         val state = sweepState
         val settledThrough = state?.settledThrough ?: Long.MIN_VALUE
-        val settled = settledThrough != Long.MIN_VALUE
-        // Hold the last sung mask through both the stationary wait and the subsequent fade.
-        // Keep the time rather than pixels so a reflow can redraw it.
-        val releasing = !sweepActive && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
-        val maskTime = if (releasing) lastPaintedMaskTime else state?.maskTime(time) ?: time
-        if (emphasized) lastPaintedMaskTime = maskTime
+        val settled = !scrubPreview && settledThrough != Long.MIN_VALUE
+        val releasing = !scrubPreview && !sweepActive && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
+        val maskTime = when {
+            scrubPreview -> sampleScrubMask(now)
+            releasing -> lastPaintedMaskTime
+            else -> state?.maskTime(time) ?: time
+        }
+        if (emphasized && !scrubPreview) lastPaintedMaskTime = maskTime
         for (groupIndex in groups.indices) {
             val group = groups[groupIndex]
             val glyphs = group.glyphs
-            val moving = !reduceMotion && ink > 0f && (sweepActive || leadingSweep)
+            val moving = !reduceMotion && ink > 0f && (sweepActive || leadingSweep || scrubPreview)
             for (glyphIndex in glyphs.indices) {
                 val glyph = glyphs[glyphIndex]
                 val started = !settled || glyph.token.begin <= settledThrough
-                glyph.envelope = if (moving && started) LyricMotion.envelope(time - group.begin, group.duration, glyph.index, group.count) else 0f
+                glyph.envelope = if (moving && started) LyricMotion.envelope(maskTime - group.begin, group.duration, glyph.index, group.count) else 0f
                 glyph.halfGrowth = glyph.inkWidth * group.peak * glyph.envelope * .5f
                 glyph.shift = 0f
             }
@@ -1887,7 +1983,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val backingAlpha = backingPaintAlpha(backingValue(backingAlphaFrom, fade), backingOffset, backingScale)
         paintedBackingAlpha = backingAlpha
         val ink = currentSweepAlpha(now)
-        val maskTime = prepareWordMotion(ink)
+        val maskTime = prepareWordMotion(ink, now)
         val returningLift = !reduceMotion && wordLiftReturnAt != Long.MIN_VALUE
         var remaining = 1f
         var settledBelowPx = 0f
@@ -1911,7 +2007,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val hasReturningLift = drawBlocks(canvas, scale, ink, inset, backingAlpha, backingScale, backingOffset,
             returningLift, remaining, settledBelowPx)
         if (returningLift && !hasReturningLift) resetWordLift()
-        if (!reduceMotion && (hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
+        if (!reduceMotion && (scrubPreview || hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
                 (alphaDuration > 0L && now < alphaAt + alphaDuration))) {
             postInvalidateOnAnimation()
@@ -1945,8 +2041,14 @@ internal class LyricInkView(context: Context) : View(context) {
                         canvas.saveLayerAlpha(0f, layerTop, width.toFloat(), expandedContentHeight.toFloat(),
                             (255 * backingAlpha).roundToInt())
                     }
-                    if (backingOffset != 0f) canvas.translate(0f, backingOffset)
-                    if (wordContainerMode) canvas.scale(backingScale, backingScale, backingPivotX, backingPivotY)
+                    if (wordContainerMode) {
+                        canvas.scale(scale, scale, foregroundPivotX, foregroundPivotY)
+                        if (backingOffset != 0f) canvas.translate(0f, backingOffset)
+                        canvas.scale(backingScale, backingScale, backingPivotX, backingPivotY)
+                    } else {
+                        if (backingOffset != 0f) canvas.translate(0f, backingOffset)
+                        canvas.scale(backingScale, backingScale, backingPivotX, backingPivotY)
+                    }
                 }
             }
             val shifted = canvas.save()
@@ -2040,8 +2142,8 @@ internal class LyricInkView(context: Context) : View(context) {
             canvas.translate(motion.shift, lift)
             canvas.scale(scale, scale, rubyMotion?.pivotX ?: (glyph.x + glyph.width / 2),
                 rubyMotion?.pivotY ?: band.baseline)
-            if (motion.envelope > 0f) {
-                val opacity = (128 * motion.envelope).roundToInt()
+            if (motion.envelope > 0f && (group?.glowStrength ?: 0f) > 0f) {
+                val opacity = (128 * motion.envelope * (group?.glowStrength ?: 0f)).roundToInt()
                 textPaint.setShadowLayer(glow, 0f, 0f, Color.argb(opacity, 255, 255, 255))
             }
             canvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
@@ -2087,16 +2189,15 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun drawDots(canvas: Canvas, now: Long) {
-        val duration = interludeEnd - interludeStart - LyricMotion.dotExitMs
+        val available = (interludeEnd - interludeStart - LyricMotion.dotExitMs).coerceAtLeast(1L)
         val time = position - interludeStart
         val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
         val pivot = if (rtl) width - dp(32f) else dp(32f)
         val sign = if (rtl) -1f else 1f
-        // Freeze the last pulse sample at the exit boundary, even mid-cycle.
-        var scale = if (reduceMotion) 1f else LyricMotion.dotScale(minOf(time, duration))
+        var scale = if (reduceMotion) 1f else LyricMotion.dotScale(minOf(time, available), available)
         var opacity = 1f
-        if (!reduceMotion && time >= duration) {
-            val elapsed = time - duration
+        if (!reduceMotion && time >= available) {
+            val elapsed = time - available
             val p = LyricMotion.emphasis.getInterpolation(LyricMotion.fraction(elapsed, LyricMotion.dotGrowMs))
             scale += (1.2f - scale) * p
             if (elapsed >= LyricMotion.dotGrowMs) {
@@ -2106,24 +2207,21 @@ internal class LyricInkView(context: Context) : View(context) {
                 opacity = 1f - exit
             }
         }
-        // Extra space below the dots holds the next verse in place, not a taller dot glyph box.
         val y = minOf(height, collapsedContentHeight) / 2f
         val save = canvas.save()
         val rowScale = currentScale(now)
         canvas.scale(scale * rowScale, scale * rowScale, pivot, y)
-        val interval = ((duration + 750) / 3f).roundToInt().toLong()
+        val interval = (available / 3L).coerceAtLeast(1L)
         val rowAlpha = currentAlpha(now)
         for (i in 0..2) {
-            val t = time - i * interval
-            val p = LyricMotion.dotProgress.getInterpolation(LyricMotion.fraction(t, if (i < 2) interval else duration - 2 * interval))
-            val enter = if (reduceMotion) 1f else LyricMotion.fraction(time - i * 50L, 750)
+            val p = LyricMotion.dotProgress.getInterpolation(LyricMotion.fraction(time - i * interval, interval))
+            val enter = if (reduceMotion) 1f else LyricMotion.fraction(time - i * 50L, 750L)
             solid.color = Color.WHITE
             solid.alpha = ((LyricMotion.waiting + (LyricMotion.foreground - LyricMotion.waiting) * p) *
                 opacity * enter * enter * rowAlpha).roundToInt()
             canvas.drawCircle(pivot + sign * dp(5f + 22f * i), y, dp(5f), solid)
         }
         canvas.restoreToCount(save)
-        // 入场与退场跟随行级状态机，暂停期间也要走完。
         if (!reduceMotion && ((scaleDuration > 0L && now < scaleAt + scaleDuration) ||
                 (alphaDuration > 0L && now < alphaAt + alphaDuration))) postInvalidateOnAnimation()
     }

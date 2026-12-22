@@ -73,6 +73,11 @@ import io.github.kid141252010.fantastic.ui.theme.withLocalAmFont
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+private const val SeekProgressSteps = 1_000_000
+
+private fun seekPosition(fraction: Float, duration: Long): Long =
+    (fraction.coerceIn(0f, 1f) * duration.toDouble()).toLong().coerceIn(0L, duration)
+
 private val TransportPrimary = Color.White.copy(alpha = .94f)
 private val TransportSecondary = Color.White.copy(alpha = .45f)
 private val TransportTertiary = Color.White.copy(alpha = .18f)
@@ -94,8 +99,12 @@ internal fun TransportControls(
     toggleQueue: () -> Unit,
     onQuality: () -> Unit,
     onRoute: () -> Unit,
+    onScrubStart: ((Long) -> Unit)? = null,
+    onScrubPreview: ((Long) -> Unit)? = null,
+    onScrubCommit: ((Long) -> Unit)? = null,
+    onScrubCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-) {
+){
     var position by remember(state.mediaId) { mutableLongStateOf(0L) }
     var buffered by remember(state.mediaId, state.seekGeneration) { mutableLongStateOf(0L) }
     var dragging by remember(state.mediaId) { mutableStateOf(false) }
@@ -114,7 +123,7 @@ internal fun TransportControls(
 
     fun seek(fraction: Float) {
         if (!canSeek) return
-        val target = (fraction.coerceIn(0f, 1f) * duration.toDouble()).toLong().coerceIn(0L, duration)
+        val target = seekPosition(fraction, duration)
         position = target
         buffered = 0L
         player.seekTo(target)
@@ -158,12 +167,27 @@ internal fun TransportControls(
                     progress = progress,
                     buffered = if (canSeek && source == Source.Apple) (buffered.toDouble() / duration).toFloat() else 0f,
                     buffering = state.buffering,
-                    durationSeconds = (duration / 1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    durationMs = duration,
                     enabled = canSeek,
                     onProgress = ::seek,
-                    onDragStart = { fraction -> dragFraction = fraction; dragging = true },
-                    onDragProgress = { dragFraction = it },
-                    onDragEnd = { fraction -> seek(fraction); dragging = false },
+                    onDragStart = { fraction ->
+                        dragFraction = fraction
+                        dragging = true
+                        onScrubStart?.invoke(seekPosition(fraction, duration))
+                    },
+                    onDragProgress = {
+                        dragFraction = it
+                        onScrubPreview?.invoke(seekPosition(it, duration))
+                    },
+                    onDragEnd = { fraction ->
+                        val target = seekPosition(fraction, duration)
+                        if (onScrubCommit != null) onScrubCommit(target) else seek(fraction)
+                        dragging = false
+                    },
+                    onDragCancel = {
+                        onScrubCancel?.invoke()
+                        dragging = false
+                    },
                     modifier = Modifier.fillMaxWidth().height(TransportSeekHeight),
                 )
                 Box(Modifier.fillMaxWidth().height(TransportTimeHeight)) {
@@ -331,22 +355,25 @@ private fun ControlTarget(
 private fun SeekTrack(
     progress: Float,
     buffered: Float,
-    durationSeconds: Int,
+    durationMs: Long,
     buffering: Boolean,
     enabled: Boolean,
     onProgress: (Float) -> Unit,
     onDragStart: (Float) -> Unit,
     onDragProgress: (Float) -> Unit,
     onDragEnd: (Float) -> Unit,
+    onDragCancel: () -> Unit,
     modifier: Modifier,
 ) {
     val onProgressUpdated by rememberUpdatedState(onProgress)
     val onDragStartUpdated by rememberUpdatedState(onDragStart)
     val onDragProgressUpdated by rememberUpdatedState(onDragProgress)
     val onDragEndUpdated by rememberUpdatedState(onDragEnd)
+    val onDragCancelUpdated by rememberUpdatedState(onDragCancel)
     AndroidView(
         factory = { context ->
             SeekBar(context).apply {
+                var gestureCancelled = false
                 layoutDirection = View.LAYOUT_DIRECTION_LTR // Source seek bar does not mirror for RTL.
                 val inset = (5f * resources.displayMetrics.density).toInt()
                 setPadding(0, inset, 0, inset)
@@ -357,15 +384,28 @@ private fun SeekTrack(
                 progressDrawable = context.getDrawable(R.drawable.fantastic_seek_progress)
                 indeterminateDrawable = context.getDrawable(R.drawable.fantastic_seek_indeterminate)
                 indeterminateTintList = ColorStateList.valueOf(0x73FFFFFF)
+                setOnTouchListener { _, event ->
+                    if (event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
+                        gestureCancelled = true
+                        onDragCancelUpdated()
+                    }
+                    false
+                }
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     private fun fraction(bar: SeekBar) = if (bar.max > 0) bar.progress.toFloat() / bar.max else 0f
-                    override fun onStartTrackingTouch(bar: SeekBar) = onDragStartUpdated(fraction(bar))
+                    override fun onStartTrackingTouch(bar: SeekBar) {
+                        gestureCancelled = false
+                        onDragStartUpdated(fraction(bar))
+                    }
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                         if (fromUser) {
                             if (bar.isPressed) onDragProgressUpdated(fraction(bar)) else onProgressUpdated(fraction(bar))
                         }
                     }
-                    override fun onStopTrackingTouch(bar: SeekBar) = onDragEndUpdated(fraction(bar))
+                    override fun onStopTrackingTouch(bar: SeekBar) {
+                        if (gestureCancelled) onDragCancelUpdated() else onDragEndUpdated(fraction(bar))
+                        gestureCancelled = false
+                    }
                 })
             }
         },
@@ -373,10 +413,11 @@ private fun SeekTrack(
         update = { bar ->
             bar.isEnabled = enabled
             bar.isIndeterminate = buffering
-            bar.max = durationSeconds.coerceAtLeast(1)
+            bar.max = SeekProgressSteps
             bar.secondaryProgress = (buffered * bar.max).toInt().coerceIn(0, bar.max)
             if (!bar.isPressed) bar.progress = (progress * bar.max).toInt().coerceIn(0, bar.max)
-            bar.contentDescription = AppText.get(R.string.player_seek_progress, formatTransportTime((progress * durationSeconds * 1000.0).toLong()), formatTransportTime(durationSeconds * 1000L))
+            bar.contentDescription = AppText.get(R.string.player_seek_progress,
+                formatTransportTime((progress * durationMs).toLong()), formatTransportTime(durationMs))
         },
     )
 }

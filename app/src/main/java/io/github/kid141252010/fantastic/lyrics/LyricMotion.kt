@@ -53,7 +53,8 @@ internal object LyricMotion {
     const val backingExitAlphaMs = 250L
     const val backingScale = .9f
     const val interludeMinimum = 7000L
-    private const val dotPulseMs = 4000L
+    const val scrubFollowMs = 250L
+    const val scrubMaskTauMs = 83L
     const val dotGrowMs = 550L
     const val dotFadeMs = 250L
     const val dotExitMs = dotGrowMs + dotFadeMs
@@ -73,6 +74,12 @@ internal object LyricMotion {
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)
 
     fun lineDuration(gap: Long): Long = (520 + (gap.coerceIn(200, 750) - 200) * (80f / 550)).roundToInt().toLong()
+    /** Short gaps use a firmer critically damped spring; the existing arrival deadline stays fixed. */
+    fun lineSpringTension(durationMs: Long): Double =
+        (1.15 - fraction(durationMs - 520L, 80L) * .30).coerceIn(.85, 1.15).toDouble()
+    /** Normalized damping stays in the critical-damping band while gap length changes. */
+    fun lineSpringDamping(durationMs: Long): Double =
+        (0.88 + fraction(durationMs - 520L, 80L).toDouble() * .12).coerceIn(.88, 1.0)
 
     /** Signed row offset from the move's timing anchor. */
     fun stagger(distance: Int): Long = 50L * distance
@@ -212,8 +219,13 @@ internal object LyricMotion {
         // Only the spring carries the inherited velocity. Bound it against its own distance.
         private val springOffset: Double get() = offset * (1.0 - backingShare)
 
-        private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else
-            maxOf(lineSettle / (endAt - startAt), -initialVelocity / springOffset)
+        private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else {
+            val duration = endAt - startAt
+            maxOf(
+                lineSettle * lineSpringTension(duration) / (duration * lineSpringDamping(duration)),
+                -initialVelocity / springOffset,
+            )
+        }
 
         private fun sampleSpring(now: Long) {
             if (now >= endAt || offset == 0.0) {
@@ -313,11 +325,13 @@ internal object LyricMotion {
         .93f, .94f, .95f, .958f, .966f, .973f, .979f, .983f, .9875f, .991f,
         .994f, .996f, .998f, .999f, .9995f, 1f,
     )
-
-    fun dotScale(elapsed: Long): Float {
-        val index = (elapsed.coerceAtLeast(0L) % dotPulseMs).toFloat() / dotPulseMs * pulse.lastIndex
+    fun dotScale(elapsed: Long, availableMs: Long): Float {
+        val cycles = ((availableMs + 3999L) / 4000L).coerceAtLeast(1L)
+        val cycleMs = (availableMs / cycles).coerceAtLeast(1L)
+        val index = (elapsed.coerceAtLeast(0L) % cycleMs).toFloat() / cycleMs * pulse.lastIndex
         val lower = index.toInt().coerceAtMost(pulse.lastIndex - 1)
         val sample = pulse[lower] + (pulse[lower + 1] - pulse[lower]) * (index - lower)
         return 1f + .4f * minOf(sample, 1f - sample)
     }
+
 }
