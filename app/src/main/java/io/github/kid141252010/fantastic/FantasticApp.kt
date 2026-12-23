@@ -115,7 +115,7 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
     internal val providerAccounts by lazy { ProviderAccountStore(this) }
     internal val qqAccount by lazy { QqAccountClient(providerAccounts) }
     internal val neteaseAccount by lazy { NeteaseAccountClient(providerAccounts) }
-    val qq by lazy { QqApi(api) }
+    val qq by lazy { QqApi(api, prefs, qqAccount) }
     internal val libraryDatabase by lazy { LibraryDatabase.get(this) }
     val library by lazy { MusicLibrary(this, libraryDatabase, ::canSaveLocally) }
     internal val onlineAppleLibrary by lazy { AppleOnlineLibraryAdapter(apple, appleRuntime) }

@@ -2,6 +2,9 @@
 <resources>
     <string name="backend_server_invalid">伺服器地址無效</string>
     <string name="backend_server_invalid_details">伺服器地址無效；請輸入不含帳號、查詢參數或片段的 HTTP(S) 地址</string>
+    <string name="backend_catalog_server_changed">伺服器設定已變更，請重新載入。</string>
+    <string name="backend_catalog_rejected">平台拒絕了目錄請求，請檢查帳户狀態或稍後重試。</string>
+    <string name="backend_catalog_service_missing">Fantastic 未提供此目錄介面或資源，請檢查伺服器設定。</string>
     <string name="backend_http_empty">HTTP %1$d：回應為空</string>
     <string name="backend_state_json_object">狀態回應不是 JSON 物件</string>
     <string name="backend_state_json_invalid">HTTP %1$d，狀態回應不是有效 JSON</string>

@@ -2,6 +2,9 @@
 <resources>
     <string name="backend_server_invalid">Invalid server address</string>
     <string name="backend_server_invalid_details">Invalid server address. Enter an HTTP(S) URL without credentials, a query, or a fragment.</string>
+    <string name="backend_catalog_server_changed">The server configuration changed. Reload the page.</string>
+    <string name="backend_catalog_rejected">The music service declined the catalog request. Check your account or try again later.</string>
+    <string name="backend_catalog_service_missing">This catalog endpoint or item is unavailable on Fantastic. Check your server settings.</string>
     <string name="backend_http_empty">HTTP %1$d: Empty response</string>
     <string name="backend_state_json_object">Status response is not a JSON object</string>
     <string name="backend_state_json_invalid">HTTP %1$d: Status response is not valid JSON</string>

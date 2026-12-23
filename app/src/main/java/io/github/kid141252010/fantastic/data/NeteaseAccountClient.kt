@@ -135,6 +135,41 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         return header
     }
 
+    /** Only public metadata reads. The temporary cookie bundle never writes back to the account store. */
+    internal suspend fun catalogRead(path: String, params: JsonObject, expected: OnlineAccountKey?): JsonObject {
+        val mode = when {
+            path == "/api/search/suggest/web" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
+            path == "/api/v3/song/detail" || path == "/api/v6/playlist/detail" ||
+                path == "/api/artist/head/info/get" || path == "/api/v1/artist/songs" -> Mode.Eapi
+            else -> throw IllegalArgumentException(BackendText.neteaseIdInvalid)
+        }
+        fun checkAccount() {
+            if (expected != currentAccount()) throw CancellationException("NetEase catalog account changed")
+        }
+        checkAccount()
+        val cookies = store.session(provider)?.credentials?.get(COOKIE_KEY)?.let {
+            try {
+                decodeCookies(it).also(::requireAuthenticationCookie)
+            } catch (_: IOException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        checkAccount()
+        val response = request(path, params, cookies ?: CookieBundle(), mode)
+        checkAccount()
+        val result = if (cookies != null && response.code() == 301) {
+            request(path, params, CookieBundle(), mode).also { checkAccount() }
+        } else response
+        checkCatalogCode(result.code())
+        return result
+    }
+
+    internal fun checkCatalogCode(code: Int) {
+        if (code != 200) throw CatalogRejected()
+    }
+
     private fun ensureOnlineAccount(key: OnlineAccountKey) {
         if (key != currentAccount()) throw IOException("NetEase online library account changed")
     }
@@ -1263,6 +1298,12 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         )
     }
 
+    internal fun catalogArtwork(value: String): String = if (value.isBlank()) "" else try {
+        validatedCdnUrl(value, upgradeHttp = true)
+    } catch (_: IOException) {
+        ""
+    }
+
     private fun artwork(value: String?): String? {
         if (value.isNullOrBlank()) return null
         // Metadata images use the same restricted CDN origins as playback.
@@ -1321,7 +1362,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         managementWrite: Boolean = false,
     ): JsonObject {
         // Dynamic detail routes accept only numeric provider IDs.
-        require(path in API_PATHS || DETAIL_PATH_PATTERN.matches(path) && path.substringAfterLast('/').toLongOrNull() != null) {
+        require(path in API_PATHS || (DETAIL_PATH_PATTERN.matches(path) || CATALOG_ALBUM_PATH.matches(path)) &&
+            path.substringAfterLast('/').toLongOrNull() != null) {
             "Unsupported NetEase account endpoint"
         }
         val origin = if (mode == Mode.Weapi) WEB else EAPI
@@ -1631,6 +1673,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val PLAYLIST_UNSUBSCRIBE_PATH = "/api/playlist/unsubscribe"
         const val SONG_LIKE_PATH = "/api/radio/like"
         val DETAIL_PATH_PATTERN = Regex("^/api/v1/(album|artist)/[1-9][0-9]{0,18}$")
+        val CATALOG_ALBUM_PATH = Regex("^/api/(v1/album|artist/albums)/[1-9][0-9]{0,18}$")
         const val LIBRARY_PAGE_SIZE = 100
         const val MAX_LIBRARY_PAGES = 1000
         const val MAX_LIBRARY_RESOURCES = 100000
@@ -1656,6 +1699,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
+            "/api/search/suggest/web", "/api/artist/head/info/get", "/api/v1/artist/songs",
             USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
             PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH,
             PLAYLIST_DELETE_PATH, PLAYLIST_RENAME_PATH, PLAYLIST_PRIVACY_PATH,

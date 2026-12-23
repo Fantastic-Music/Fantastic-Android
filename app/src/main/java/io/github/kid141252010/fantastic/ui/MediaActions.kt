@@ -119,9 +119,12 @@ internal fun MediaActionContent(
     val localActions = hit.source in localSources
     val providers by app.providerAccounts.summaries.collectAsStateWithLifecycle()
     val account = remember(app, hit.source, appleRuntime, providers) { app.onlineLibraryAdapter(hit.source).currentAccount() }
-    val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else app.prefs.baseUrl
+    val serverConfig by app.prefs.serverState.collectAsStateWithLifecycle()
+    val requestServer = serverConfig
+    val requestIdentity = if (hit.source == Source.Apple) appleSourceIdentity else requestServer to account
     fun requestIdentityCurrent(): Boolean = if (hit.source == Source.Apple)
-        app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == requestIdentity
+        app.apple.originCacheKey() == appleSourceIdentity else app.prefs.serverState.value == requestServer &&
+            app.onlineLibraryAdapter(hit.source).currentAccount() == account
     val scope = rememberCoroutineScope()
     var resolving by remember(requestIdentity) { mutableStateOf(false) }
     var actionError by remember(requestIdentity) { mutableStateOf<String?>(null) }
@@ -191,11 +194,9 @@ internal fun MediaActionContent(
                     song.copy(country = hit.country.normalizedAppleCountry()) else song
             }
     }
-    val relationServer = app.prefs.baseUrl
-    val relationSourceIdentity = if (relationSeed?.source == Source.Apple) appleSourceIdentity else relationServer
     val relationCountry = if (relationSeed?.source == Source.Apple)
         relationSeed.country.normalizedAppleCountry() ?: storefront.normalizedAppleCountry() else null
-    val relationIdentity = remember(relationSeed, relationSourceIdentity, relationCountry) { Any() }
+    val relationIdentity = remember(relationSeed, requestIdentity, relationCountry) { Any() }
     var relationActive by remember(relationIdentity) { mutableStateOf(true) }
     var relationResult by remember(relationIdentity) { mutableStateOf<SongRelations?>(null) }
     var relationIntent by remember(relationIdentity) { mutableStateOf<String?>(null) }
@@ -209,7 +210,7 @@ internal fun MediaActionContent(
     val canQueryRelations = relationSeed?.let { it.id.isNotBlank() && it.id != "0" && validCatalogId(it.source, "song", it.id) } == true
     fun relationContextCurrent(): Boolean = relationActive && !playlists && !showCredits && latestSeed == relationSeed &&
         latestRelated != null &&
-        (if (relationSeed?.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity else app.prefs.baseUrl == relationServer) &&
+        requestIdentityCurrent() &&
         (relationSeed?.source != Source.Apple ||
             (relationSeed.country.normalizedAppleCountry() ?: app.apple.catalogStorefront().normalizedAppleCountry()) == relationCountry)
     fun targetFor(result: SongRelations, intent: String): CatalogHit? = if (intent == "artist") result.artist else result.album
@@ -320,7 +321,9 @@ internal fun MediaActionContent(
                 when {
                     hit.kind == "album" -> saveWholeAlbum()
                     hit.kind == "song" -> runAction {
-                        library.add(app.librarySongHit(hit))
+                        val song = app.librarySongHit(hit)
+                        if (!requestIdentityCurrent()) return@runAction
+                        library.add(song)
                         saveParentAlbum?.invoke()
                     }
                     else -> { library.add(hit); onDismiss() }
@@ -412,7 +415,9 @@ internal fun MediaActionContent(
                 when {
                     hit.kind == "album" && saved?.isFavorite != true -> saveWholeAlbum(toggleFavorite = true)
                     hit.kind == "song" && saved?.isFavorite != true -> runAction {
-                        library.toggleFavorite(app.librarySongHit(hit))
+                        val song = app.librarySongHit(hit)
+                        if (!requestIdentityCurrent()) return@runAction
+                        library.toggleFavorite(song)
                         saveParentAlbum?.invoke()
                     }
                     hit.kind == "song" && saved?.isFavorite == true -> { library.toggleFavorite(saved.hit); onDismiss() }

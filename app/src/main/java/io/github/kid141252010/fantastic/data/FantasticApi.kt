@@ -30,6 +30,9 @@ class FantasticApi(private val prefs: Prefs) {
         .connectTimeout(10, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
+    internal val catalogClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+    }
     private val serverLyricsClient by lazy {
         client.newBuilder().followRedirects(false).followSslRedirects(false)
             .readTimeout(client.callTimeoutMillis.toLong(), TimeUnit.MILLISECONDS).build()
@@ -160,6 +163,23 @@ class FantasticApi(private val prefs: Prefs) {
 
     /** QQ 播放地址：服务端 302 到 QQ CDN，ExoPlayer 会跟随跳转。 */
     fun qqPlayUrl(mid: String, quality: String) = url("/qq/song/$mid/play?quality=$quality")
+
+    internal suspend fun catalogText(path: String, config: FantasticServerConfig): String {
+        require(path.startsWith('/') && !path.startsWith("//"))
+        val base = SourceStatus.normalizeBaseUrl(config.baseUrl) ?: throw IOException(BackendText.serverInvalid)
+        fun requireCurrent() {
+            if (prefs.serverState.value != config) throw IOException(BackendText.catalogServerChanged)
+        }
+        requireCurrent()
+        val payload = try {
+            catalogClient.responseText(Request.Builder().url(base + path).get().build())
+        } catch (error: ProviderHttpException) {
+            if (error.statusCode == 404) throw CatalogServiceMissing()
+            throw error
+        }
+        requireCurrent()
+        return payload.ifBlank { throw IOException(BackendText.responseEmpty) }
+    }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 }

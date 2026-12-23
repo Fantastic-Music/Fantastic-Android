@@ -25,6 +25,7 @@
     <string name="catalog_search_suggestions">搜索建议</string>
     <string name="catalog_search_hot_rankings">搜索热榜</string>
     <string name="catalog_search_hot_rankings_failed">暂时无法加载搜索热榜，请重试。</string>
+    <string name="catalog_search_hot_rankings_empty">暂无搜索热榜。</string>
     <string name="catalog_see_all">查看全部</string>
     <string name="catalog_source_search_failed">%1$s搜索失败：%2$s</string>
     <string name="catalog_retry">重试</string>
@@ -167,7 +168,7 @@
     <string name="catalog_apple_not_found">当前账号地区中找不到此资源。请返回搜索后重新打开。</string>
     <string name="catalog_apple_http_error">Apple Music 加载失败（HTTP %1$d），请稍后重试。</string>
     <string name="catalog_invalid_config">资源 ID 或服务器配置无效，请返回搜索并检查设置。</string>
-    <string name="catalog_load_failed">加载失败。请检查网络、Fantastic 服务器和来源账号配置，然后重试。</string>
+    <string name="catalog_load_failed">加载失败，请检查网络或稍后重试。</string>
     <string name="catalog_chart_unknown">%1$s</string>
     <plurals name="catalog_album_tracks">
         <item quantity="other">%d 首歌曲</item>

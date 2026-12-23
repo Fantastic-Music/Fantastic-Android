@@ -7,6 +7,9 @@ import io.github.kid141252010.fantastic.localization.AppText
 internal object BackendText {
     val serverInvalid get() = AppText.get(R.string.backend_server_invalid)
     val serverInvalidDetails get() = AppText.get(R.string.backend_server_invalid_details)
+    val catalogServerChanged get() = AppText.get(R.string.backend_catalog_server_changed)
+    val catalogRejected get() = AppText.get(R.string.backend_catalog_rejected)
+    val catalogServiceMissing get() = AppText.get(R.string.backend_catalog_service_missing)
     val responseEmpty get() = AppText.get(R.string.backend_lyrics_response_empty)
     val stateJsonObject get() = AppText.get(R.string.backend_state_json_object)
     val appleRegionsEmpty get() = AppText.get(R.string.backend_apple_regions_empty)

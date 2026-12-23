@@ -33,12 +33,14 @@ internal suspend fun <T> providerRequest(chain: Int, source: Int, block: suspend
 } catch (error: Exception) {
     val status = when (error) {
         is ProviderHttpException -> error.statusCode
+        is ProviderLoginException -> error.httpStatus ?: 0
+        is CatalogServiceMissing -> 404
         is AppleCatalogHttpException -> error.statusCode
         is AppleHomeRecommendationException -> error.httpStatus ?: 0
         else -> 0
     }
     PlaybackDebugDiagnostics.providerResult(chain, source,
-        result = if (status in 400..499) 5 else 3, httpStatus = status,
+        result = if (status in 400..499 || error.catalogRefusal()) 5 else 3, httpStatus = status,
         appleCode = (error as? AppleCatalogHttpException)?.appleErrorCode ?: 0)
     throw error
 }

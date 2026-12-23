@@ -25,6 +25,7 @@
     <string name="catalog_search_suggestions">Search Suggestions</string>
     <string name="catalog_search_hot_rankings">Search Hot Rankings</string>
     <string name="catalog_search_hot_rankings_failed">Search hot rankings are unavailable. Try again.</string>
+    <string name="catalog_search_hot_rankings_empty">No trending searches are available.</string>
     <string name="catalog_see_all">See All</string>
     <string name="catalog_source_search_failed">%1$s search failed: %2$s</string>
     <string name="catalog_retry">Try Again</string>
@@ -166,7 +167,7 @@
     <string name="catalog_apple_not_found">This resource was not found in the account’s region. Return to Search and open it again.</string>
     <string name="catalog_apple_http_error">Apple Music failed to load (HTTP %1$d). Try again later.</string>
     <string name="catalog_invalid_config">The resource ID or server configuration is invalid. Return to Search and check Settings.</string>
-    <string name="catalog_load_failed">Loading failed. Check the network, Fantastic server, and source-account settings, then try again.</string>
+    <string name="catalog_load_failed">Loading failed. Check your connection or try again later.</string>
     <string name="catalog_section_unknown">More Content: %1$s</string>
     <string name="catalog_chart_unknown">%1$s</string>
     <plurals name="catalog_album_tracks">

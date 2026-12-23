@@ -6,14 +6,13 @@ import io.github.kid141252010.fantastic.localization.AppText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.longOrNull
 import java.io.IOException
 
 /** A search cursor belongs to one source, kind, query and storefront; it never stores a CDN play URL. */
@@ -27,7 +26,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
 
         val title: String get() = AppText.get(titleRes)
     }
-    data class Cursor(val source: Source, val kind: Kind?, val query: String, val offset: Int, val next: String? = null, val storefront: String)
+    data class Cursor(val source: Source, val kind: Kind?, val query: String, val offset: Int,
+        val next: String? = null, val storefront: String, val route: CatalogRoute = CatalogRoute())
     data class Page(val items: List<CatalogHit>, val next: Cursor? = null)
     data class Suggestion(val title: String, val query: String? = null, val hit: CatalogHit? = null)
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
@@ -56,12 +56,13 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         require(source != Source.Apple)
         val kinds = Kind.entries.filter { source != Source.Netease || it != Kind.Video }
         val outcomes = mutableListOf<GroupOutcome>()
-        supervisorScope {
+        coroutineScope {
             val results = Channel<GroupOutcome>(kinds.size)
             kinds.forEach { kind -> launch {
                 val outcome = try {
                     GroupOutcome(kind, page = search(source, kind, term, storefront))
                 } catch (e: CancellationException) {
+                    results.close(e)
                     throw e
                 } catch (e: Exception) {
                     GroupOutcome(kind, error = e)
@@ -82,8 +83,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         for (outcome in outcomes) {
             val page = outcome.page
             if (outcome.error != null) {
-                failures += GroupFailure(outcome.kind, outcome.error.message ?: AppText.get(R.string.catalog_server_connection))
-            } else if (page != null && page.items.isNotEmpty()) {
+                failures += GroupFailure(outcome.kind, outcome.error.catalogMessage())
+            } else if (page != null && (page.items.isNotEmpty() || page.next != null)) {
                 val items = page.items.distinctBy { "${it.kind}:${it.id}" }
                 groups += Group(outcome.kind.id, outcome.kind.title, outcome.kind, items, page.next)
             }
@@ -128,35 +129,22 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         }
         requireNotNull(kind)
         require(cursor.offset <= 10_000)
-        val items: List<CatalogHit>
-        val rawCount: Int
-        val hasMore: Boolean
         if (source == Source.Netease) {
             require(kind != Kind.Video) { AppText.get(R.string.catalog_netease_video_unavailable) }
-            val page = netease.search(cursor.query, NeteaseSearchKind.entries.first { it.wireValue == kind.id }, limit, cursor.offset)
-            items = when (kind) {
+            val page = netease.search(cursor.query, NeteaseSearchKind.entries.first { it.wireValue == kind.id }, limit, cursor.offset, route = cursor.route)
+            val items = when (kind) {
                 Kind.Song -> page.songs.map { trackHit(it.toTrack()) }
                 Kind.Artist -> page.artists.map { CatalogHit(source, kind.id, it.mid, it.name, artwork = it.avatar) }
                 Kind.Album -> page.albums.map { CatalogHit(source, kind.id, it.mid, appendCatalogSubtitle(it.name, it.subtitle), it.artists.joinToString(" / ") { a -> a.name }, it.cover) }
                 Kind.Playlist -> page.playlists.map { CatalogHit(source, kind.id, it.id, it.name, it.creator, it.cover) }
                 Kind.Video -> emptyList()
             }
-            rawCount = when (kind) {
-                Kind.Song -> page.songs.size
-                Kind.Artist -> page.artists.size
-                Kind.Album -> page.albums.size
-                Kind.Playlist -> page.playlists.size
-                Kind.Video -> 0
-            }
-            hasMore = cursor.offset + rawCount < page.total
-        } else {
-            val page = qq.search(cursor.query, if (kind == Kind.Video) "mv" else kind.id, limit, cursor.offset)
-            items = page.items.mapNotNull { qqHit(kind, it) }
-            rawCount = page.items.size
-            hasMore = page.more || cursor.offset + rawCount < page.total
+            val offset = cursor.offset + items.size
+            return Page(items, if (items.isNotEmpty() && offset < page.total && offset <= 10_000) cursor.copy(offset = offset) else null)
         }
-        val offset = cursor.offset + rawCount
-        return Page(items, if (rawCount > 0 && hasMore && offset <= 10_000) cursor.copy(offset = offset) else null)
+        val page = qq.search(cursor.query, if (kind == Kind.Video) "mv" else kind.id, limit, cursor.offset, route = cursor.route)
+        return Page(page.items.mapNotNull { qqHit(kind, it) },
+            page.nextOffset?.takeIf { it <= 10_000 }?.let { cursor.copy(offset = it) })
     }
 
     suspend fun suggestions(source: Source, query: String, storefront: String): List<Suggestion> =
@@ -185,13 +173,23 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
                 }
             }
         }
-        return values.distinctBy { it.hit?.let { hit -> "${hit.kind}:${hit.id}" } ?: "query:${it.query}" }.take(8)
+        val unique = values.distinctBy { it.hit?.let { hit -> "${hit.kind}:${hit.id}" } ?: "query:${it.query}" }
+        if (source == Source.Apple) return unique.take(8)
+        val groups = unique.groupBy { it.hit?.kind }.values.map { it.iterator() }
+        return buildList {
+            while (size < 8 && groups.any { it.hasNext() }) {
+                for (group in groups) {
+                    if (size == 8) break
+                    if (group.hasNext()) add(group.next())
+                }
+            }
+        }
     }
 
     private fun qqHit(kind: Kind, raw: JsonObject, suggestion: Boolean = false): CatalogHit? {
         val id = raw.text(if (kind == Kind.Video) "vid" else if (kind == Kind.Song && !suggestion || kind == Kind.Playlist) "id" else "mid")
             .ifBlank { raw.text("id").ifBlank { raw.text("mid") } }
-        if (id.isEmpty()) return null
+        if (id == "0" || !validCatalogId(Source.QQ, kind.id, id)) return null
         val artists = (raw["artists"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("name") }.joinToString(" / ")
         val title = appendCatalogSubtitle(raw.text("name").ifBlank { id }, raw.text("subtitle").ifBlank { raw.text("subTitle") })
         if (kind == Kind.Song) {
@@ -202,8 +200,11 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             return trackHit(Track(id, Source.QQ, title, artist, album, artwork, raw.text("durationMs").toLongOrNull() ?: 0L))
         }
         val art = raw.text(if (kind == Kind.Artist) "avatar" else "cover").replace("{w}", "500").replace("{h}", "500")
+        val person = raw.text("artist").ifBlank {
+            if (kind == Kind.Video) raw.text("singer_name") else raw.text("creator")
+        }.ifBlank { artists }
         return CatalogHit(Source.QQ, kind.id, id, title,
-            raw.text("artist").ifBlank { raw.text("creator").ifBlank { artists } }, art.takeIf { it.isNotBlank() }, attributes = raw)
+            person, art.takeIf { it.isNotBlank() }, attributes = raw)
     }
 
     private fun appleKind(key: String): Kind? = when (key) {

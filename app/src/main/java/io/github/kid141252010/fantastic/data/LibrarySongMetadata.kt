@@ -5,15 +5,13 @@ import io.github.kid141252010.fantastic.FantasticApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 
 data class LibraryAlbumMetadata(
@@ -26,25 +24,11 @@ data class LibraryAlbumMetadata(
     val artists: List<CatalogHit>? = null,
 )
 
-private val libraryAlbumJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
-
 internal fun LibraryAlbumMetadata.matchesAlbum(source: Source, albumId: String, country: String?): Boolean =
     this.source == source && this.albumId == albumId && (source != Source.Apple || country != null && this.country == country)
 
 private fun LibraryAlbumMetadata.needsQqAlbumOrder(): Boolean =
     source == Source.QQ && tracks.any { it.trackNumber <= 0 || it.discNumber <= 0 }
-
-/** Album lists omit QQ order metadata; only matching song details supply disc/track numbers. */
-internal suspend fun FantasticApp.qqAlbumTracks(album: NeteaseAlbum, songs: JsonArray): List<Track> {
-    val artist = album.artists.joinToString(" / ") { it.name }
-    val tracks = songs.asSequence().map { libraryAlbumJson.decodeFromJsonElement<QqSong>(it).toTrack() }
-        .filter { it.albumId.isBlank() || it.albumId == album.mid }.map { song ->
-            song.copy(albumId = album.mid, album = song.album.ifBlank { album.name },
-                artist = song.artist.ifBlank { artist }, albumArtist = song.albumArtist.ifBlank { artist },
-                artworkTemplate = song.artworkTemplate?.takeIf { it.isNotBlank() } ?: album.cover.ifBlank { null })
-        }.toList()
-    return completeQqAlbumOrder(album.mid, tracks)
-}
 
 private fun Track.fillQqAlbumOrder(reference: Track): Track {
     val disc = discNumber.takeIf { it > 0 } ?: reference.discNumber
@@ -52,9 +36,18 @@ private fun Track.fillQqAlbumOrder(reference: Track): Track {
     return if (disc == discNumber && number == trackNumber) this else copy(discNumber = disc, trackNumber = number)
 }
 
-private suspend fun FantasticApp.completeQqAlbumOrder(albumId: String, tracks: List<Track>): List<Track> {
+/** Missing disc/track numbers are optional and must not prevent a complete album from opening. */
+internal suspend fun FantasticApp.completeQqAlbumOrder(albumId: String, tracks: List<Track>): List<Track> {
     if (tracks.none { it.trackNumber <= 0 || it.discNumber <= 0 }) return tracks
+    val server = prefs.serverState.value
+    val account = qqAccount.currentAccount()
+    fun requireCurrent() {
+        if (prefs.serverState.value != server || qqAccount.currentAccount() != account) {
+            throw CancellationException(BackendText.catalogServerChanged)
+        }
+    }
     val state = library.snapshot.first { !it.loading }
+    requireCurrent()
     val references = HashMap<String, Track>()
     fun rememberOrder(track: Track) {
         if (track.source != Source.QQ || track.albumId != albumId || track.trackNumber <= 0 && track.discNumber <= 0) return
@@ -73,20 +66,19 @@ private suspend fun FantasticApp.completeQqAlbumOrder(albumId: String, tracks: L
     if (resolved.none { it.trackNumber <= 0 || it.discNumber <= 0 }) return resolved
     // A fixed worker count bounds both requests and coroutines for large albums.
     coroutineScope {
-        repeat(minOf(4, resolved.size)) { worker ->
-            launch {
+        List(minOf(4, resolved.size)) { worker ->
+            async {
                 for (index in worker until resolved.size step 4) {
                     val track = resolved[index]
                     if (track.trackNumber > 0 && track.discNumber > 0) continue
-                    val details = qq.songTrack(track.id)
-                    require(details.id == track.id && details.source == Source.QQ && details.albumId == albumId) {
-                        BackendText.albumSongInvalid
-                    }
-                    resolved[index] = track.fillQqAlbumOrder(details)
+                    requireCurrent()
+                    val details = lookupLibraryMetadata(track) { qq.songTrack(track.id) } ?: continue
+                    if (details.id == track.id && details.albumId == albumId) resolved[index] = track.fillQqAlbumOrder(details)
                 }
             }
-        }
+        }.awaitAll()
     }
+    requireCurrent()
     return resolved
 }
 
@@ -149,19 +141,22 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
             album.albumArtistHits(requestCountry))
     }
     Source.QQ -> {
-        val response = qq.album(albumId)
-        val album = libraryAlbumJson.decodeFromJsonElement<NeteaseAlbum>(response.getValue("album"))
-        require(album.mid == albumId) { BackendText.albumWrong }
+        val route = CatalogRoute()
+        val first = qq.album(albumId, route)
+        val album = first.album
         val artist = album.artists.joinToString(" / ") { it.name }
-        val songs = (response["songs"] as? JsonArray) ?: throw IllegalArgumentException(BackendText.qqResponseInvalid)
-        val tracks = qqAlbumTracks(album, songs)
-        LibraryAlbumMetadata(source, albumId, artist, tracks, album.size.libraryTrackCount(songs.size),
+        val tracks = if (first.tracks.size.toLong() == first.total) first.tracks else buildList {
+            addAll(first.tracks)
+            while (size < first.total) addAll(qq.albumTracksPage(album, size, route))
+        }
+        LibraryAlbumMetadata(source, albumId, artist, completeQqAlbumOrder(albumId, tracks), first.total.libraryTrackCount(tracks.size),
             artists = albumArtistHits(source, album.artists))
     }
     Source.Netease -> {
         val response = netease.album(albumId)
         require(response.album.mid == albumId) { BackendText.albumWrong }
         val tracks = response.toLibraryTracks(albumId).filter { it.albumId == albumId }
+        require(response.album.size == null || response.album.size == tracks.size.toLong()) { BackendText.albumTracksMismatch }
         LibraryAlbumMetadata(source, albumId, response.album.artists.joinToString(" / ") { it.name }, tracks,
             response.album.size.libraryTrackCount(response.songs.size), artists = albumArtistHits(source, response.album.artists))
     }
@@ -219,9 +214,7 @@ internal suspend fun FantasticApp.libraryAlbumArtists(source: Source, albumId: S
                 album.albumArtistHits(requestCountry)
             }
             Source.QQ -> {
-                val response = qq.album(albumId)
-                val album = libraryAlbumJson.decodeFromJsonElement<NeteaseAlbum>(response.getValue("album"))
-                require(album.mid == albumId) { BackendText.albumWrong }
+                val album = qq.album(albumId).album
                 albumArtistHits(source, album.artists)
             }
             Source.Netease -> {
@@ -323,7 +316,7 @@ private suspend fun <T> lookupLibraryMetadata(track: Track, lookup: suspend () -
 } catch (cancel: CancellationException) {
     throw cancel
 } catch (error: Exception) {
-    Log.w("FantasticCatalog", "${track.source} library metadata lookup failed for ${track.id}", error)
+    Log.w("FantasticCatalog", "${track.source} library metadata lookup failed: ${error.javaClass.simpleName}")
     null
 }
 

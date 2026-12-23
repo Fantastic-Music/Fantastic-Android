@@ -110,6 +110,11 @@ import io.github.kid141252010.fantastic.data.AppleArtistArtwork
 import io.github.kid141252010.fantastic.data.artistArtwork
 import io.github.kid141252010.fantastic.data.CatalogHit
 import io.github.kid141252010.fantastic.data.LibraryAlbumMetadata
+import io.github.kid141252010.fantastic.data.FantasticServerConfig
+import io.github.kid141252010.fantastic.data.OnlineAccountKey
+import io.github.kid141252010.fantastic.data.musicProvider
+import io.github.kid141252010.fantastic.data.validCatalogId
+import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseAlbumList
 import io.github.kid141252010.fantastic.data.NeteaseAlbum
 import io.github.kid141252010.fantastic.data.NeteaseAlbumSummary
@@ -130,7 +135,9 @@ import io.github.kid141252010.fantastic.data.albumMetadataRevision
 import io.github.kid141252010.fantastic.data.albumArtistHits
 import io.github.kid141252010.fantastic.data.libraryTrackCount
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
-import io.github.kid141252010.fantastic.data.qqAlbumTracks
+import io.github.kid141252010.fantastic.data.CatalogRoute
+import io.github.kid141252010.fantastic.data.catalogMessage
+import io.github.kid141252010.fantastic.data.completeQqAlbumOrder
 import io.github.kid141252010.fantastic.data.toTrack
 import io.github.kid141252010.fantastic.data.toLibraryTracks
 import io.github.kid141252010.fantastic.ui.rememberCollectionDownloads
@@ -167,7 +174,6 @@ import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
-import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -180,7 +186,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
-import okhttp3.Request
 
 /** Native catalogue details are stacked under the common mini-player and tabs. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -200,10 +205,15 @@ internal fun CatalogDetails(
     val catalogStorefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
     val account by app.appleRuntime.state.collectAsStateWithLifecycle()
     val accountScope = app.apple.accountRegionKey(account).takeIf { source == Source.Apple }
-    val root = remember(source, kind, id, country, catalogStorefront, appleSourceIdentity.takeIf { source == Source.Apple }) {
+    val serverConfig by app.prefs.serverState.collectAsStateWithLifecycle()
+    val providerAccounts by app.providerAccounts.summaries.collectAsStateWithLifecycle()
+    val providerIdentity = remember(source, serverConfig, source.musicProvider?.let(providerAccounts::get)) {
+        detailProviderIdentity(app, source)
+    }
+    val root = remember(source, kind, id, country, catalogStorefront, appleSourceIdentity.takeIf { source == Source.Apple }, providerIdentity) {
         DetailTarget(source, normalizedKind(kind), id,
             if (source == Source.Apple) country.normalizedAppleCountry() ?: catalogStorefront.normalizedAppleCountry() else null,
-            appleSourceIdentity.takeIf { source == Source.Apple })
+            appleSourceIdentity.takeIf { source == Source.Apple }, providerIdentity)
     }
     var history by remember(accountScope) { mutableStateOf(listOf(DetailDestination(root))) }
     var handledOpenRequest by remember { mutableStateOf(openRequest) }
@@ -217,9 +227,19 @@ internal fun CatalogDetails(
             history = listOf(DetailDestination(root))
         }
     }
+    LaunchedEffect(serverConfig, providerAccounts) {
+        history = history.map { destination ->
+            val identity = detailProviderIdentity(app, destination.target.source)
+            if (destination.target.providerIdentity == identity) destination
+            else DetailDestination(destination.target.copy(providerIdentity = identity))
+        }
+    }
     val destination = history.last()
     val current = destination.target
-    val currentAppleSourceStale = current.source == Source.Apple && current.sourceIdentity != appleSourceIdentity
+    val currentSourceStale = if (current.source == Source.Apple) current.sourceIdentity != appleSourceIdentity
+        else current.providerIdentity != detailProviderIdentity(app, current.source)
+    fun currentSourceIdentity(): Boolean = if (current.source == Source.Apple) app.apple.originCacheKey() == current.sourceIdentity
+        else current.providerIdentity == detailProviderIdentity(app, current.source)
     val player by app.player.state.collectAsStateWithLifecycle()
     val detailStates = rememberSaveableStateHolder()
     val changeSection: (String?) -> Unit = { section ->
@@ -231,7 +251,7 @@ internal fun CatalogDetails(
     val moreActionState = remember(current, history.size) { mutableStateOf<(() -> Unit)?>(null) }
     val registerMore = remember(moreActionState) { { action: (() -> Unit)? -> moreActionState.value = action } }
     val play: (List<Track>, Int, String?) -> Unit = { tracks, index, quality ->
-        if (index in tracks.indices) {
+        if (index in tracks.indices && currentSourceIdentity()) {
             try {
                 playbackError = null
                 app.player.playQueue(tracks, index, quality)
@@ -243,7 +263,7 @@ internal fun CatalogDetails(
         }
     }
     val playOrdered: (List<Track>, Int, String?, Boolean) -> Unit = { tracks, index, quality, shuffle ->
-        if (index in tracks.indices) {
+        if (index in tracks.indices && currentSourceIdentity()) {
             try {
                 playbackError = null
                 app.player.playQueue(tracks, index, quality, shuffle)
@@ -271,8 +291,8 @@ internal fun CatalogDetails(
                     },
                     navigationIcon = { Md3BackButton(back) },
                     actions = {
-                        IconButton(enabled = interactive && !currentAppleSourceStale && moreActionState.value != null,
-                            onClick = { if (interactive && !currentAppleSourceStale) moreActionState.value?.invoke() }) {
+                        IconButton(enabled = interactive && !currentSourceStale && moreActionState.value != null,
+                            onClick = { if (interactive && !currentSourceStale) moreActionState.value?.invoke() }) {
                             Icon(Icons.Rounded.MoreHoriz, stringResource(R.string.catalog_action_more, kindLabel(current.kind)))
                         }
                     },
@@ -282,8 +302,11 @@ internal fun CatalogDetails(
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     scrollBehavior = scrollBehavior,
                 )
-                detailStates.SaveableStateProvider("${history.size}:$current") {
-                    if (currentAppleSourceStale) {
+                val stateKey = current.providerIdentity?.let { identity ->
+                    "${history.size}:${current.source}:${current.kind}:${current.id}:${identity.server.generation}:${identity.generation}"
+                } ?: "${history.size}:$current"
+                detailStates.SaveableStateProvider(stateKey) {
+                    if (currentSourceStale) {
                         Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                     } else key(current, history.size) {
                         DetailBody(app, current, destination.state, play, playOrdered, playbackError, registerMore, player, interactive,
@@ -291,15 +314,18 @@ internal fun CatalogDetails(
                             onSectionChange = changeSection,
                             onQualityOpen = { track -> qualityTrack = track; qualityExpanded = true },
                             navigate = { target ->
-                                val scopedTarget = target.copy(sourceIdentity = appleSourceIdentity.takeIf { target.source == Source.Apple })
-                                if (app.apple.originCacheKey() == appleSourceIdentity && scopedTarget != current) {
+                                val scopedTarget = target.copy(sourceIdentity = appleSourceIdentity.takeIf { target.source == Source.Apple },
+                                    providerIdentity = detailProviderIdentity(app, target.source))
+                                val originCurrent = if (current.source == Source.Apple) app.apple.originCacheKey() == appleSourceIdentity
+                                    else current.providerIdentity == detailProviderIdentity(app, current.source)
+                                if (originCurrent && scopedTarget != current) {
                                     history = history + DetailDestination(scopedTarget)
                                 }
                             })
                     }
                 }
             }
-            if (!currentAppleSourceStale) qualityTrack?.let { track ->
+            if (!currentSourceStale) qualityTrack?.let { track ->
                 NeteaseSongControls(app, track, player.mediaId, play,
                     expanded = qualityExpanded, onDismiss = { qualityExpanded = false }, playbackError = playbackError)
             }
@@ -308,7 +334,14 @@ internal fun CatalogDetails(
     }
 }
 
-private data class DetailTarget(val source: Source, val kind: String, val id: String, val country: String? = null, val sourceIdentity: String? = null)
+private data class DetailProviderIdentity(val server: FantasticServerConfig, val account: OnlineAccountKey?, val generation: Long)
+private fun detailProviderIdentity(app: FantasticApp, source: Source): DetailProviderIdentity? {
+    val provider = source.musicProvider ?: return null
+    return DetailProviderIdentity(app.prefs.serverState.value, app.onlineLibraryAdapter(source).currentAccount(),
+        app.providerAccounts.generation(provider))
+}
+private data class DetailTarget(val source: Source, val kind: String, val id: String, val country: String? = null,
+    val sourceIdentity: String? = null, val providerIdentity: DetailProviderIdentity? = null)
 private data class DetailDestination(val target: DetailTarget, val sectionKey: String? = null, val state: DetailState = DetailState())
 private class DetailState {
     val page = mutableStateOf<DetailPage?>(null)
@@ -326,7 +359,7 @@ private data class DetailEntry(
 )
 private sealed interface DetailCursor {
     data class Apple(val next: String, val tracks: Boolean, val visited: Set<String> = emptySet()) : DetailCursor
-    data class Adapter(val kind: String, val offset: Int, val limit: Int, val artistId: String? = null) : DetailCursor
+    data class Adapter(val kind: String, val offset: Int, val limit: Int, val artistId: String? = null, val total: Long? = null) : DetailCursor
 }
 private data class DetailSection(
     val key: String,
@@ -372,7 +405,8 @@ private fun DetailBody(
     val repository = remember(app, target, detailState) {
         detailState.repository ?: DetailRepository(app, target).also { detailState.repository = it }
     }
-    fun sourceIdentityCurrent(): Boolean = target.source != Source.Apple || app.apple.originCacheKey() == target.sourceIdentity
+    fun sourceIdentityCurrent(): Boolean = if (target.source == Source.Apple) app.apple.originCacheKey() == target.sourceIdentity
+        else target.providerIdentity == detailProviderIdentity(app, target.source)
     var frameActive by remember { mutableStateOf(true) }
     DisposableEffect(Unit) { onDispose { frameActive = false } }
     var page by detailState.page
@@ -384,7 +418,7 @@ private fun DetailBody(
     var moreEntry by remember { mutableStateOf<DetailEntry?>(null) }
     var moreSection by remember { mutableStateOf<DetailSection?>(null) }
     var moreIndex by remember { mutableIntStateOf(-1) }
-    val librarySnapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val librarySnapshot by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
     val favoriteKeys = remember(librarySnapshot.items) {
         librarySnapshot.items.asSequence().filter { it.isFavorite }.mapTo(HashSet()) { it.key }
     }
@@ -436,8 +470,29 @@ private fun DetailBody(
     val terminalCollectionTracks = playable.takeIf {
         entityTracksSection != null && entityTracksSection.next == null && !entityTracksSection.truncated
     }
-    var resolvedCollectionTracks by remember(repository, entityTracksKey) {
-        mutableStateOf(terminalCollectionTracks?.takeIf { it.isNotEmpty() })
+    var resolvedCollectionTracks by remember(repository, entityTracksKey) { mutableStateOf<List<Track>?>(null) }
+    if (target.source == Source.QQ && target.kind == "album") {
+        LaunchedEffect(repository) {
+            var processed = 0
+            snapshotFlow { page?.sections?.firstOrNull { it.key == entityTracksKey }?.entries?.size ?: 0 }.collect { count ->
+                if (count <= processed) return@collect
+                val section = page?.sections?.firstOrNull { it.key == entityTracksKey } ?: return@collect
+                val tracks = section.entries.subList(processed, count).map { it.track!! }
+                val ordered = app.completeQqAlbumOrder(target.id, tracks)
+                ensureActive()
+                if (!sourceIdentityCurrent()) return@collect
+                val current = page ?: return@collect
+                val latest = current.sections.first { it.key == entityTracksKey }
+                val updated = if (tracks == ordered) latest else latest.copy(entries = latest.entries.mapIndexed { index, entry ->
+                    if (index in processed until count) entry.copy(track = ordered[index - processed]) else entry
+                })
+                if (updated !== latest) page = current.copy(sections = current.sections.map { if (it === latest) updated else it })
+                processed = count
+                if (count == updated.entries.size && updated.next == null && !updated.truncated) {
+                    repository.recordQqAlbum(updated.entries.map { it.track!! })
+                }
+            }
+        }
     }
     val collectionComplete = resolvedCollectionTracks != null || terminalCollectionTracks != null
     val rowTracks = remember(loaded, resolvedCollectionTracks) {
@@ -455,7 +510,7 @@ private fun DetailBody(
     var collectionPlayRequest by remember { mutableIntStateOf(0) }
     suspend fun resolveCollectionTracks(section: DetailSection): List<Track> {
         val ownCollection = collectionPage && section.key == entityTracksKey
-        val tracks = if (ownCollection) resolvedCollectionTracks ?: terminalCollectionTracks ?: repository.completeTracks(section)
+        val tracks = if (ownCollection) terminalCollectionTracks ?: resolvedCollectionTracks ?: repository.completeTracks(section)
             else repository.completeTracks(section)
         currentCoroutineContext().ensureActive()
         if (!sourceIdentityCurrent() || !frameActive || page?.sections?.none { it.key == section.key } != false) {
@@ -503,6 +558,7 @@ private fun DetailBody(
         }
     }
     val playCollection: (DetailSection, Int, Boolean) -> Unit = playCollection@{ section, entryIndex, shuffle ->
+        if (!sourceIdentityCurrent() || !frameActive) return@playCollection
         val clickedTrack = section.entries.getOrNull(entryIndex)?.track ?: return@playCollection
         app.player.play(clickedTrack)
         val clickedIndex = section.entries.take(entryIndex).count { it.track != null }
@@ -532,7 +588,7 @@ private fun DetailBody(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                Log.w("FantasticCatalog", "${entry.target.source} artist artwork failed for ${entry.target.id}", failure)
+                Log.w("FantasticCatalog", "${entry.target.source} artist artwork failed: ${failure.javaClass.simpleName}")
             }
         }
     }
@@ -548,7 +604,7 @@ private fun DetailBody(
     val selectedSection = loaded.sections.firstOrNull { it.key == sectionKey }
     val showSectionPage = selectedSection != null
     val collectionHeader = collectionPage && loaded.song == null
-    val collectionTracks = resolvedCollectionTracks ?: terminalCollectionTracks ?: playable
+    val collectionTracks = terminalCollectionTracks ?: resolvedCollectionTracks ?: playable
     val collectionActionReady = collectionHeader && collectionComplete && collectionTracks.isNotEmpty() &&
         collectionTracks.all { collectionDownloads.status(it) == DownloadStatus.Ready }
     val canDownloadCollection = entityTracksSection != null && (if (collectionComplete) collectionTracks.isNotEmpty()
@@ -567,6 +623,10 @@ private fun DetailBody(
                     val entries = if (latest.key == entityTracksKey) latest.entries + addition.entries else {
                         val seen = latest.entries.mapTo(HashSet()) { it.target }
                         latest.entries + addition.entries.filter { seen.add(it.target) }
+                    }
+                    if (target.source != Source.Apple && latest.key != entityTracksKey && addition.next != null &&
+                        addition.entries.isNotEmpty() && entries.size == latest.entries.size) {
+                        throw DetailUnavailable(AppText.get(R.string.catalog_page_no_progress))
                     }
                     latest.copy(entries = entries, next = addition.next,
                         notice = addition.notice, truncated = addition.truncated,
@@ -739,7 +799,8 @@ private fun DetailBody(
                 }
             }
         }
-        if (!showSectionPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist")) {
+        if (!showSectionPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist") &&
+            loaded.sections.none { it.next != null || it.truncated || it.key in sectionErrors }) {
             item("no-songs") { Text(stringResource(R.string.catalog_no_playable_tracks),
                 Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -1339,17 +1400,34 @@ private class DetailRepository(private val app: FantasticApp, private val target
     private val storefront = target.country.normalizedAppleCountry() ?: app.apple.catalogStorefront()
     private var resourceCountry: String? = storefront.normalizedAppleCountry()
     private var parentAlbum: AppleCatalogResource? = null
+    private var adapterAlbum: NeteaseAlbum? = null
+    private var albumRevision = 0L
+    private var playlistCursor: NeteaseApi.PlaylistCursor? = null
+    private val adapterRoutes = mutableMapOf<String, CatalogRoute>()
+    private fun adapterRoute(key: String): CatalogRoute = adapterRoutes.getOrPut(key) { CatalogRoute() }
+
+    private fun requireCurrent() {
+        val current = if (target.source == Source.Apple) app.apple.originCacheKey() == target.sourceIdentity
+            else target.providerIdentity == detailProviderIdentity(app, target.source)
+        if (!current) throw CancellationException(AppText.get(R.string.catalog_operation_invalidated))
+    }
 
     suspend fun load(): DetailPage = providerRequest(chain = 4, source = target.source.ordinal + 1) {
-        if (target.id.isBlank()) throw DetailUnavailable(AppText.get(R.string.catalog_missing_resource_id))
+        requireCurrent()
+        if (!validCatalogId(target.source, target.kind, target.id) || target.id == "0") {
+            throw DetailUnavailable(AppText.get(R.string.catalog_missing_resource_id))
+        }
+        adapterRoutes.clear()
+        playlistCursor = null
         when (target.source) {
             Source.Apple -> apple()
             Source.Netease, Source.QQ -> adapter()
-        }
+        }.also { requireCurrent() }
     }
 
     suspend fun more(cursor: DetailCursor): DetailSection = providerRequest(chain = 4, source = target.source.ordinal + 1) {
-        moreSource(cursor)
+        requireCurrent()
+        moreSource(cursor).also { requireCurrent() }
     }
 
     private suspend fun moreSource(cursor: DetailCursor): DetailSection = when (cursor) {
@@ -1368,22 +1446,50 @@ private class DetailRepository(private val app: FantasticApp, private val target
             when (cursor.kind) {
                 "songs" -> {
                     val result = artistSongs(cursor.offset, cursor.limit)
-                    adapterContinuation(cursor, songEntries(result.songs), result.songs.size, result.more)
+                    val total = result.total.takeIf { it > 0 } ?: cursor.total.takeIf { result.songs.isEmpty() }
+                    adapterContinuation(cursor.copy(total = total), songEntries(result.songs), result.songs.size, result.more)
                 }
                 "albums" -> {
                     val result = artistAlbums(cursor.offset, cursor.limit, cursor.artistId ?: target.id)
                     val entries = albumEntries(result.albums).filterNot { target.kind == "album" && it.target.id == target.id }
-                    adapterContinuation(cursor, entries, result.albums.size, result.more)
+                    adapterContinuation(cursor.copy(total = cursor.total.takeIf { result.albums.isEmpty() }), entries, result.albums.size, result.more)
+                }
+                "album" -> {
+                    val album = adapterAlbum ?: throw DetailUnavailable(AppText.get(R.string.catalog_invalid_detail_response))
+                    val tracks = app.qq.albumTracksPage(album, cursor.offset, adapterRoute("album"))
+                    adapterContinuation(cursor, tracks.map(::songEntry), tracks.size, more = false)
                 }
                 "playlist" -> {
                     val result = playlist(cursor.offset, cursor.limit)
-                    adapterContinuation(cursor, songEntries(result.songs), result.songs.size, result.more)
+                    val count = result.playlist?.trackCount?.takeIf { it > 0 }
+                    if (count != null && cursor.total != null && count != cursor.total) {
+                        throw DetailUnavailable(AppText.get(R.string.catalog_incomplete_tracks))
+                    }
+                    val total = cursor.total ?: count
+                    val end = cursor.offset + result.songs.size
+                    if (total != null && (end > total || end < total && !result.more)) {
+                        throw DetailUnavailable(AppText.get(R.string.catalog_incomplete_tracks))
+                    }
+                    adapterContinuation(cursor.copy(total = total), songEntries(result.songs), result.songs.size,
+                        result.more && total == null)
                 }
                 else -> throw DetailUnavailable(AppText.get(R.string.catalog_no_pagination))
             }
         }
     }
+
+    suspend fun recordQqAlbum(tracks: List<Track>) {
+        val album = adapterAlbum ?: return
+        val count = album.size.libraryTrackCount(tracks.size) ?: return
+        if (tracks.size != count) return
+        requireCurrent()
+        app.library.recordAlbumMetadata(LibraryAlbumMetadata(Source.QQ, album.mid,
+            album.artists.joinToString(" / ") { it.name }, tracks, count,
+            artists = albumArtistHits(Source.QQ, album.artists)), albumRevision)
+    }
+
     suspend fun completeTracks(section: DetailSection): List<Track> {
+        requireCurrent()
         if (section.truncated) throw DetailUnavailable(section.notice ?: AppText.get(R.string.catalog_incomplete_tracks))
         val entries = section.entries.toMutableList()
         var cursor = section.next
@@ -1393,16 +1499,18 @@ private class DetailRepository(private val app: FantasticApp, private val target
             entries += addition.entries
             cursor = addition.next
         }
+        requireCurrent()
         return entries.mapNotNull { it.track }
     }
 
     private fun adapterContinuation(cursor: DetailCursor.Adapter, entries: List<DetailEntry>, count: Int,
         more: Boolean): DetailSection {
-        if (more && count == 0) throw DetailUnavailable(AppText.get(R.string.catalog_no_next_page))
         val offset = cursor.offset + count
-        val capped = more && offset > 10_000
+        val hasMore = more || cursor.total?.let { offset < it } == true
+        if (hasMore && count == 0) throw DetailUnavailable(AppText.get(R.string.catalog_no_next_page))
+        val capped = hasMore && offset > 10_000
         return DetailSection("", "", entries,
-            if (more && !capped) cursor.copy(offset = offset) else null,
+            if (hasMore && !capped) cursor.copy(offset = offset) else null,
             if (capped) AppText.get(R.string.catalog_pagination_limit) else null,
             truncated = capped)
     }
@@ -1512,30 +1620,34 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 }, if (song.mv.isNotBlank()) AppText.get(R.string.catalog_music_video_notice) else null)
         }
         "album" -> {
-            val expectedRevision = app.library.snapshot.value.albumMetadataRevision(target.source, target.id)
-            val qqAlbum = if (target.source == Source.QQ) app.qq.album(target.id) else null
+            albumRevision = app.library.snapshot.value.albumMetadataRevision(target.source, target.id)
+            val qqAlbum = if (target.source == Source.QQ) app.qq.album(target.id, route = adapterRoute("album")) else null
             val neteaseAlbum = if (qqAlbum == null) app.netease.album(target.id) else null
-            val album = neteaseAlbum?.album ?: json.decodeFromJsonElement<NeteaseAlbum>(qqAlbum!!.getValue("album"))
+            val album = neteaseAlbum?.album ?: qqAlbum!!.album
             val albumArtist = album.artists.joinToString(" / ") { it.name }
             if (album.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_album))
-            val tracks = neteaseAlbum?.toLibraryTracks(target.id)
-                ?: app.qqAlbumTracks(album, (qqAlbum?.get("songs") as? JsonArray)
-                    ?: throw DetailUnavailable(AppText.get(R.string.catalog_invalid_detail_response)))
-            val albumTracks = if (neteaseAlbum != null) tracks.filter { it.albumId == target.id } else tracks
-            album.size.libraryTrackCount(tracks.size)?.let { count ->
+            adapterAlbum = album
+            val albumTracks = neteaseAlbum?.toLibraryTracks(target.id) ?: qqAlbum!!.tracks
+            val total = album.size
+            val more = total != null && total > albumTracks.size
+            val next = if (qqAlbum != null && more) DetailCursor.Adapter("album", albumTracks.size, 100, total = total) else null
+            requireCurrent()
+            if (neteaseAlbum != null && !more) total.libraryTrackCount(albumTracks.size)?.let { count ->
                 app.library.recordAlbumMetadata(LibraryAlbumMetadata(target.source, target.id, albumArtist, albumTracks, count,
-                    artists = albumArtistHits(target.source, album.artists)), expectedRevision)
+                    artists = albumArtistHits(target.source, album.artists)), albumRevision)
             }
             DetailPage(appendCatalogSubtitle(album.name, album.subtitle), albumArtist, artwork(album.cover), detailPlainText(JsonPrimitive(album.description)),
                 buildList {
-                    album.size?.takeIf { it >= 0 }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it.toString()) }
+                    total?.takeIf { it >= 0 }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it.toString()) }
                     detailDate(album.publishTime)?.let { add(AppText.get(R.string.catalog_fact_release_date) to it) }
                     if (album.language.isNotBlank()) add(AppText.get(R.string.catalog_fact_language) to album.language)
                     if (album.subType.isNotBlank()) add(AppText.get(R.string.catalog_fact_type) to album.subType)
                 }, sections = buildList {
-                    add(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), albumTracks.filter { it.id.isNotBlank() }.map(::songEntry)))
+                    val incomplete = next == null && more
+                    add(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), albumTracks.map(::songEntry), next,
+                        notice = if (incomplete) AppText.get(R.string.catalog_incomplete_tracks) else null, truncated = incomplete))
                     artistRelations(album.artists)?.let { add(it) }
-                    album.artists.filter { it.mid.isNotBlank() && it.mid != "0" }.distinctBy { it.mid }.forEach { artist ->
+                    album.artists.filter { validCatalogId(target.source, "artist", it.mid) && it.mid != "0" }.distinctBy { it.mid }.forEach { artist ->
                         add(DetailSection("more-by:${artist.mid}", AppText.get(R.string.catalog_section_more_named_artist, artist.name),
                             emptyList(), DetailCursor.Adapter("albums", 0, 30, artist.mid), previewCount = 30))
                     }
@@ -1548,17 +1660,24 @@ private class DetailRepository(private val app: FantasticApp, private val target
             DetailPage(artist.name, artist.transNames.joinToString(" / "), artwork(artist.avatar.ifBlank { artist.cover }),
                 listOf(artist.briefDesc, artist.description).filter { it.isNotBlank() }.distinct()
                     .joinToString("\n\n").let { detailPlainText(JsonPrimitive(it)) },
-                listOf(AppText.get(R.string.catalog_kind_song) to artist.musicSize.toString(), AppText.get(R.string.catalog_kind_album) to artist.albumSize.toString()),
-                sections = listOf(
-                    DetailSection("songs", AppText.get(R.string.catalog_section_tracks), songEntries(result.songs),
-                        if (result.moreSongs) DetailCursor.Adapter("songs", result.songs.size, 50) else null),
-                    DetailSection("albums", AppText.get(R.string.catalog_section_albums), albumEntries(result.albums),
-                        if (result.moreAlbums) DetailCursor.Adapter("albums", result.albums.size, 30) else null),
-                ), notice = if (result.mvs.isNotEmpty() || result.moreMvs) AppText.get(R.string.catalog_artist_video_notice) else null)
+                buildList {
+                    if (artist.musicSize > 0) add(AppText.get(R.string.catalog_kind_song) to artist.musicSize.toString())
+                    if (artist.albumSize > 0) add(AppText.get(R.string.catalog_kind_album) to artist.albumSize.toString())
+                }, sections = listOf(
+                    DetailSection("songs", AppText.get(R.string.catalog_section_tracks), emptyList(),
+                        DetailCursor.Adapter("songs", 0, 50, total = artist.musicSize.takeIf { it > 0 })),
+                    DetailSection("albums", AppText.get(R.string.catalog_section_albums), emptyList(),
+                        DetailCursor.Adapter("albums", 0, 30, total = artist.albumSize.takeIf { it > 0 })),
+                ))
         }
         "playlist" -> {
             val result = playlist(0, 100)
             val playlist = result.playlist
+            val total = playlist?.trackCount?.takeIf { it > 0 }
+            if ((result.more || total != null) && result.songs.isEmpty() ||
+                total != null && (result.songs.size > total || !result.more && result.songs.size < total)) {
+                throw DetailUnavailable(AppText.get(R.string.catalog_incomplete_tracks))
+            }
             DetailPage(playlist?.name?.ifBlank { "${AppText.get(R.string.catalog_kind_playlist)} ${target.id}" } ?: "${AppText.get(R.string.catalog_kind_playlist)} ${target.id}",
                 playlist?.creator.orEmpty(), artwork(playlist?.cover.orEmpty()),
                 detailPlainText(playlist?.description?.let { JsonPrimitive(it) }),
@@ -1568,7 +1687,8 @@ private class DetailRepository(private val app: FantasticApp, private val target
                         detailDate(it.updateTime)?.let { date -> add(AppText.get(R.string.catalog_fact_update_time) to date) }
                     }
                 }, sections = listOf(DetailSection("tracks", AppText.get(R.string.catalog_section_tracks), songEntries(result.songs),
-                    if (result.more) DetailCursor.Adapter("playlist", result.songs.size, 100) else null)),
+                    if (result.more && (total == null || result.songs.size < total))
+                        DetailCursor.Adapter("playlist", result.songs.size, 100, total = total) else null)),
                 notice = if (playlist == null) AppText.get(R.string.catalog_playlist_missing) else null)
         }
         "music-video" -> if (target.source == Source.QQ) qqVideo() else
@@ -1576,29 +1696,37 @@ private class DetailRepository(private val app: FantasticApp, private val target
         else -> throw DetailUnavailable(AppText.get(R.string.catalog_unsupported_kind))
     }
 
-    private fun songEntries(songs: List<NeteaseSong>): List<DetailEntry> = songs.filter { it.id.isNotBlank() }.map { song ->
+    private fun songEntries(songs: List<NeteaseSong>): List<DetailEntry> = songs.map { song ->
+        if (!validCatalogId(target.source, "song", song.id) || song.id == "0" || song.name.isBlank()) {
+            throw DetailUnavailable(AppText.get(R.string.catalog_invalid_detail_response))
+        }
         val track = if (target.source == Source.QQ) QqSong(song.id, song.name,
             song.artists.map { io.github.kid141252010.fantastic.data.QqArtist(it.name, it.mid, it.avatar) },
-            song.album, song.albumMid, song.durationMs, song.cover).toTrack() else song.toTrack()
+            song.album, song.albumMid, song.durationMs, song.cover, subtitle = song.subtitle,
+            albumArtist = song.albumArtist, discNumber = song.discNumber, trackNumber = song.trackNumber).toTrack() else song.toTrack()
         songEntry(track)
     }
 
     private fun songEntry(track: Track) = DetailEntry(DetailTarget(track.source, "song", track.id, track.country),
         track.title, track.artist, track.artwork(160), track)
 
-    private fun albumEntries(albums: List<NeteaseAlbumSummary>): List<DetailEntry> = albums.filter { it.mid.isNotBlank() }.map {
+    private fun albumEntries(albums: List<NeteaseAlbumSummary>): List<DetailEntry> = albums.map {
+        if (!validCatalogId(target.source, "album", it.mid) || it.mid == "0" || it.name.isBlank()) {
+            throw DetailUnavailable(AppText.get(R.string.catalog_invalid_detail_response))
+        }
         DetailEntry(DetailTarget(target.source, "album", it.mid), appendCatalogSubtitle(it.name, it.subtitle),
             it.artists.joinToString(" / ") { artist -> artist.name }, artwork(it.cover))
     }
 
     private fun artistRelations(artists: List<NeteaseArtistCredit>): DetailSection? {
-        val entries = artists.filter { it.mid.isNotBlank() }.distinctBy { it.mid }.map {
+        val entries = artists.filter { validCatalogId(target.source, "artist", it.mid) && it.mid != "0" }.distinctBy { it.mid }.map {
             DetailEntry(DetailTarget(target.source, "artist", it.mid), it.name, artwork = artwork(it.avatar))
         }
         return entries.takeIf { it.isNotEmpty() }?.let { DetailSection("artists", AppText.get(R.string.catalog_section_artists), it) }
     }
 
     suspend fun artistArtwork(artistId: String, country: String?): String? {
+        requireCurrent()
         if (artistId.isBlank() || artistId == "0") return null
         return when (target.source) {
             Source.Apple -> app.apple.entity(AppleCatalogApi.Entity.Artist, artistId,
@@ -1606,39 +1734,34 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 .takeIf { it.id == artistId && it.type == "artists" }?.artworkUrl(160)
             Source.Netease -> app.netease.artist(artistId).artist.takeIf { it.mid == artistId }
                 ?.let { artwork(it.avatar.ifBlank { it.cover }) }
-            Source.QQ -> json.decodeFromJsonElement<NeteaseArtistPage>(app.qq.artistInfo(artistId)).artist
+            Source.QQ -> json.decodeFromJsonElement<NeteaseArtistPage>(app.qq.artistInfo(artistId, route = adapterRoute("artist:$artistId"))).artist
                 .takeIf { it.mid == artistId }?.let { artwork(it.avatar.ifBlank { it.cover }) }
-        }
+        }.also { requireCurrent() }
     }
 
     private suspend fun artist(): NeteaseArtistPage = if (target.source == Source.Netease) app.netease.artist(target.id)
-        else json.decodeFromJsonElement(app.qq.artist(target.id))
+        else json.decodeFromJsonElement(app.qq.artistInfo(target.id, route = adapterRoute("artist:${target.id}")))
     private suspend fun artistSongs(offset: Int, limit: Int): NeteaseSongPage = if (target.source == Source.Netease)
-        app.netease.artistSongs(target.id, limit, offset) else json.decodeFromJsonElement(app.qq.artistSongs(target.id, limit, offset))
+        app.netease.artistSongs(target.id, limit, offset, adapterRoute("songs")) else json.decodeFromJsonElement(
+            app.qq.artistSongs(target.id, limit, offset, route = adapterRoute("songs")))
     private suspend fun artistAlbums(offset: Int, limit: Int, artistId: String = target.id): NeteaseAlbumList = if (target.source == Source.Netease)
-        app.netease.artistAlbums(artistId, limit, offset) else json.decodeFromJsonElement(app.qq.artistAlbums(artistId, limit, offset))
-    private suspend fun playlist(offset: Int, limit: Int): NeteasePlaylistPage = if (target.source == Source.Netease)
-        app.netease.playlist(target.id, limit, offset) else json.decodeFromJsonElement(qq("playlist", "?limit=$limit&offset=$offset"))
+        app.netease.artistAlbums(artistId, limit, offset, adapterRoute("albums:$artistId")) else json.decodeFromJsonElement(
+            app.qq.artistAlbums(artistId, limit, offset, route = adapterRoute("albums:$artistId")))
+    private suspend fun playlist(offset: Int, limit: Int): NeteasePlaylistPage {
+        if (target.source == Source.QQ) return json.decodeFromJsonElement(
+            app.qq.playlist(target.id, limit, offset, route = adapterRoute("playlist")))
+        val cursor = playlistCursor ?: NeteaseApi.PlaylistCursor().also { playlistCursor = it }
+        return app.netease.playlist(target.id, limit, offset, cursor)
+    }
 
     private suspend fun qqVideo(): DetailPage {
-        val body = qq("mv")
+        val body = app.qq.musicVideo(target.id)
         val artists = (body["artists"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
             .map { NeteaseArtistCredit(it.detailString("name"), it.detailString("mid")) }
         return DetailPage(body.detailString("name"), artists.joinToString(" / ") { it.name }, artwork(body.detailString("cover")),
             detailPlainText(body["description"]), listOf(AppText.get(R.string.catalog_fact_release_date) to body.detailString("publishDate")),
             sections = listOfNotNull(artistRelations(artists)),
             notice = AppText.get(R.string.catalog_music_video_metadata_notice))
-    }
-
-    /** QQ and NetEase's pinned adapter DTOs intentionally share these album/artist/song shapes. */
-    private suspend fun qq(route: String, suffix: String = ""): JsonObject {
-        require(target.id.length in 1..32 && target.id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' })
-        val url = app.api.url("/qq/$route/${target.id}$suffix")
-        val body = app.api.client.readOnRoute(Request.Builder().url(url).get().build()) {
-            if (!it.isSuccessful) throw DetailUnavailable(AppText.get(R.string.catalog_qq_request_failed, it.code))
-            it.body?.string().orEmpty()
-        }
-        return json.parseToJsonElement(body) as? JsonObject ?: throw IOException(AppText.get(R.string.catalog_invalid_detail_response))
     }
 }
 
@@ -1703,6 +1826,8 @@ private fun detailError(error: Exception): String = when (error) {
         404 -> AppText.get(R.string.catalog_apple_not_found)
         else -> AppText.get(R.string.catalog_apple_http_error, error.statusCode)
     }
+    is IOException -> error.catalogMessage()
+    is kotlinx.serialization.SerializationException -> AppText.get(R.string.catalog_invalid_detail_response)
     is IllegalArgumentException -> AppText.get(R.string.catalog_invalid_config)
     else -> AppText.get(R.string.catalog_load_failed)
 }

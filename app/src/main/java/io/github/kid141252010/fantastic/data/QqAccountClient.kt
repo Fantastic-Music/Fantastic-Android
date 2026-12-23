@@ -1832,11 +1832,33 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return data
     }
 
-    private fun accountCookies(session: ProviderAccountSession): String {
+    /** Read-only catalog requests never need the WeChat refresh credentials. */
+    internal fun catalogCookies(url: HttpUrl): String? {
+        if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.fragment != null || when (url.host) {
+                "u.y.qq.com" -> url.encodedPath != "/cgi-bin/musicu.fcg"
+                "c.y.qq.com" -> url.encodedPath !in CATALOG_PATHS
+                else -> true
+            }) return null
+        val expected = currentAccount() ?: return null
+        val session = try {
+            librarySession(expected)
+        } catch (error: RequestFailure) {
+            if (error.reason == OnlineLibraryFailureReason.SessionInvalid) return null
+            throw error
+        }
+        return musicCookies(session)
+    }
+
+    private fun musicCookies(session: ProviderAccountSession): String {
         val key = session.credentials.getValue("musickey")
         val loginType = session.credentials.getValue("login_type")
-        val cookies = "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
-        return if (loginType == "1") {
+        return "uin=${session.accountId}; qqmusic_uin=${session.accountId}; qqmusic_key=$key; qm_keyst=$key; tmeLoginType=$loginType"
+    }
+
+    private fun accountCookies(session: ProviderAccountSession): String {
+        val cookies = musicCookies(session)
+        return if (session.credentials.getValue("login_type") == "1") {
             "$cookies; wxopenid=${session.credentials.getValue("wxopenid")}; wxrefresh_token=${session.credentials.getValue("wxrefresh_token")}"
         } else cookies
     }
@@ -2165,6 +2187,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         const val AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize"
         const val MUSIC_REDIRECT = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
         const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+        val CATALOG_PATHS = setOf("/soso/fcgi-bin/client_search_cp", "/splcloud/fcgi-bin/smartbox_new.fcg",
+            "/splcloud/fcgi-bin/gethotkey.fcg")
         const val PROFILE_HOME = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"
         const val MOBILE_VERSION = 21000508
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"

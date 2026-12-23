@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -65,10 +66,12 @@ import io.github.kid141252010.fantastic.ui.browse.AppleDiscoveryScreen
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.apple.runtime.AppleLoginState
 import io.github.kid141252010.fantastic.data.CatalogHit
+import io.github.kid141252010.fantastic.data.catalogMessage
 import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.LibraryKey
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.musicProvider
 import io.github.kid141252010.fantastic.ui.library.searchLibrary
 import io.github.kid141252010.fantastic.ui.library.librarySubtitle
 import io.github.kid141252010.fantastic.playback.DownloadStatus
@@ -119,14 +122,15 @@ private class SearchResults(
     var items by mutableStateOf(initialItems)
     var groups by mutableStateOf<List<SearchCatalog.Group>>(emptyList())
     var failures by mutableStateOf<List<SearchCatalog.GroupFailure>>(emptyList())
+    var retryKind by mutableStateOf<SearchCatalog.Kind?>(null)
     var next by mutableStateOf(initialNext)
     var trending by mutableStateOf<List<SearchCatalog.TrendingSearch>>(emptyList())
     var trendingLoaded by mutableStateOf(false)
     var trendingBusy by mutableStateOf(false)
-    var trendingError by mutableStateOf(false)
+    var trendingError by mutableStateOf<String?>(null)
     var trendingRequest by mutableIntStateOf(0)
     var suggestions by mutableStateOf<List<SearchCatalog.Suggestion>>(emptyList())
-    var suggestionError by mutableStateOf(false)
+    var suggestionError by mutableStateOf<String?>(null)
     var suggestionRequest by mutableIntStateOf(0)
     var busy by mutableStateOf(false)
     var loaded by mutableStateOf(initiallyLoaded)
@@ -163,10 +167,24 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     val regionError = if (appleSearchBlocked && appleAccount.login == AppleLoginState.SignedIn) accountRegion.error else null
     val regionRequired = AppText.get(R.string.catalog_search_region_required)
     val search = remember(app) { SearchCatalog(app.apple, app.netease, app.qq) }
+    val serverConfig by app.prefs.serverState.collectAsStateWithLifecycle()
+    val requestServerConfig = serverConfig
+    val providerSummaries by app.providerAccounts.summaries.collectAsStateWithLifecycle()
+    val provider = source.musicProvider
+    val providerAccount = remember(source, provider?.let(providerSummaries::get)) {
+        provider?.let { app.onlineLibraryAdapter(source).currentAccount() }
+    }
     val requestIdentity = when {
         librarySelected -> null
         source == Source.Apple -> appleAccount
-        else -> app.prefs.baseUrl
+        else -> requestServerConfig to providerAccount
+    }
+    fun requireCurrentSource() {
+        if (!librarySelected && provider != null &&
+            (app.prefs.serverState.value != requestServerConfig ||
+                app.onlineLibraryAdapter(source).currentAccount() != providerAccount)) {
+            throw CancellationException("Search source changed")
+        }
     }
     val overview = remember(term, source, librarySelected, requestIdentity, requestStorefront) { SearchResults() }
     val category = remember(term, source, librarySelected, selectedKind, requestIdentity, requestStorefront) {
@@ -210,6 +228,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         if (!librarySelected && result.loaded && (selectedKind != null || appleTopResults) && result.next == null) return@LaunchedEffect
         if (librarySelected && librarySnapshot.loading) return@LaunchedEffect
         if (result.pageRequest == 0) delay(if (librarySelected) 250 else 330)
+        requireCurrentSource()
         result.busy = true
         result.error = null
         result.handledPageRequest = result.pageRequest
@@ -232,23 +251,51 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 }
                 result.loaded = true
             } else if (selectedKind == null && !appleTopResults) {
-                val grouped = search.searchAll(source, term, requestStorefront) { partial ->
-                    result.groups = partial.groups
-                    result.failures = partial.failures
+                val retryKind = result.retryKind
+                if (retryKind != null) {
+                    try {
+                        val page = search.search(source, retryKind, term, requestStorefront)
+                        requireCurrentSource()
+                        val groups = result.groups.filterNot { it.kind == retryKind }
+                        result.groups = if (page.items.isNotEmpty() || page.next != null) {
+                            (groups + SearchCatalog.Group(retryKind.id, retryKind.title, retryKind,
+                                page.items.distinctBy { "${it.kind}:${it.id}" }, page.next))
+                                .sortedBy { it.kind?.ordinal }
+                        } else groups
+                        result.failures = result.failures.filterNot { it.kind == retryKind }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        requireCurrentSource()
+                        result.failures = (result.failures.filterNot { it.kind == retryKind } +
+                            SearchCatalog.GroupFailure(retryKind, e.catalogMessage()))
+                            .sortedBy { it.kind.ordinal }
+                    } finally {
+                        result.retryKind = null
+                    }
+                } else {
+                    val grouped = search.searchAll(source, term, requestStorefront) { partial ->
+                        requireCurrentSource()
+                        result.groups = partial.groups
+                        result.failures = partial.failures
+                    }
+                    requireCurrentSource()
+                    result.groups = grouped.groups
+                    result.failures = grouped.failures
                 }
-                result.groups = grouped.groups
-                result.failures = grouped.failures
                 result.loaded = true
             } else if (!result.loaded) {
                 val page = search.search(source, selectedKind, term, requestStorefront)
+                requireCurrentSource()
                 result.items = page.items.distinctBy { "${it.kind}:${it.id}" }
                 result.next = page.next
                 result.loaded = true
             } else {
                 val cursor = result.next ?: return@LaunchedEffect
                 val page = search.more(cursor)
+                requireCurrentSource()
                 val items = (result.items + page.items).distinctBy { "${it.kind}:${it.id}" }
-                if (appleTopResults && page.next != null && items.size == result.items.size) {
+                if ((appleTopResults || source != Source.Apple) && page.next != null && items.size == result.items.size) {
                     throw IOException(AppText.get(R.string.catalog_page_no_progress))
                 }
                 result.items = items
@@ -257,7 +304,9 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            result.error = e.message ?: AppText.get(R.string.catalog_server_connection)
+            requireCurrentSource()
+            result.error = if (source == Source.Apple || librarySelected) e.message ?: AppText.get(R.string.catalog_server_connection)
+                else e.catalogMessage()
         } finally {
             result.busy = false
         }
@@ -266,31 +315,41 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     LaunchedEffect(active, result, editing, librarySelected, result.suggestionRequest, appleSearchBlocked) {
         if (!active || librarySelected || !editing || term.isEmpty() || appleSearchBlocked) {
             result.suggestions = emptyList()
-            result.suggestionError = false
+            result.suggestionError = null
             return@LaunchedEffect
         }
         delay(220)
+        requireCurrentSource()
         try {
-            result.suggestions = search.suggestions(source, term, requestStorefront)
-            result.suggestionError = false
+            val suggestions = search.suggestions(source, term, requestStorefront)
+            requireCurrentSource()
+            result.suggestions = suggestions
+            result.suggestionError = null
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            result.suggestionError = true
+        } catch (failure: Exception) {
+            requireCurrentSource()
+            result.suggestions = emptyList()
+            result.suggestionError = if (source == Source.Apple) AppText.get(R.string.catalog_search_suggestions_failed)
+                else failure.catalogMessage()
         }
     }
 
     LaunchedEffect(active, result, term, librarySelected, source, result.trendingRequest) {
         if (!active || librarySelected || term.isNotEmpty() || source == Source.Apple || result.trendingLoaded) return@LaunchedEffect
+        requireCurrentSource()
         result.trendingBusy = true
-        result.trendingError = false
+        result.trendingError = null
         try {
-            result.trending = search.trendingSearches(source)
+            val trending = search.trendingSearches(source)
+            requireCurrentSource()
+            result.trending = trending
             result.trendingLoaded = true
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            result.trendingError = true
+        } catch (failure: Exception) {
+            requireCurrentSource()
+            result.trendingError = failure.catalogMessage()
         } finally {
             result.trendingBusy = false
         }
@@ -419,23 +478,33 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                     item("trending-title") { Md3MediaSectionHeader(stringResource(R.string.catalog_search_hot_rankings)) }
                     if (result.trendingBusy) item("trending-loading") {
                         Box(Modifier.fillMaxWidth().padding(24.dp), Alignment.Center) { CircularProgressIndicator() }
-                    } else if (result.trendingError) item("trending-error") {
+                    } else if (result.trendingError != null) item("trending-error") {
                         Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.catalog_search_hot_rankings_failed), Modifier.weight(1f),
+                            Text(result.trendingError ?: stringResource(R.string.catalog_search_hot_rankings_failed), Modifier.weight(1f),
                                 color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = { result.trendingRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
                         }
+                    } else if (result.trendingLoaded && result.trending.isEmpty()) item("trending-empty") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page, vertical = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.catalog_search_hot_rankings_empty), Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(onClick = {
+                                result.trendingLoaded = false
+                                result.trendingRequest++
+                            }) { Text(stringResource(R.string.catalog_retry)) }
+                        }
                     } else {
-                        items(result.trending, key = { "trending:${source}:${it.query}" }) { trending ->
+                        itemsIndexed(result.trending, key = { _, entry -> "trending:$source:${entry.query}" }) { index, trending ->
                             Md3MediaRow(
                                 title = trending.query,
                                 modifier = Modifier.amListDivider(AmSongRowStyle.Search),
                                 leading = {
-                                    Text((result.trending.indexOf(trending) + 1).toString(),
+                                    Text((index + 1).toString(),
                                         color = MaterialTheme.colorScheme.tertiary,
                                         style = MaterialTheme.typography.titleMedium)
                                 },
-                                onClick = { kind = null; query = trending.query; focus.clearFocus() },
+                                onClick = { query = trending.query },
                             )
                         }
                     }
@@ -445,10 +514,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 } else if (librarySelected && term.isEmpty()) item("library-prompt") {
                     Md3EmptyState(stringResource(R.string.catalog_library_search_title), stringResource(R.string.catalog_library_search_message), icon = Icons.Rounded.Search)
                 }
-                if (!librarySelected && editing && result.suggestionError) {
+                if (!librarySelected && editing && result.suggestionError != null) {
                     item("suggestions-error") {
                         Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.catalog_search_suggestions_failed), Modifier.weight(1f),
+                            Text(result.suggestionError ?: stringResource(R.string.catalog_search_suggestions_failed), Modifier.weight(1f),
                                 color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = { result.suggestionRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
                         }
@@ -507,7 +576,10 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                     items(result.failures, key = { "failure:${it.kind.id}" }) { failure ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.Page), verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.catalog_source_search_failed, failure.kind.title, failure.message), Modifier.weight(1f), color = MaterialTheme.colorScheme.error)
-                            TextButton(enabled = !result.busy, onClick = { result.pageRequest++ }) { Text(stringResource(R.string.catalog_retry)) }
+                            TextButton(enabled = !result.busy, onClick = {
+                                result.retryKind = failure.kind
+                                result.pageRequest++
+                            }) { Text(stringResource(R.string.catalog_retry)) }
                         }
                     }
                 } else {
@@ -518,7 +590,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                     }
                 }
                 val noResults = if (kind == null && !appleTopResults) result.groups.isEmpty() && result.failures.isEmpty()
-                    else result.items.isEmpty()
+                    else result.items.isEmpty() && result.next == null
                 if (librarySelected && librarySnapshot.persistenceError && result.loaded && result.groups.isEmpty()) item("library-error") {
                     Md3EmptyState(stringResource(R.string.catalog_library_unavailable_title), stringResource(R.string.catalog_library_unavailable_message), icon = Icons.Rounded.ErrorOutline)
                 }

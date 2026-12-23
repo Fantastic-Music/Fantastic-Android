@@ -58,8 +58,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                     resource.observedAtMs,
                     favoriteAt = when {
                         resource.favorite -> resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis()
-                        source == Source.Apple -> entries[key]?.favoriteAt ?: 0L
-                        else -> 0L
+                        else -> entries[key]?.favoriteAt ?: 0L
                     },
                 )
             }
