@@ -182,7 +182,7 @@ class NeteaseApi internal constructor(
 
     suspend fun hotSearches(): List<String> {
         val context = catalogContext()
-        val root = publicCatalogJson("/api/search/hot", context)
+        val root = directRead(context, "/api/search/hot", buildJsonObject { put("type", 1111) })
         val result = root["result"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
         val hots = result["hots"] as? JsonArray ?: throw IOException(BackendText.neteaseResponseInvalid)
         return hots.map { item ->

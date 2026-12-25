@@ -138,7 +138,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     /** Only public metadata reads. The temporary cookie bundle never writes back to the account store. */
     internal suspend fun catalogRead(path: String, params: JsonObject, expected: OnlineAccountKey?): JsonObject {
         val mode = when {
-            path == "/api/search/suggest/web" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
+            path == "/api/search/hot" || path == "/api/search/suggest/web" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
             path == "/api/v3/song/detail" || path == "/api/v6/playlist/detail" ||
                 path == "/api/artist/head/info/get" || path == "/api/v1/artist/songs" -> Mode.Eapi
             else -> throw IllegalArgumentException(BackendText.neteaseIdInvalid)
@@ -1699,7 +1699,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
-            "/api/search/suggest/web", "/api/artist/head/info/get", "/api/v1/artist/songs",
+            "/api/search/hot", "/api/search/suggest/web", "/api/artist/head/info/get", "/api/v1/artist/songs",
             USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
             PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH,
             PLAYLIST_DELETE_PATH, PLAYLIST_RENAME_PATH, PLAYLIST_PRIVACY_PATH,
