@@ -163,6 +163,20 @@ internal object LyricMotion {
             }
         }
 
+        /** Rebase the shared translation without losing the elapsed frame on successive layouts. */
+        fun followScrub(visualOffset: Float, now: Long, continuing: Boolean) {
+            val shift = visualOffset - position
+            if (!continuing || visualOffset == 0f || visualOffset * position <= 0f || shift * position < 0f) {
+                // A reversal can happen before the previous destination reaches the viewport.
+                reset(visualOffset)
+            } else {
+                if (shift == 0f) return
+                sampleSpring(now)
+                position += shift
+            }
+            startSpring(0f, now, now + scrubFollowMs)
+        }
+
         fun retarget(
             top: Float, visualTop: Float, start: Long, end: Long, now: Long, backingShare: Double,
             keepEarlierStart: Boolean, replacePendingTiming: Boolean,

@@ -458,6 +458,11 @@ internal class LyricInkView(context: Context) : View(context) {
         invalidate()
     }
 
+    // Apply before RecyclerView measures the destination, including holders reused without a bind.
+    internal fun setScrubBacking(visible: Boolean, now: Long) {
+        if (hasBackground) setBackingVisibility(visible, snap = true, now = now)
+    }
+
     private fun resetWordLift() {
         wordLiftTime = Long.MIN_VALUE
         wordLiftReturnAt = Long.MIN_VALUE
@@ -701,7 +706,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val lit = emphasized && !exiting
         // Both placements share the lead's preview clock. Ink still follows the source.
         val preview = when {
-            !canAnimateBacking || entering || snap -> 0f
+            scrubPreview || !canAnimateBacking || entering || snap -> 0f
             // Onset can skip the last preview frame. Finish both scales together.
             lit && backingEnterTravel > 0f -> 1f
             else -> backingPreview
@@ -749,7 +754,7 @@ internal class LyricInkView(context: Context) : View(context) {
                 followBackingEnter(preview, now, reserveSlot = false)
             } else {
                 val show = isStatic || lit
-                setBackingVisibility(show, isStatic || snap || reduceMotion || (show && backingEnterTravel >= 0f), now)
+                setBackingVisibility(show, scrubPreview || isStatic || snap || reduceMotion || (show && backingEnterTravel >= 0f), now)
                 if (!show && backingHeightDuration > 0L) {
                     if (exitPosition != Long.MIN_VALUE) {
                         if (backingPlaybackElapsed < 0L) backingAt += position - now
@@ -847,6 +852,12 @@ internal class LyricInkView(context: Context) : View(context) {
             scaleTarget = scale
             scaleAt = now
             scaleDuration = LyricMotion.scrubFollowMs
+        }
+        if (isWord && singing) {
+            // The shared clock already gates the bright edge; don't hide it behind a second fade.
+            alphaTarget = 1f
+            alphaDuration = 0L
+            return
         }
         val ink = if (singing) 1f else 0f
         if (alphaTarget != ink) {
@@ -949,7 +960,7 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private fun setBackingVisibility(show: Boolean, snap: Boolean, now: Long) {
-        if (show == backingTargetVisible && (!snap || backingHeightDuration == 0L)) return
+        if (show == backingTargetVisible && (!snap || (backingHeightDuration == 0L && !fixedBackingSlot))) return
         // A reversal starts at the displayed height, opacity and scale of the previous transition.
         if (!snap) {
             backingHeightFrom = currentBackingExpansion(now)

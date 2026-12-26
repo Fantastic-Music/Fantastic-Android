@@ -68,10 +68,12 @@ internal class LyricLineTimeline(
     private val groups = ArrayList<MoveGroup>()
     private val groupOf = IntArray(lines.size) { -1 }
     private var tailAccelerationEnabled = true
+    val previewIndex: PreviewIndex
 
     init {
         val ordered = lines.indices.filter { ends[it] > begins[it] }.sortedBy { begins[it] }
         var previousEnd = Long.MIN_VALUE
+        previewIndex = PreviewIndex(ordered)
         var groupStartsNaturally = false
         var firstInGroup = -1
         var joinsOverlap = false
@@ -92,6 +94,43 @@ internal class LyricLineTimeline(
             groupStartsNaturally = false
             firstInGroup = -1
         }
+    }
+
+    /** Read-only source intervals. Preview never moves the playback cursor or its sweep deadlines. */
+    inner class PreviewIndex(ordered: List<Int>) {
+        private val boundaries = LongArray(ordered.size * 2)
+        private val anchors = IntArray(boundaries.size)
+        private val tails = IntArray(boundaries.size)
+        private var size = 0
+
+        init {
+            val byEnd = ordered.sortedBy { ends[it] }
+            val active = java.util.TreeSet<Int>()
+            var start = 0
+            var stop = 0
+            var lastAnchor = -1
+            while (stop < byEnd.size) {
+                val nextBegin = if (start < ordered.size) begins[ordered[start]] else Long.MAX_VALUE
+                val time = minOf(nextBegin, ends[byEnd[stop]])
+                // Apply simultaneous exits and entries together: [begin, end), including duets.
+                while (stop < byEnd.size && ends[byEnd[stop]] == time) active.remove(byEnd[stop++])
+                while (start < ordered.size && begins[ordered[start]] == time) active.add(ordered[start++])
+                if (active.isNotEmpty()) lastAnchor = active.first()
+                boundaries[size] = time
+                anchors[size] = lastAnchor
+                tails[size] = if (active.isEmpty()) -1 else active.last()
+                size++
+            }
+        }
+
+        fun segmentAt(position: Long): Int {
+            val match = boundaries.binarySearch(position, toIndex = size)
+            return if (match >= 0) match else -match - 2
+        }
+
+        fun anchor(segment: Int): Int = if (segment < 0) -1 else anchors[segment]
+        fun tail(segment: Int): Int = if (segment < 0) -1 else tails[segment]
+        fun contains(index: Int, position: Long): Boolean = position >= begins[index] && position < ends[index]
     }
 
     private val accepted = BooleanArray(lines.size)
