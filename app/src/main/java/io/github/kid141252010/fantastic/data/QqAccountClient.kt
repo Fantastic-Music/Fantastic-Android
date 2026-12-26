@@ -855,11 +855,12 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val songs = ArrayList<JsonObject>()
         val ownFavorites = playlist.owner.accountId == account.accountId && playlist.dirId == 201L
         var canRestart = restartOnTotalChange
+        var pageSize = LIBRARY_PAGE
         var total: Int? = null
         while (true) {
             stage?.invoke(OnlineLibraryStage.PlaylistSongs)
             val page = playlistPage(account, if (ownFavorites) 0 else playlist.tid,
-                if (ownFavorites) 201 else 0, songs.size, LIBRARY_PAGE, if (ownFavorites) euin else "")
+                if (ownFavorites) 201 else 0, songs.size, pageSize, if (ownFavorites) euin else "")
             stage?.invoke(OnlineLibraryStage.PlaylistMetadata)
             playlistInfo(page, account, ownFavorites, expected = playlist)
             stage?.invoke(OnlineLibraryStage.PlaylistPageTotal)
@@ -875,6 +876,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 }
                 // A changed playlist shifts offsets. Never mix pages from different reads.
                 canRestart = false
+                // Try to read a changing collected playlist in one response. The server may
+                // cap the batch, so keep advancing by actual entries and checking every total.
+                if (!ownFavorites && !playlist.ownedByCurrentAccount) pageSize = PLAYLIST_LIMIT
                 songs.clear()
                 total = null
                 continue
@@ -883,13 +887,13 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             stage?.invoke(OnlineLibraryStage.PlaylistPage)
             val entries = page.array("songlist")
             stage?.invoke(OnlineLibraryStage.PlaylistPageBounds)
-            if (entries.size > LIBRARY_PAGE || songs.size + entries.size > count) incompleteLibrary()
+            if (entries.size > pageSize || songs.size + entries.size > count) incompleteLibrary()
             stage?.invoke(OnlineLibraryStage.PlaylistPageSize)
             if (page.libraryTotal("songlist_size") != entries.size) incompleteLibrary()
             stage?.invoke(OnlineLibraryStage.PlaylistPageProgress)
             if (entries.isEmpty() && songs.size < count) incompleteLibrary()
             stage?.invoke(OnlineLibraryStage.PlaylistSong)
-            songs.addAll(entries.map { librarySongObject(it.objectValue()) })
+            entries.mapTo(songs) { librarySongObject(it.objectValue()) }
             stage?.invoke(OnlineLibraryStage.PlaylistPageEnd)
             val more = if (page.containsKey("hasmore")) page.libraryFlag("hasmore") else songs.size < count
             // A full count is complete even if the continuation hint remains set; an early end is not.
@@ -1835,10 +1839,9 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     /** Public metadata never needs account credentials in the body. */
     internal fun catalogRequest(module: String, method: String, param: JsonObject): Request {
         val body = buildJsonObject {
-            put("comm", buildJsonObject {
-                put("ct", 11); put("cv", MOBILE_VERSION); put("v", MOBILE_VERSION); put("tmeAppID", "qqmusic")
-                put("format", "json"); put("inCharset", "utf-8"); put("outCharset", "utf-8")
-            })
+            // Public catalog methods use QQ Music's web read contract. The mobile comm tuple returns
+            // HTTP 200 but business code 104403 for anonymous album requests.
+            put("comm", buildJsonObject { put("ct", 19); put("cv", 1873); put("uin", "0") })
             put("req_0", buildJsonObject { put("module", module); put("method", method); put("param", param) })
         }
         return musicuPost(body, mobile = true).build()
