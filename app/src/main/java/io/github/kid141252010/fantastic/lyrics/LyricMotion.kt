@@ -1,9 +1,10 @@
 package io.github.kid141252010.fantastic.lyrics
 
 import android.view.animation.PathInterpolator
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -18,7 +19,6 @@ internal object LyricMotion {
     const val wordLeadMs = 100L
     const val featherDp = 30f
     const val glowDp = 5f
-    const val liftDp = -.75f
     const val foreground = 240
     const val background = 89
     const val waiting = 46
@@ -64,11 +64,16 @@ internal object LyricMotion {
     const val followRestoreMs = 2_000L
     /** Rows returning after the reader let go travel slower than a playback-driven line change. */
     const val followReturnMs = 650L
-    // The word lift envelope decays to 1% at liftSettleMs; baseline snapping leaves only a few whole-pixel steps.
-    private const val damping = .93
-    private const val liftSettleMs = 700L
-    private val omega = ln(100.0) / (damping * liftSettleMs / 1000.0) // unit mass
-    private val frequency = omega * sqrt(1.0 - damping * damping)
+    /** Window-relative design units, independent of the lyric font size and the row's own scale. */
+    fun liftDistancePx(width: Int, height: Int, smallestWidthDp: Int): Float {
+        val aspect = width.toFloat() / height
+        val scale = when {
+            aspect >= 1.3f && smallestWidthDp >= 600 -> minOf(width / 1376f, height / 1030f)
+            aspect > 1.37f -> minOf(width / 1382f, height / 626f)
+            else -> minOf(width / 626f, height / 1382f)
+        }
+        return -3f * scale
+    }
 
     fun fraction(elapsed: Long, duration: Long): Float =
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)
@@ -262,31 +267,43 @@ internal object LyricMotion {
         }
     }
 
-    internal inline fun sampleLiftSpring(
-        elapsed: Long,
-        withVelocity: Boolean,
-        consume: (remaining: Double, velocityPerSecond: Double) -> Unit,
-    ) {
-        if (elapsed <= 0L) {
-            consume(1.0, 0.0)
-            return
+    /** Sample the two initial conditions once for all glyphs sharing a return clock. */
+    class LiftSpring(longNoteMs: Long = 0L) {
+        // Ordinary words: unit mass, stiffness 14, damping 7. Long-note letters are critically damped.
+        private val decay = if (longNoteMs > 0L) 2.0 * PI * 1000 / minOf(longNoteMs, 3000L) else 3.5
+        private val stiffness = if (longNoteMs > 0L) decay * decay else 14.0
+        private val frequency = if (longNoteMs > 0L) 0.0 else sqrt(stiffness - decay * decay)
+        private var sampledMs = Double.NaN
+        private var remaining = 1.0
+        private var carry = 0.0
+
+        fun sample(elapsedMs: Double) {
+            if (sampledMs == elapsedMs) return
+            sampledMs = elapsedMs
+            val t = elapsedMs / 1000.0
+            val envelope = exp(-decay * t)
+            if (frequency == 0.0) {
+                carry = envelope * t
+                remaining = envelope * (1.0 + decay * t)
+            } else {
+                carry = envelope * sin(frequency * t) / frequency
+                remaining = envelope * cos(frequency * t) + decay * carry
+            }
         }
-        val time = elapsed / 1000.0
-        val a = exp(-damping * omega * time)
-        val b = frequency * time
-        val s = sin(b)
-        val remaining = a * (cos(b) + damping * omega / frequency * s)
-        val velocity = if (withVelocity) -a * omega * omega / frequency * s else 0.0
-        consume(remaining, velocity)
+
+        val rise get() = 1.0 - remaining
+        val riseVelocity get() = stiffness * carry
+
+        fun returning(position: Double, velocity: Double): Double {
+            val y = position * remaining + velocity * carry
+            val v = velocity * (remaining - 2.0 * decay * carry) - position * riseVelocity
+            return if (abs(y) < .01 && abs(v) < .01) 0.0 else y
+        }
     }
 
-    fun lift(elapsed: Long): Float {
-        if (elapsed <= 0) return 0f
-        var result = 0f
-        sampleLiftSpring(elapsed, withVelocity = false) { remaining, _ ->
-            result = liftDp * (1.0 - remaining).toFloat()
-        }
-        return result
+    fun liftDelay(duration: Long, index: Int, count: Int, hanOrKana: Boolean): Long {
+        val step = if (hanOrKana) .8 else .4
+        return (minOf(duration.toDouble() / count, 1000.0) * step * (index + 1)).roundToInt().toLong()
     }
 
     fun attackDelay(duration: Long, index: Int, count: Int): Long =

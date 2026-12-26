@@ -190,6 +190,7 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
     private class Group(val begin: Long, val duration: Long, val count: Int) {
+        val liftSpring = LyricMotion.LiftSpring(duration)
         val peak = .14f * (duration / 1000f - 1f).coerceIn(0f, 1f)
         val glowStrength = (duration / 1500f).coerceIn(0f, 1f)
         val glyphs = ArrayList<Glyph>()
@@ -203,7 +204,11 @@ internal class LyricInkView(context: Context) : View(context) {
         var envelope = 0f
         var halfGrowth = 0f
         var shift = 0f
-        var liftSamplePx = 0f
+        var liftPosition = 0.0
+        var liftVelocity = 0.0
+        var raster: Bitmap? = null
+        var rasterLeft = 0f
+        var rasterTop = 0
     }
     private class Sweep(
         val token: LyricToken, val start: Float, val end: Float, val extension: Float,
@@ -270,7 +275,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val ruby: List<RubyCell>, val baseCenter: Float, val mainOffset: Float,
         var width: Float, var gap: Float, var scale: Float, val offset: Int, val tokenIndex: Int,
         val grouped: Boolean, val total: Int, val sourceEnd: Int,
-        val part: LyricSpanPart?,
+        val part: LyricSpanPart?, val hanOrKana: Boolean,
     )
 
     private class RubyCell(val token: LyricToken, val layout: StaticLayout, val gapAfter: Float) {
@@ -281,6 +286,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private fun dp(value: Float) = value * density
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, resources.displayMetrics)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val rasterCanvas = Canvas()
 
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val solid = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -367,6 +373,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private var alphaDuration = 0L
     private var exitPosition = Long.MIN_VALUE
     private var lastPaintedMaskTime = Long.MIN_VALUE
+    private val wordSpring = LyricMotion.LiftSpring()
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
     private var wordLiftReturnRate = 1.0
@@ -445,6 +452,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     internal fun setScrubPreview(maskTime: Long, active: Boolean) {
         if (scrubPreview == active && (!active || scrubPreviewMaskTime == maskTime)) return
+        if (scrubPreview != active) resetWordLift()
         scrubPreview = active
         scrubPreviewMaskTime = if (active) maskTime else 0L
         invalidate()
@@ -455,9 +463,17 @@ internal class LyricInkView(context: Context) : View(context) {
         wordLiftReturnAt = Long.MIN_VALUE
     }
 
-    private fun wordLiftAt(glyph: Glyph, time: Long): Float {
-        if (time == Long.MIN_VALUE || glyph.delay == Long.MAX_VALUE) return 0f
-        return dp(LyricMotion.lift(time - ((glyph.group?.begin ?: glyph.token.begin) + glyph.delay)))
+    private fun sampleWordLift(glyph: Glyph) {
+        val elapsed = wordLiftTime - (glyph.group?.begin ?: glyph.token.begin) - glyph.delay
+        if (elapsed <= 0L) {
+            glyph.liftPosition = 0.0
+            glyph.liftVelocity = 0.0
+            return
+        }
+        val spring = glyph.group?.liftSpring ?: wordSpring
+        spring.sample(elapsed.toDouble())
+        glyph.liftPosition = spring.rise
+        glyph.liftVelocity = spring.riseVelocity
     }
 
     fun bind(
@@ -1337,6 +1353,7 @@ internal class LyricInkView(context: Context) : View(context) {
             var bodyStart = 0
             var soundStart = 0
             var rubyStart = 0
+            val hanOrKana = animated && token.text.length > 1 && HanOrKana.containsMatchIn(token.text)
             for (piece in 0 until maxOf(1, parts.size)) {
                 val part = parts.getOrNull(piece)
                 val end = part?.end ?: mainText.length
@@ -1385,7 +1402,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     body.indexOfFirst { !isSpace(it) }.coerceAtLeast(0))
                 columns += SpanColumn(token, mainLayout, readingLayout, readingGap, cells, baseCenter, mainOffset,
                     minOf(width, available.toFloat()), gap, (available / width).coerceAtMost(1f), displayStart,
-                    tokenIndex, tokenIndex != wordLast, wordTotal, sourceEnd, part)
+                    tokenIndex, tokenIndex != wordLast, wordTotal, sourceEnd, part, hanOrKana)
                 bodyStart = end
                 soundStart = soundEnd
                 rubyStart = rubyEnd
@@ -1469,7 +1486,7 @@ internal class LyricInkView(context: Context) : View(context) {
                     }
                     val token = column.token
                     if (animated) buildTimedCell(block, token, sweep, if (reading) null else emphasis[column.tokenIndex],
-                        groupIndices[column.tokenIndex] + (column.part?.glyphStart ?: 0), column.part)
+                        groupIndices[column.tokenIndex] + (column.part?.glyphStart ?: 0), column.part, column.hanOrKana)
                     if (animated && token.isTimed) {
                         val word = block.text.trim()
                         val cjk = containsCjk(word)
@@ -1772,7 +1789,7 @@ internal class LyricInkView(context: Context) : View(context) {
     @Suppress("DEPRECATION")
     private fun buildTimedCell(
         block: Block, token: LyricToken, sweep: SweepRow, emphasis: Group?, groupIndex: Int,
-        part: LyricSpanPart? = null,
+        part: LyricSpanPart? = null, hanOrKana: Boolean = false,
     ) {
         val layout = block.layout
         val text = block.text
@@ -1782,6 +1799,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val individual = emphasis != null || split || LyricTextAutospace.GAP_CHAR in text
         val iterator = if (individual) BreakIterator.getCharacterInstance().apply { setText(text) } else null
         val tokenSize = part?.glyphCount ?: word.codePointCount(0, word.length).coerceAtLeast(1)
+        val staggerHan = hanOrKana && tokenSize > 1
         var index = 0
         for (row in 0 until layout.lineCount) {
             val bandRow = if (row == 0) sweep else SweepRow(
@@ -1818,13 +1836,14 @@ internal class LyricInkView(context: Context) : View(context) {
                 if (emphasis != null) block.paint.getTextBounds(text, at, end, bounds)
                 val delay = when {
                     !lift -> Long.MAX_VALUE
-                    emphasis != null -> LyricMotion.attackDelay(emphasis.duration, groupIndex + index, emphasis.count)
+                    emphasis != null -> LyricMotion.liftDelay(emphasis.duration, groupIndex + index, emphasis.count, false)
+                    staggerHan -> LyricMotion.liftDelay(token.end - token.begin, groupIndex + index, tokenSize, true)
                     split -> (groupIndex + index) * ((token.end - token.begin).toFloat() / tokenSize).roundToInt().toLong()
                     else -> 0L
                 }
                 val glyph = Glyph(at, end, glyphBounds.left, glyphBounds.width(),
                     if (emphasis != null) bounds.width() else 0, rtl, token, delay, emphasis, groupIndex + index)
-                if (wordLiftTime != Long.MIN_VALUE) glyph.liftSamplePx = wordLiftAt(glyph, wordLiftTime)
+                if (lift && wordLiftTime != Long.MIN_VALUE) sampleWordLift(glyph)
                 band.glyphs += glyph
                 emphasis?.glyphs?.add(glyph)
                 index++
@@ -1966,29 +1985,21 @@ internal class LyricInkView(context: Context) : View(context) {
         paintedBackingAlpha = backingAlpha
         val ink = currentSweepAlpha(now)
         val maskTime = prepareWordMotion(ink)
-        val returningLift = !reduceMotion && wordLiftReturnAt != Long.MIN_VALUE
-        var remaining = 1f
-        var settledBelowPx = 0f
-        if (returningLift) {
-            // The fall-back keeps wall-clock pacing so it still finishes while paused, but it inherits
-            // the compression of the sweep it retires from instead of drifting back to natural speed.
-            val elapsed = ((now - wordLiftReturnAt).coerceAtLeast(0L) * wordLiftReturnRate).toLong()
-            LyricMotion.sampleLiftSpring(elapsed, withVelocity = true) { remainingSample, velocityPerSecond ->
-                remaining = remainingSample.toFloat()
-                if (elapsed > 0L) {
-                    settledBelowPx = minOf(
-                        0.75 / abs(remainingSample),
-                        46.875 / (abs(velocityPerSecond) * wordLiftReturnRate),
-                    ).toFloat()
-                }
-            }
+        val returnMs = if (!reduceMotion && wordLiftReturnAt != Long.MIN_VALUE) {
+            // Freeze the last sung sample; the wall-clock return inherits the outgoing sweep rate.
+            (now - wordLiftReturnAt).coerceAtLeast(0L) * wordLiftReturnRate
         } else {
             wordLiftTime = if (isWord && (sweepActive || leadingSweep) && !reduceMotion && ink > 0f) maskTime else Long.MIN_VALUE
+            -1.0
+        }
+        val liftPx = if (wordLiftTime == Long.MIN_VALUE) 0f else {
+            val window = rootView
+            LyricMotion.liftDistancePx(window.width, window.height, resources.configuration.smallestScreenWidthDp)
         }
         val scale = if (isStatic) 1f else currentScale(now)
         val hasReturningLift = drawBlocks(canvas, scale, ink, inset, backingAlpha, backingScale, backingOffset,
-            returningLift, remaining, settledBelowPx)
-        if (returningLift && !hasReturningLift) resetWordLift()
+            liftPx, returnMs)
+        if (returnMs >= 0.0 && !hasReturningLift) resetWordLift()
         if (!reduceMotion && (hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
                 (alphaDuration > 0L && now < alphaAt + alphaDuration))) {
@@ -1998,7 +2009,7 @@ internal class LyricInkView(context: Context) : View(context) {
 
     private fun drawBlocks(
         canvas: Canvas, scale: Float, ink: Float, inset: Float, backingAlpha: Float, backingScale: Float,
-        backingOffset: Float, returningLift: Boolean, remaining: Float, settledBelowPx: Float,
+        backingOffset: Float, liftPx: Float, returnMs: Double,
     ): Boolean {
         val saved = canvas.save()
         val wordContainerMode = isWord && line != null
@@ -2071,7 +2082,7 @@ internal class LyricInkView(context: Context) : View(context) {
             } else {
                 for (bandIndex in block.bands.indices) {
                     hasReturningLift = paintBand(canvas, block, block.bands[bandIndex], ink,
-                        returningLift, remaining, settledBelowPx) || hasReturningLift
+                        liftPx, returnMs) || hasReturningLift
                 }
             }
             canvas.restoreToCount(shifted)
@@ -2080,14 +2091,43 @@ internal class LyricInkView(context: Context) : View(context) {
         return hasReturningLift
     }
 
+    // Android can snap a text baseline even with SUBPIXEL_TEXT_FLAG. Move the filtered ink instead.
+    // Cache only glyphs that actually lift; the band's mask, glow and all transforms stay live.
+    private fun drawLiftedGlyph(canvas: Canvas, block: Block, band: Band, glyph: Glyph) {
+        var raster = glyph.raster
+        if (raster == null) {
+            block.paint.getTextBounds(block.text, glyph.start, glyph.end, bounds)
+            // Keep a transparent texel around the ink for bilinear sampling, including overhangs.
+            bounds.inset(-1, -1)
+            // Keep the fractional X in text shaping rather than filtering the ink sideways at rest.
+            val origin = block.x + glyph.x
+            val left = bounds.left + (kotlin.math.floor(origin) - block.x)
+            bounds.right++
+            if (bounds.width() > canvas.maximumBitmapWidth || bounds.height() > canvas.maximumBitmapHeight) {
+                canvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
+                    glyph.x, band.baseline, glyph.rtl, textPaint)
+                return
+            }
+            raster = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888)
+            raster.density = Bitmap.DENSITY_NONE
+            rasterCanvas.setBitmap(raster)
+            rasterCanvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
+                glyph.x - left, -bounds.top.toFloat(), glyph.rtl, block.paint)
+            rasterCanvas.setBitmap(null)
+            glyph.rasterLeft = left
+            glyph.rasterTop = bounds.top
+            glyph.raster = raster
+        }
+        canvas.drawBitmap(raster, glyph.rasterLeft, band.baseline + glyph.rasterTop, textPaint)
+    }
+
     private fun paintBand(
         canvas: Canvas,
         block: Block,
         band: Band,
         ink: Float,
-        returningLift: Boolean,
-        remaining: Float,
-        settledBelowPx: Float,
+        liftPx: Float,
+        returnMs: Double,
     ): Boolean {
         val extent = block.layout.width.toFloat()
         val row = band.sweepRow
@@ -2104,21 +2144,25 @@ internal class LyricInkView(context: Context) : View(context) {
         val bottom = band.bottom + pad
         val layer = canvas.saveLayer(left, top, right, bottom, null)
         textPaint.set(block.paint)
+        textPaint.isFilterBitmap = true
         var hasReturningLift = false
         for (glyphIndex in band.glyphs.indices) {
             val glyph = band.glyphs[glyphIndex]
             val rubyMotion = block.rubyMotion
             val motion = rubyMotion?.glyph ?: glyph
             val group = motion.group
-            val lift = if (returningLift) {
-                val from = motion.liftSamplePx
-                if (from == 0f || abs(from) < settledBelowPx) 0f else {
-                    hasReturningLift = true
-                    from * remaining
+            val lift = if (liftPx == 0f || motion.delay == Long.MAX_VALUE) 0f else if (returnMs >= 0.0) {
+                if (motion.liftPosition == 0.0 && motion.liftVelocity == 0.0) 0f else {
+                    val spring = group?.liftSpring ?: wordSpring
+                    spring.sample(returnMs)
+                    val position = spring.returning(motion.liftPosition, motion.liftVelocity)
+                    if (position != 0.0) hasReturningLift = true
+                    liftPx * position.toFloat()
                 }
-            } else if (wordLiftTime != Long.MIN_VALUE) {
-                wordLiftAt(motion, wordLiftTime).also { motion.liftSamplePx = it }
-            } else 0f
+            } else {
+                sampleWordLift(motion)
+                liftPx * motion.liftPosition.toFloat()
+            }
             val scale = 1f + (group?.peak ?: 0f) * motion.envelope
             val saved = canvas.save()
             canvas.translate(motion.shift, lift)
@@ -2128,8 +2172,13 @@ internal class LyricInkView(context: Context) : View(context) {
                 val opacity = (128 * motion.envelope * (group?.glowStrength ?: 0f)).roundToInt()
                 textPaint.setShadowLayer(glow, 0f, 0f, Color.argb(opacity, 255, 255, 255))
             }
-            canvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
-                glyph.x, band.baseline, glyph.rtl, textPaint)
+            if (lift != 0f) {
+                drawLiftedGlyph(canvas, block, band, glyph)
+            } else {
+                glyph.raster = null
+                canvas.drawTextRun(block.text, glyph.start, glyph.end, glyph.start, glyph.end,
+                    glyph.x, band.baseline, glyph.rtl, textPaint)
+            }
             textPaint.clearShadowLayer()
             canvas.restoreToCount(saved)
         }
@@ -2211,6 +2260,7 @@ internal class LyricInkView(context: Context) : View(context) {
     private companion object {
         const val KARAOKE_ROW_MARGIN_DP = 20f
         const val LEGACY_STATIC_LINE_HEIGHT_SP = 26f
+        val HanOrKana = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}]")
         val SplitCharacters = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsHangul}\\p{IsThai}]")
         val JoinedScripts = Regex("[\\p{IsArabic}\\p{IsDevanagari}]")
     }
