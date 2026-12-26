@@ -78,6 +78,32 @@ private const val SeekProgressSteps = 1_000_000
 private fun seekPosition(fraction: Float, duration: Long): Long =
     (fraction.coerceIn(0f, 1f) * duration.toDouble()).toLong().coerceIn(0L, duration)
 
+private class SeekGestureState {
+    var active = false
+        private set
+    var cancelled = false
+        private set
+
+    fun begin() {
+        active = true
+        cancelled = false
+    }
+
+    fun cancel(onCancel: () -> Unit) {
+        if (!active || cancelled) return
+        cancelled = true
+        onCancel()
+    }
+
+    fun finish(): Boolean {
+        if (!active) return false
+        val commit = !cancelled
+        active = false
+        cancelled = false
+        return commit
+    }
+}
+
 private val TransportPrimary = Color.White.copy(alpha = .94f)
 private val TransportSecondary = Color.White.copy(alpha = .45f)
 private val TransportTertiary = Color.White.copy(alpha = .18f)
@@ -99,6 +125,7 @@ internal fun TransportControls(
     toggleQueue: () -> Unit,
     onQuality: () -> Unit,
     onRoute: () -> Unit,
+    seekEnabled: Boolean,
     onScrubStart: ((Long) -> Unit)? = null,
     onScrubPreview: ((Long) -> Unit)? = null,
     onScrubCommit: ((Long) -> Unit)? = null,
@@ -122,7 +149,7 @@ internal fun TransportControls(
     }
 
     fun seek(fraction: Float) {
-        if (!canSeek) return
+        if (!canSeek || !seekEnabled) return
         val target = seekPosition(fraction, duration)
         position = target
         buffered = 0L
@@ -166,9 +193,11 @@ internal fun TransportControls(
                 SeekTrack(
                     progress = progress,
                     buffered = if (canSeek && source == Source.Apple) (buffered.toDouble() / duration).toFloat() else 0f,
-                    buffering = state.buffering,
                     durationMs = duration,
-                    enabled = canSeek,
+                    mediaId = state.mediaId,
+                    seekGeneration = state.seekGeneration,
+                    buffering = state.buffering,
+                    enabled = canSeek && seekEnabled,
                     onProgress = ::seek,
                     onDragStart = { fraction ->
                         dragFraction = fraction
@@ -180,9 +209,18 @@ internal fun TransportControls(
                         onScrubPreview?.invoke(seekPosition(it, duration))
                     },
                     onDragEnd = { fraction ->
-                        val target = seekPosition(fraction, duration)
-                        if (onScrubCommit != null) onScrubCommit(target) else seek(fraction)
                         dragging = false
+                        val current = player.state.value
+                        if (!seekEnabled || current.mediaId != state.mediaId || current.seekGeneration != state.seekGeneration) {
+                            onScrubCancel?.invoke()
+                        } else if (onScrubCommit == null) {
+                            seek(fraction)
+                        } else {
+                            val target = seekPosition(fraction, duration)
+                            position = target
+                            buffered = 0L
+                            onScrubCommit(target)
+                        }
                     },
                     onDragCancel = {
                         onScrubCancel?.invoke()
@@ -356,6 +394,8 @@ private fun SeekTrack(
     progress: Float,
     buffered: Float,
     durationMs: Long,
+    mediaId: String?,
+    seekGeneration: Int,
     buffering: Boolean,
     enabled: Boolean,
     onProgress: (Float) -> Unit,
@@ -370,10 +410,13 @@ private fun SeekTrack(
     val onDragProgressUpdated by rememberUpdatedState(onDragProgress)
     val onDragEndUpdated by rememberUpdatedState(onDragEnd)
     val onDragCancelUpdated by rememberUpdatedState(onDragCancel)
+    val gesture = remember { SeekGestureState() }
+    DisposableEffect(mediaId, seekGeneration, enabled) {
+        onDispose { gesture.cancel(onDragCancel) }
+    }
     AndroidView(
         factory = { context ->
             SeekBar(context).apply {
-                var gestureCancelled = false
                 layoutDirection = View.LAYOUT_DIRECTION_LTR // Source seek bar does not mirror for RTL.
                 val inset = (5f * resources.displayMetrics.density).toInt()
                 setPadding(0, inset, 0, inset)
@@ -386,25 +429,25 @@ private fun SeekTrack(
                 indeterminateTintList = ColorStateList.valueOf(0x73FFFFFF)
                 setOnTouchListener { _, event ->
                     if (event.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
-                        gestureCancelled = true
-                        onDragCancelUpdated()
+                        gesture.cancel(onDragCancelUpdated)
                     }
                     false
                 }
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     private fun fraction(bar: SeekBar) = if (bar.max > 0) bar.progress.toFloat() / bar.max else 0f
                     override fun onStartTrackingTouch(bar: SeekBar) {
-                        gestureCancelled = false
+                        gesture.cancel(onDragCancelUpdated)
+                        gesture.begin()
                         onDragStartUpdated(fraction(bar))
                     }
                     override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
-                        if (fromUser) {
-                            if (bar.isPressed) onDragProgressUpdated(fraction(bar)) else onProgressUpdated(fraction(bar))
-                        }
+                        if (!fromUser) return
+                        if (gesture.active) {
+                            if (!gesture.cancelled) onDragProgressUpdated(fraction(bar))
+                        } else onProgressUpdated(fraction(bar))
                     }
                     override fun onStopTrackingTouch(bar: SeekBar) {
-                        if (gestureCancelled) onDragCancelUpdated() else onDragEndUpdated(fraction(bar))
-                        gestureCancelled = false
+                        if (gesture.finish()) onDragEndUpdated(fraction(bar))
                     }
                 })
             }

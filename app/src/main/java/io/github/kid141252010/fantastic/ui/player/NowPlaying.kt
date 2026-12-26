@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -250,6 +251,11 @@ internal fun NowPlayingContent(
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
                         val inset = maxHeight * PlayerControlsHeight
                         val scrubLyrics = interactive && target == PlayerPane.Lyrics
+                        if (scrubLyrics) {
+                            DisposableEffect(lyrics) {
+                                onDispose { lyrics.attachedView?.cancelScrubPreview() }
+                            }
+                        }
                         val controls: @Composable (Modifier) -> Unit = { modifier ->
                             TransportControls(
                                 state, player, preferredPane == PlayerPane.Lyrics, preferredPane == PlayerPane.Queue,
@@ -257,6 +263,7 @@ internal fun NowPlayingContent(
                                 toggleQueue = { if (interactive) togglePane(PlayerPane.Queue) },
                                 onQuality = { if (interactive) changePanel(PlayerPanel.Quality) },
                                 onRoute = { if (interactive) route() },
+                                seekEnabled = interactive,
                                 onScrubStart = { if (scrubLyrics) lyrics.attachedView?.beginScrubPreview(it) },
                                 onScrubPreview = { if (scrubLyrics) lyrics.attachedView?.updateScrubPreview(it) },
                                 onScrubCommit = { position ->

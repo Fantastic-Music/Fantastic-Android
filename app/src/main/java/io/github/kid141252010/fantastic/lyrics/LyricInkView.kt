@@ -36,7 +36,6 @@ import java.text.Bidi
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-import kotlin.math.exp
 
 /** Paints one actual wrapped row, then masks its glyphs AND glow together as in the APK. */
 internal class LyricInkView(context: Context) : View(context) {
@@ -442,30 +441,13 @@ internal class LyricInkView(context: Context) : View(context) {
     var interludeEnd = 0L
 
     private var scrubPreview = false
-    private var scrubMaskTarget = 0.0
-    private var scrubMaskSample = 0.0
-    private var scrubSampleAt = Long.MIN_VALUE
+    private var scrubPreviewMaskTime = 0L
 
-    internal fun setScrubPreview(position: Long, active: Boolean, now: Long) {
-        if (active && !scrubPreview) {
-            scrubMaskSample = (this.position + LyricMotion.wordLeadMs).toDouble()
-            scrubSampleAt = now
-        }
+    internal fun setScrubPreview(maskTime: Long, active: Boolean) {
+        if (scrubPreview == active && (!active || scrubPreviewMaskTime == maskTime)) return
         scrubPreview = active
-        if (active) scrubMaskTarget = (position + LyricMotion.wordLeadMs).toDouble()
-        else scrubSampleAt = Long.MIN_VALUE
-    }
-
-    private fun sampleScrubMask(now: Long): Long {
-        if (scrubSampleAt == Long.MIN_VALUE) scrubSampleAt = now
-        val elapsed = (now - scrubSampleAt).coerceAtLeast(0L)
-        if (elapsed > 0L) {
-            val follow = 1.0 - exp(-elapsed.toDouble() / LyricMotion.scrubMaskTauMs)
-            scrubMaskSample += (scrubMaskTarget - scrubMaskSample) * follow
-            if (abs(scrubMaskTarget - scrubMaskSample) < 0.5) scrubMaskSample = scrubMaskTarget
-            scrubSampleAt = now
-        }
-        return scrubMaskSample.toLong()
+        scrubPreviewMaskTime = if (active) maskTime else 0L
+        invalidate()
     }
 
     private fun resetWordLift() {
@@ -1923,14 +1905,14 @@ internal class LyricInkView(context: Context) : View(context) {
         return frontier
     }
 
-    private fun prepareWordMotion(ink: Float, now: Long): Long {
+    private fun prepareWordMotion(ink: Float): Long {
         val time = position + LyricMotion.wordLeadMs
         val state = sweepState
         val settledThrough = state?.settledThrough ?: Long.MIN_VALUE
         val settled = !scrubPreview && settledThrough != Long.MIN_VALUE
         val releasing = !scrubPreview && !sweepActive && !leadingSweep && ink > 0f && lastPaintedMaskTime != Long.MIN_VALUE
         val maskTime = when {
-            scrubPreview -> sampleScrubMask(now)
+            scrubPreview -> scrubPreviewMaskTime
             releasing -> lastPaintedMaskTime
             else -> state?.maskTime(time) ?: time
         }
@@ -1983,7 +1965,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val backingAlpha = backingPaintAlpha(backingValue(backingAlphaFrom, fade), backingOffset, backingScale)
         paintedBackingAlpha = backingAlpha
         val ink = currentSweepAlpha(now)
-        val maskTime = prepareWordMotion(ink, now)
+        val maskTime = prepareWordMotion(ink)
         val returningLift = !reduceMotion && wordLiftReturnAt != Long.MIN_VALUE
         var remaining = 1f
         var settledBelowPx = 0f
@@ -2007,7 +1989,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val hasReturningLift = drawBlocks(canvas, scale, ink, inset, backingAlpha, backingScale, backingOffset,
             returningLift, remaining, settledBelowPx)
         if (returningLift && !hasReturningLift) resetWordLift()
-        if (!reduceMotion && (scrubPreview || hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
+        if (!reduceMotion && (hasReturningLift || (animatingBackingHeight && backingEnterTravel < 0f && backingPlaybackElapsed < 0L) ||
                 (scaleDuration > 0L && now < scaleAt + scaleDuration) ||
                 (alphaDuration > 0L && now < alphaAt + alphaDuration))) {
             postInvalidateOnAnimation()
