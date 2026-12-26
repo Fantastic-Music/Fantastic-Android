@@ -137,7 +137,7 @@ internal class LyricLineTimeline(
     private var anchorGroup = -1
     // The visual anchor can already be prewarmed. Track the next actual onset separately.
     private var nextOnset = 0
-    private var soloSince = Long.MIN_VALUE
+    private var otherVoicesEnd = Long.MIN_VALUE
     private var nextMembershipAt = Long.MIN_VALUE
     private var firstSinging = -1
     var overlapMove = false
@@ -212,17 +212,27 @@ internal class LyricLineTimeline(
         }
     }
 
-    /** Work in source time; the caller applies the word lead when entering the mask clock. */
-    fun sweepCompletionAt(index: Int, frameMs: Long): Long {
-        if (!tailAccelerationEnabled || naturalEnd[index]) return Long.MAX_VALUE
-        // Reconsider the survivor when another voice ends, even if it started after the survivor.
-        if (firstSinging != index || lastSinging != index) return ends[index]
-        val next = groups.getOrNull(nextOnset) ?: return ends[index]
-        if (next.joinsOverlap || next.natural) return ends[index]
-        // Plan for this row's own negative stagger, not the later start of the incoming row.
-        val handoff = departureAt(index, next, frameMs, index)
-        if (handoff <= soloSince + frameMs || handoff >= next.arrival(frameMs)) return ends[index]
-        return minOf(ends[index], handoff)
+    /** Predict a departure, not an onset. A joining voice alone never flushes the current singers. */
+    fun shouldFinishGroup(position: Long, frameMs: Long): Boolean {
+        val lead = firstSinging
+        if (!tailAccelerationEnabled || lead < 0 || naturalEnd[lead]) return false
+        val predicted = position + LyricMotion.wordLeadMs + LyricMotion.tailSweepMs
+        val end = ends[lead]
+        if (otherVoicesEnd > end) {
+            // The surviving singer takes the slot at the lead's end, without an incoming prewarm.
+            return predicted >= end
+        }
+        val next = groups.getOrNull(nextOnset) ?: return false
+        if (next.natural || next.joinsOverlap) return false
+        val departure = departureAt(lead, next, frameMs, lead)
+        // While several singers are active the list cannot prewarm until the others finish.
+        return predicted >= maxOf(departure, otherVoicesEnd)
+    }
+
+    fun leavesWithGroup(index: Int, position: Long, lastWordEnd: Long): Boolean {
+        if (!accepted[index] || naturalEnd[index] || ends[index] > ends[firstSinging]) return false
+        val boundary = minOf(ends[index], lastWordEnd)
+        return position + LyricMotion.wordLeadMs + LyricMotion.tailSweepMs > boundary - LyricMotion.tailEndWindowMs
     }
 
     fun resetForSeek() {
@@ -300,7 +310,7 @@ internal class LyricLineTimeline(
             groupChanged = true
         }
         nextMembershipAt = groups.getOrNull(nextOnset)?.begin ?: Long.MAX_VALUE
-        soloSince = Long.MIN_VALUE
+        otherVoicesEnd = Long.MIN_VALUE
         firstSinging = -1
         lastSinging = -1
         // Every valid source interval is active at the same instant, including duets and pure exits.
@@ -313,10 +323,9 @@ internal class LyricLineTimeline(
                 groupChanged = true
             }
             if (end > position) nextMembershipAt = minOf(nextMembershipAt, end)
-            else if (end > begin) soloSince = maxOf(soloSince, end)
             if (inside) {
-                soloSince = maxOf(soloSince, begin)
                 if (firstSinging < 0) firstSinging = index
+                else otherVoicesEnd = maxOf(otherVoicesEnd, end)
                 lastSinging = index
             }
         }

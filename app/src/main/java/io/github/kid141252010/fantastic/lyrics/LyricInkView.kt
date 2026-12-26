@@ -39,8 +39,8 @@ import kotlin.math.roundToInt
 
 /** Paints one actual wrapped row, then masks its glyphs AND glow together as in the APK. */
 internal class LyricInkView(context: Context) : View(context) {
-    /** Playback and mask-clock progress belong to the logical row, not a recycled View. */
-    internal class SweepState(tokens: List<LyricToken>) {
+    /** Persist the takeover sample and progress, never pixels from a recycled or reflowed view. */
+    internal class SweepState {
         var active = false
             private set
         private var startedThrough = Long.MIN_VALUE
@@ -51,24 +51,13 @@ internal class LyricInkView(context: Context) : View(context) {
         private var naturalBegin = Long.MAX_VALUE
         var naturalEnd = Long.MIN_VALUE
             private set
-        // Count source spans, not wrapped bands, glyphs, whitespace or annotation fragments.
-        private val accelerationStart = run {
-            var begin = Long.MAX_VALUE
-            var remaining = 2
-            for (index in tokens.lastIndex downTo 0) {
-                val token = tokens[index]
-                if (!token.isTimed || token.text.isBlank()) continue
-                begin = token.begin
-                if (--remaining == 0) break
-            }
-            begin
-        }
-        private var completionDeadline = Long.MAX_VALUE
-        private var acceleratedThrough = Long.MIN_VALUE
-        private var segmentRealStart = Long.MIN_VALUE
-        private var segmentMaskStart = Long.MIN_VALUE
-        private var lastRealSample = Long.MIN_VALUE
-        var liftRate = 1.0
+        var lastWordEnd = Long.MAX_VALUE
+            private set
+        var tailAt = Long.MIN_VALUE
+            private set
+        var tailProgress = 0f
+            private set
+        var tailRunning = false
             private set
 
         fun activate(time: Long): Boolean {
@@ -77,21 +66,33 @@ internal class LyricInkView(context: Context) : View(context) {
             active = true
             startedThrough = time
             settledThrough = Long.MIN_VALUE
-            completionDeadline = Long.MAX_VALUE
-            acceleratedThrough = Long.MIN_VALUE
-            segmentRealStart = time
-            segmentMaskStart = time
-            lastRealSample = time
-            liftRate = 1.0
+            clearTail()
             return true
         }
 
-        /** Absolute mask-clock deadline; MAX_VALUE means the group has no predicted successor. */
-        fun completeBy(time: Long) {
-            if (!active || completionDeadline == time) return
-            // Disabling mid-tail keeps the last visible frontier, but stops compression immediately.
-            if (time == Long.MAX_VALUE) liftRate = 1.0 else reanchor(lastRealSample)
-            completionDeadline = time
+        fun startTail(time: Long) {
+            if (!active || tailAt != Long.MIN_VALUE || time >= naturalEnd) return
+            tailAt = time
+            tailRunning = true
+        }
+
+        fun advanceTail(time: Long) {
+            if (!tailRunning) return
+            // Playback time freezes on pause/buffering; an output correction cannot rewind the edge.
+            tailProgress = maxOf(tailProgress, LyricMotion.fraction(time - tailAt, LyricMotion.tailSweepMs))
+            if (tailProgress >= 1f) tailRunning = false
+        }
+
+        fun stopTail(finish: Boolean = false) {
+            // Turning the effect off preserves the painted distance until normal timing catches up.
+            if (finish && tailRunning) tailProgress = 1f
+            tailRunning = false
+        }
+
+        private fun clearTail() {
+            tailAt = Long.MIN_VALUE
+            tailProgress = 0f
+            tailRunning = false
         }
 
         // Match addTimedVoice/sealSweepRows before any holder exists. Paired readings
@@ -121,48 +122,16 @@ internal class LyricInkView(context: Context) : View(context) {
 
         fun updateTiming(line: LyricLine, pronunciation: Boolean) {
             naturalBegin = Long.MAX_VALUE
-            val time = maxOf(collectVoiceTiming(line.main, pronunciation), collectVoiceTiming(line.background, pronunciation))
-            if (naturalEnd == time) return
-            if (active) reanchor(lastRealSample)
-            naturalEnd = time
+            lastWordEnd = line.main.tokens.lastOrNull { it.isTimed && it.text.isNotBlank() }?.end ?: Long.MAX_VALUE
+            naturalEnd = maxOf(collectVoiceTiming(line.main, pronunciation), collectVoiceTiming(line.background, pronunciation))
         }
 
         fun canLead(position: Long): Boolean = settledThrough == Long.MIN_VALUE &&
             position + LyricMotion.wordLeadMs >= naturalBegin
 
-        private fun reanchor(time: Long) {
-            val currentMask = maskTime(time)
-            segmentRealStart = time
-            segmentMaskStart = currentMask
-        }
-
-        fun maskTime(time: Long): Long {
-            lastRealSample = time
-            var mapped = time
-            if (active && accelerationStart != Long.MAX_VALUE && time >= accelerationStart &&
-                naturalEnd != Long.MIN_VALUE && completionDeadline != Long.MAX_VALUE &&
-                naturalEnd > completionDeadline) {
-                // Keep all earlier spans and any gap before the final two spans at normal speed.
-                val start = maxOf(segmentRealStart, accelerationStart)
-                val maskStart = maxOf(segmentMaskStart, start)
-                if (time >= completionDeadline) mapped = naturalEnd
-                if (time > start && completionDeadline > start) {
-                    val slope = (naturalEnd - maskStart).toDouble() / (completionDeadline - start)
-                    if (time < completionDeadline) mapped = (maskStart + (time - start) * slope).toLong()
-                    // Retain the slope of the last accelerated segment, including its final frame.
-                    if (mapped > acceleratedThrough && slope > 1.0) liftRate = slope
-                }
-                if (mapped > time) acceleratedThrough = maxOf(acceleratedThrough, mapped)
-            }
-            // Ordinary output corrections remain reversible. Only actually accelerated progress
-            // survives a backwards correction, deadline revision, re-layout or holder rebind.
-            return maxOf(time, mapped, acceleratedThrough)
-        }
-
         fun observe(time: Long) {
             if (active) {
                 startedThrough = maxOf(startedThrough, time)
-                lastRealSample = time
             }
         }
 
@@ -179,12 +148,7 @@ internal class LyricInkView(context: Context) : View(context) {
             active = false
             startedThrough = Long.MIN_VALUE
             settledThrough = Long.MIN_VALUE
-            completionDeadline = Long.MAX_VALUE
-            acceleratedThrough = Long.MIN_VALUE
-            segmentRealStart = Long.MIN_VALUE
-            segmentMaskStart = Long.MIN_VALUE
-            lastRealSample = Long.MIN_VALUE
-            liftRate = 1.0
+            clearTail()
             playbackGeneration++
         }
     }
@@ -239,6 +203,10 @@ internal class LyricInkView(context: Context) : View(context) {
         val pronunciation get() = readingLine >= 0
         val sweeps = ArrayList<Sweep>()
         var frontier = if (rtl) width else 0f
+        var tailSample = Long.MIN_VALUE
+        var tailFrom = 0f
+        var tailOrigin = if (rtl) 0f else width
+        var tailTarget = if (rtl) width else 0f
         var completedAt = Long.MAX_VALUE
     }
     private class Band(val top: Float, val bottom: Float, val baseline: Float, val sweepRow: SweepRow) {
@@ -376,7 +344,6 @@ internal class LyricInkView(context: Context) : View(context) {
     private val wordSpring = LyricMotion.LiftSpring()
     private var wordLiftTime = Long.MIN_VALUE
     private var wordLiftReturnAt = Long.MIN_VALUE
-    private var wordLiftReturnRate = 1.0
 
     private var appliedBlurRadius = -1
     private var downsampleBlurRadius = 0
@@ -731,7 +698,6 @@ internal class LyricInkView(context: Context) : View(context) {
             else if ((startsExit || retirementStarted || sourceRetired) && wordLiftTime != Long.MIN_VALUE &&
                 wordLiftReturnAt == Long.MIN_VALUE) {
                 wordLiftReturnAt = now
-                wordLiftReturnRate = state?.liftRate ?: 1.0
             }
             // A completed or absent move has no intermediate frames. Fade in place instead of snapping.
             if (exiting && (progress < 1f || exitPosition != Long.MIN_VALUE)) followExit(progress, now)
@@ -1075,11 +1041,13 @@ internal class LyricInkView(context: Context) : View(context) {
 
     internal fun hasActiveTextSweep(now: Long): Boolean {
         val model = line ?: return false
-        if ((sweepState?.settledThrough ?: Long.MIN_VALUE) != Long.MIN_VALUE) return false
+        val state = sweepState
+        if (state != null && !state.tailRunning && state.settledThrough != Long.MIN_VALUE) return false
         if (!isWord || interlude || visibility != VISIBLE || alpha <= 0f || currentSweepAlpha(now) <= 0f) return false
-        val time = sweepState?.maskTime(position + LyricMotion.wordLeadMs) ?: (position + LyricMotion.wordLeadMs)
+        val time = position + LyricMotion.wordLeadMs
         val backingVisible = backgroundVisible && backingValue(backingAlphaFrom, backingFadeProgress(now)) > 0f
         if (builtWidth <= 0) {
+            if (state?.tailRunning == true) return true
             // A rebind/layout invalidation must not inspect the previous line's geometry.
             return hasUnbuiltTextSweep(model.main, time) ||
                 (backingVisible && hasUnbuiltTextSweep(model.background, time))
@@ -1088,6 +1056,14 @@ internal class LyricInkView(context: Context) : View(context) {
             val row = sweepRows[index]
             if (row.backing && !backingVisible) continue
             if (row.pronunciation && !showPronunciation) continue
+            if (state != null && state.tailAt != Long.MIN_VALUE && row.sweeps.isNotEmpty()) {
+                if (state.tailRunning) {
+                    row.prepareTail(state.tailAt)
+                    if (row.tailFrom != row.tailTarget) return true
+                    continue
+                }
+                if (state.tailProgress >= 1f) continue
+            }
             if (hasActiveTextSweep(row, time)) return true
         }
         return false
@@ -1817,6 +1793,17 @@ internal class LyricInkView(context: Context) : View(context) {
                 sweep.x, sweep.width, sweep.rtl, sweep.readingLine, ruby = sweep.ruby, backing = sweep.backing,
             )
                 .also { sweepRows += it }
+            // A wrapped word shares source timing, but each band travels only across its own text.
+            val offset = block.x - bandRow.x
+            val left = offset + if (layout.lineCount == 1) 0f else layout.getLineLeft(row) * block.scaleX
+            val right = offset + (if (layout.lineCount == 1) layout.width.toFloat() else layout.getLineRight(row)) * block.scaleX
+            if (bandRow.rtl) {
+                bandRow.tailOrigin = maxOf(bandRow.tailOrigin, right)
+                bandRow.tailTarget = minOf(bandRow.tailTarget, left)
+            } else {
+                bandRow.tailOrigin = minOf(bandRow.tailOrigin, left)
+                bandRow.tailTarget = maxOf(bandRow.tailTarget, right)
+            }
             val band = Band(layout.getLineTop(row).toFloat(), layout.getLineBottom(row).toFloat(),
                 layout.getLineBaseline(row).toFloat(), bandRow)
             block.bands += band
@@ -1881,6 +1868,7 @@ internal class LyricInkView(context: Context) : View(context) {
             var frontier = if (row.rtl) row.width else 0f
             val sign = if (row.rtl) -1f else 1f
             val last = row.sweeps.lastOrNull() ?: continue
+            row.tailTarget += sign * feather
             var edge = frontier
             for (sweep in row.sweeps) {
                 // The final timed word carries the feather past all text, even in a mixed-direction row.
@@ -1919,6 +1907,22 @@ internal class LyricInkView(context: Context) : View(context) {
     }
 
 
+    private fun SweepRow.prepareTail(sample: Long) {
+        if (tailSample == sample) return
+        tailSample = sample
+        val edge = sweepFrontier(this, sample)
+        tailFrom = if (rtl) edge.coerceIn(tailTarget, tailOrigin) else edge.coerceIn(tailOrigin, tailTarget)
+    }
+
+    private fun tailFrontier(row: SweepRow, state: SweepState, time: Long): Float {
+        row.prepareTail(state.tailAt)
+        if (state.tailProgress >= 1f) return row.tailTarget
+        val edge = row.tailFrom + (row.tailTarget - row.tailFrom) * state.tailProgress
+        if (state.tailRunning) return edge
+        val natural = sweepFrontier(row, time)
+        return if (row.rtl) minOf(edge, natural) else maxOf(edge, natural)
+    }
+
     private fun sweepFrontier(row: SweepRow, time: Long): Float {
         if (time >= row.completedAt) {
             val feather = dp(LyricMotion.featherDp)
@@ -1944,7 +1948,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val maskTime = when {
             scrubPreview -> scrubPreviewMaskTime
             releasing -> lastPaintedMaskTime
-            else -> state?.maskTime(time) ?: time
+            else -> time
         }
         if (emphasized && !scrubPreview) lastPaintedMaskTime = maskTime
         for (groupIndex in groups.indices) {
@@ -1975,10 +1979,15 @@ internal class LyricInkView(context: Context) : View(context) {
         }
         for (rowIndex in sweepRows.indices) {
             val row = sweepRows[rowIndex]
-            row.frontier = if (settled && !releasing) {
-                val feather = dp(LyricMotion.featherDp)
-                if (row.rtl) -feather else row.width + feather
-            } else sweepFrontier(row, maskTime)
+            row.frontier = when {
+                !scrubPreview && state != null && state.tailAt != Long.MIN_VALUE && row.sweeps.isNotEmpty() ->
+                    tailFrontier(row, state, maskTime)
+                settled && !releasing -> {
+                    val feather = dp(LyricMotion.featherDp)
+                    if (row.rtl) -feather else row.width + feather
+                }
+                else -> sweepFrontier(row, maskTime)
+            }
         }
         return maskTime
     }
@@ -1997,8 +2006,7 @@ internal class LyricInkView(context: Context) : View(context) {
         val ink = currentSweepAlpha(now)
         val maskTime = prepareWordMotion(ink)
         val returnMs = if (!reduceMotion && wordLiftReturnAt != Long.MIN_VALUE) {
-            // Freeze the last sung sample; the wall-clock return inherits the outgoing sweep rate.
-            (now - wordLiftReturnAt).coerceAtLeast(0L) * wordLiftReturnRate
+            (now - wordLiftReturnAt).coerceAtLeast(0L).toDouble()
         } else {
             wordLiftTime = if (isWord && (sweepActive || leadingSweep) && !reduceMotion && ink > 0f) maskTime else Long.MIN_VALUE
             -1.0

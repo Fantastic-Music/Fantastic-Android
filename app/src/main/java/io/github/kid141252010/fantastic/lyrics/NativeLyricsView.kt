@@ -57,7 +57,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         var singingSlotId = id
         var retiring = false
         val blur = LyricBlurTransition()
-        val sweepState = LyricInkView.SweepState(lyric?.main?.tokens.orEmpty())
+        val sweepState = LyricInkView.SweepState()
         val move = LyricMotion.LineMove()
         var moveLayout = -1L
         var moveSnapshot = -1L
@@ -520,6 +520,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     internal fun setTailAcceleration(enabled: Boolean) {
         if (tailAccelerationEnabled == enabled) return
         tailAccelerationEnabled = enabled
+        if (!enabled) for (row in activeSweepRows) row.sweepState.stopTail()
         updateSweepSchedule()
         invalidate()
     }
@@ -528,7 +529,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         val timeline = lineTimeline ?: return
         if (song?.timing != "Word") return
         timeline.planSweeps(tailAccelerationEnabled) { lyricRows[it].sweepState.naturalEnd }
-        updateSweepDeadlines(timeline)
     }
 
     internal fun setBlur(enabled: Boolean, radiusOffsetPx: Int) {
@@ -830,7 +830,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         animate = enabled
         snapScaleChanges = true
         blurTargetsDirty = true
-        if (!enabled) finishMoves()
+        if (!enabled) {
+            for (row in activeSweepRows) row.sweepState.stopTail(finish = true)
+            finishMoves()
+        }
         invalidate()
     }
 
@@ -1141,8 +1144,17 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 }
             }
         }
-        if (!previewing && timed && value.timing == "Word" && timeline != null && (timeline.groupChanged || refreshChanged)) {
-            updateSweepDeadlines(timeline)
+        if (timed && value.timing == "Word" && timeline != null && playing && animate &&
+            !explicitJump && !userOwnsList() && !returnMovePending &&
+            timeline.shouldFinishGroup(currentTime, frameMs)) {
+            val time = currentTime + LyricMotion.wordLeadMs
+            for (i in activeSweepRows.indices) {
+                val row = activeSweepRows[i]
+                val state = row.sweepState
+                if (timeline.leavesWithGroup(row.lyricIndex, currentTime, state.lastWordEnd)) {
+                    state.startTail(time)
+                }
+            }
         }
         positionCorrectionRequested = false
         explicitJump = false
@@ -1169,14 +1181,6 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         return if (waiting.y.roundToInt() == paddingTop + pitch) pitch else LayoutParams.WRAP_CONTENT
     }
 
-    private fun updateSweepDeadlines(timeline: LyricLineTimeline) {
-        for (row in activeSweepRows) {
-            if (!timeline.contains(row.lyricIndex)) continue
-            val deadline = timeline.sweepCompletionAt(row.lyricIndex, frameMs)
-            row.sweepState.completeBy(if (deadline == Long.MAX_VALUE) deadline else deadline + LyricMotion.wordLeadMs)
-        }
-    }
-
     private fun presentationLayoutReady() = isLaidOut && !isComputingLayout && !isLayoutRequested &&
         pendingMovePosition == NO_POSITION && !pendingResize
 
@@ -1186,19 +1190,20 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         for (i in activeSweepRows.lastIndex downTo 0) {
             val row = activeSweepRows[i]
             val state = row.sweepState
-            if (!state.active) {
+            state.advanceTail(time)
+            if (!state.active && !state.tailRunning) {
                 activeSweepRows.removeAt(i)
                 continue
             }
             state.observe(time)
-            if (lineTimeline?.contains(row.lyricIndex) == true) continue
+            if (!state.active || lineTimeline?.contains(row.lyricIndex) == true) continue
 
             val view = findViewHolderForItemId(row.id.toLong())?.itemView
             if (view?.parent !== this) {
                 state.retire(time)
                 row.retiring = true
                 blurTargetsDirty = true
-                activeSweepRows.removeAt(i)
+                if (!state.tailRunning) activeSweepRows.removeAt(i)
             }
         }
     }
