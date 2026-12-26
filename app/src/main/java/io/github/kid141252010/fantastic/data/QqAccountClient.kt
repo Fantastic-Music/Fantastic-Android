@@ -1082,7 +1082,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 artistIds = artistIds, artistNames = singers.map { it.libraryText("name") })
             stage(OnlineLibraryStage.AlbumSongs)
             val songs = libraryPages(account, "music.musichallAlbum.AlbumSongList", "GetAlbumSongList", "songList",
-                "totalNum", "", "begin", "num", buildJsonObject { put("albumMid", mid) })
+                "totalNum", "", "begin", "num", buildJsonObject { put("albumMid", mid); put("order", 2) })
             var included = false
             for (entry in songs) {
                 val song = addSong(librarySongObject(entry), favorite = false, member = true)
@@ -1199,7 +1199,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 val numeric = positiveId(id)
                 if (numeric == null && !songMid(id)) rejectManagement()
                 val data = libraryRequest(account, "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail", buildJsonObject {
-                    if (numeric != null) put("albumId", numeric) else put("albumMId", id)
+                    if (numeric != null) put("albumID", numeric) else put("albumMid", id)
                 })
                 val basic = data["basicInfo"] as? JsonObject ?: throw protocolError()
                 val mid = basic.text("albumMid").takeIf(::songMid) ?: throw protocolError()
@@ -1799,12 +1799,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 put("param", param)
             })
         }
-        val request = Request.Builder().url(MUSICU)
-            .header("User-Agent", if (context == GatewayContext.Mobile) {
-                "QQMusic $MOBILE_VERSION(android ${android.os.Build.VERSION.RELEASE})"
-            } else USER_AGENT)
-            .header("Accept", "application/json")
-            .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+        val request = musicuPost(body, context == GatewayContext.Mobile)
         if (context != GatewayContext.Mobile) {
             request.header("Referer", "https://y.qq.com/").header("Origin", "https://y.qq.com")
         }
@@ -1830,6 +1825,23 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         if (session != null) ensureSession(session)
         if (challenge != null) ensureLogin(challenge)
         return data
+    }
+
+    private fun musicuPost(body: JsonObject, mobile: Boolean): Request.Builder = Request.Builder().url(MUSICU)
+        .header("User-Agent", if (mobile) "QQMusic $MOBILE_VERSION(android ${android.os.Build.VERSION.RELEASE})" else USER_AGENT)
+        .header("Accept", "application/json")
+        .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+    /** Public metadata never needs account credentials in the body. */
+    internal fun catalogRequest(module: String, method: String, param: JsonObject): Request {
+        val body = buildJsonObject {
+            put("comm", buildJsonObject {
+                put("ct", 11); put("cv", MOBILE_VERSION); put("v", MOBILE_VERSION); put("tmeAppID", "qqmusic")
+                put("format", "json"); put("inCharset", "utf-8"); put("outCharset", "utf-8")
+            })
+            put("req_0", buildJsonObject { put("module", module); put("method", method); put("param", param) })
+        }
+        return musicuPost(body, mobile = true).build()
     }
 
     /** Read-only catalog requests never need the WeChat refresh credentials. */

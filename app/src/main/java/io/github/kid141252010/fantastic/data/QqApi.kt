@@ -199,7 +199,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     suspend fun song(id: String): JsonObject {
         val songMid = mid(id)
         return catalog("/qq/song/${enc(songMid)}", direct = {
-            val data = official("req_0", "music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo",
+            val data = official("music.trackInfo.UniformRuleCtrl", "CgiGetTrackInfo",
                 buildJsonObject {
                     put("ctx", 0); put("client", 1); put("ids", JsonArray(emptyList()))
                     put("types", JsonArray(listOf(JsonPrimitive(1)))); put("modify_stamp", JsonArray(emptyList()))
@@ -268,8 +268,8 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     internal suspend fun album(id: String, route: CatalogRoute = CatalogRoute()): AlbumPage {
         val albumMid = mid(id)
         return catalog("/qq/album/${enc(albumMid)}", route, direct = {
-            val data = official("album", "music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail",
-                buildJsonObject { put("albumMId", albumMid) }).objectAt("data")
+            val data = official("music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail",
+                buildJsonObject { put("albumMid", albumMid) }).objectAt("data")
             val basic = data.objectAt("basicInfo")
             if (basic.text("albumMid") != albumMid) throw IOException(BackendText.albumWrong)
             val singerList = data.objectAt("singer").arrayAt("singerList")
@@ -308,8 +308,10 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     }
 
     private suspend fun albumTrackRows(albumMid: String, start: Int): Pair<List<JsonObject>, Long> {
-        val response = official("albumSongs", "music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
-            buildJsonObject { put("albumMid", albumMid); put("begin", start); put("num", 100) }).objectAt("data")
+        val response = official("music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
+            buildJsonObject {
+                put("albumMid", albumMid); put("order", 2); put("begin", start); put("num", 100)
+            }).objectAt("data")
         val rows = response.arrayAt("songList")
         val total = response.totalAt("totalNum")
         if (rows.size > 100 || start.toLong() + rows.size > total || rows.isEmpty() && start < total) {
@@ -343,7 +345,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     }
 
     private suspend fun directArtistInfo(singerMid: String): JsonObject {
-        val header = official("singer", "music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
+        val header = official("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
             buildJsonObject { put("SingerMid", singerMid) }).objectAt("data")
         val info = header["Info"] as? JsonObject ?: header
         val detail = info.objectAt("Singer")
@@ -369,7 +371,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
         val count = limit.coerceIn(1, 100)
         val start = offset.coerceIn(0, 10_000)
         return catalog("/qq/artist/${enc(singerMid)}/songs?${page(count, start)}", route, direct = {
-            val response = official("artistSongs", "musichall.song_list_server", "GetSingerSongList",
+            val response = official("musichall.song_list_server", "GetSingerSongList",
                 buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
                 .objectAt("data")
             val rows = response.arrayAt("songList")
@@ -387,7 +389,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
         val count = limit.coerceIn(1, 100)
         val start = offset.coerceIn(0, 10_000)
         return catalog("/qq/artist/${enc(singerMid)}/albums?${page(count, start)}", route, direct = {
-            val response = official("artistAlbums", "music.musichallAlbum.AlbumListServer", "GetAlbumList",
+            val response = official("music.musichallAlbum.AlbumListServer", "GetAlbumList",
                 buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
                 .objectAt("data")
             val rows = response.arrayAt("albumList")
@@ -418,7 +420,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
         val count = limit.coerceIn(1, 100)
         val start = offset.coerceIn(0, 10_000)
         return catalog("/qq/playlist/${enc(playlistId)}?${page(count, start)}", route, direct = {
-            val data = official("playlist", "music.srfDissInfo.DissInfo", "CgiGetDiss", buildJsonObject {
+            val data = official("music.srfDissInfo.DissInfo", "CgiGetDiss", buildJsonObject {
                 put("disstid", numericId); put("dirid", 0); put("song_begin", start); put("song_num", count)
                 put("tag", 1); put("userinfo", 1); put("orderlist", 1); put("onlysonglist", 0)
             }).objectAt("data")
@@ -477,22 +479,10 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     fun playUrl(id: String, quality: String): String = api.qqPlayUrl(mid(id), quality)
     fun downloadUrl(id: String, quality: String): String = api.url("/qq/song/${mid(id)}/download?quality=${enc(quality)}")
 
-    private suspend fun official(key: String, module: String, method: String, param: JsonObject): JsonObject {
-        val payload = buildJsonObject {
-            put("comm", buildJsonObject {
-                put("ct", 11); put("cv", 13020508); put("v", 13020508); put("tmeAppID", "qqmusic")
-                put("format", "json"); put("inCharset", "utf-8"); put("outCharset", "utf-8")
-            })
-            put(key, buildJsonObject { put("module", module); put("method", method); put("param", param) })
-        }
-        val url = HttpUrl.Builder().scheme("https").host("u.y.qq.com")
-            .addPathSegments("cgi-bin/musicu.fcg").addQueryParameter("data", payload.toString()).build()
-        val request = Request.Builder().url(url).header("Accept", "application/json")
-            .header("User-Agent", "QQMusic 21000508(android ${android.os.Build.VERSION.RELEASE})")
-            .get().build()
-        val root = getJson(request)
+    private suspend fun official(module: String, method: String, param: JsonObject): JsonObject {
+        val root = getJson(account.catalogRequest(module, method, param))
         root.requireSuccessCode()
-        val result = root.objectAt(key)
+        val result = root.objectAt("req_0")
         result.requireSuccessCode()
         (result["data"] as? JsonObject)?.let { data ->
             for (field in listOf("code", "subcode")) if (field in data) data.requireSuccessCode(field)
