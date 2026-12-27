@@ -346,24 +346,10 @@ internal class LyricInkView(context: Context) : View(context) {
     private var wordLiftReturnAt = Long.MIN_VALUE
 
     private var appliedBlurRadius = -1
-    private var downsampleBlurRadius = 0
-    private var downsampleBlurEffect: android.graphics.RenderEffect? = null
-    private var downsampleBlurBitmap: Bitmap? = null
-    private val downsampleBlurPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val downsampleBlurBounds = Rect()
 
     internal fun setBlurRadius(radius: Int, effects: LyricBlurEffects) {
         if (Build.VERSION.SDK_INT < 31 || appliedBlurRadius == radius) return
-        if (radius >= LyricBlur.DOWNSAMPLE_RADIUS) {
-            setRenderEffect(null)
-            downsampleBlurRadius = radius
-            downsampleBlurEffect = effects.effect(LyricBlur.downsampleRadius(radius))
-            setRenderEffect(downsampleBlurEffect)
-        } else {
-            setRenderEffect(effects.effect(radius))
-            downsampleBlurRadius = 0
-            downsampleBlurEffect = null
-        }
+        setRenderEffect(effects.effect(radius))
         appliedBlurRadius = radius
     }
 
@@ -371,37 +357,12 @@ internal class LyricInkView(context: Context) : View(context) {
         if (Build.VERSION.SDK_INT >= 31) {
             setRenderEffect(null)
         }
-        downsampleBlurRadius = 0
-        downsampleBlurEffect = null
-        downsampleBlurBitmap?.recycle()
-        downsampleBlurBitmap = null
         appliedBlurRadius = -1
     }
 
     override fun onDetachedFromWindow() {
         clearBlur()
         super.onDetachedFromWindow()
-    }
-
-    override fun draw(canvas: Canvas) {
-        val bitmap = downsampleBlurBitmap
-        if (Build.VERSION.SDK_INT < 31 || downsampleBlurRadius < LyricBlur.DOWNSAMPLE_RADIUS ||
-            width <= 0 || height <= 0) {
-            super.draw(canvas)
-            return
-        }
-        val bitmapWidth = (width + 1) / 2
-        val bitmapHeight = (height + 1) / 2
-        val target = if (bitmap == null || bitmap.width != bitmapWidth || bitmap.height != bitmapHeight) {
-            bitmap?.recycle()
-            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888).also { downsampleBlurBitmap = it }
-        } else bitmap
-        target.eraseColor(Color.TRANSPARENT)
-        val offscreen = Canvas(target)
-        offscreen.scale(target.width.toFloat() / width, target.height.toFloat() / height)
-        super.draw(offscreen)
-        downsampleBlurBounds.set(0, 0, width, height)
-        canvas.drawBitmap(target, null, downsampleBlurBounds, downsampleBlurPaint)
     }
 
     var position = 0L
