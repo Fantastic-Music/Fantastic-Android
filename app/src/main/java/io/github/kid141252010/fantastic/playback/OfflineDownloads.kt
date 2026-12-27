@@ -64,6 +64,7 @@ internal data class OfflineDownload(
     val percent: Int? = null,
     val error: String? = null,
     val appleAccountKey: String? = null,
+    val completedAt: Long = 0L,
 ) {
     val appleSourceKey: PlaybackCacheKey? get() = if (track.source != Source.Apple) null
         else appleAccountKey?.takeIf(String::isNotBlank)?.let { PlaybackCacheKey.device(it, storefront, track.id) }
@@ -429,7 +430,8 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             }
             requireSelection(job, selected)
             authorization?.requireCurrent()
-            updateActive(job.copy(quality = info.quality, status = DownloadStatus.Ready, percent = 100))
+            updateActive(job.copy(quality = info.quality, status = DownloadStatus.Ready, percent = 100,
+                completedAt = System.currentTimeMillis()))
         } catch (error: CancellationException) {
             updateActive(job.copy(status = DownloadStatus.Failed, error = BackendText.downloadInterrupted))
             throw error
@@ -518,8 +520,14 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         json.decodeFromString<List<OfflineDownload>>(index.readFully().decodeToString()).mapNotNull { job ->
             if (!FILE_ID.matches(job.fileId)) return@mapNotNull null
             when {
-                job.status == DownloadStatus.Ready && completed(job).isFile -> job
-                job.status == DownloadStatus.Ready -> job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.offlineFileMissing)
+                job.status == DownloadStatus.Ready -> {
+                    val file = completed(job)
+                    when {
+                        !file.isFile -> job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.offlineFileMissing)
+                        job.completedAt == 0L -> job.copy(completedAt = file.lastModified())
+                        else -> job
+                    }
+                }
                 job.status == DownloadStatus.Downloading || job.status == DownloadStatus.Queued -> {
                     if (job.track.source != Source.Apple) File(directory, job.fileId + ".part").delete()
                     job.copy(status = DownloadStatus.Failed, percent = null, error = BackendText.downloadInterruptedRetry)

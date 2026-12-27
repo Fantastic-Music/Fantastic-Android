@@ -53,6 +53,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.annotation.StringRes
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
@@ -141,7 +142,7 @@ private class SearchResults(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean, onOpen: (CatalogHit) -> Unit,
+fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean, interactive: Boolean, onOpen: (CatalogHit) -> Unit,
     onOpenLibraryAlbum: (CatalogHit) -> Unit = onOpen,
     showLibrarySources: Boolean = app.prefs.showLibrarySources) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -379,7 +380,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 onSearch = { focus.clearFocus() },
                 expanded = editing,
                 onExpandedChange = { if (!it) focus.clearFocus() },
-                modifier = Modifier.fillMaxWidth().onFocusChanged { editing = it.isFocused }
+                modifier = Modifier.fillMaxWidth().focusProperties { canFocus = interactive }.onFocusChanged { editing = it.isFocused }
                     .semantics { contentDescription = searchQueryDescription },
                 placeholder = { Text(stringResource(R.string.catalog_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = {
@@ -453,7 +454,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
             Box(Modifier.weight(1f)) {
                 key(requestStorefront) {
                     AppleDiscoveryScreen(app, radio = false, rootNavigationRequest = rootNavigationRequest,
-                        onOpen = onOpen, searchLanding = true, active = active, searchStorefront = requestStorefront.ifEmpty { null })
+                        onOpen = onOpen, searchLanding = true, active = active, interactive = interactive,
+                        searchStorefront = requestStorefront.ifEmpty { null })
                 }
             }
             return@Column

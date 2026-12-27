@@ -75,6 +75,7 @@ internal fun HomeScreen(
     app: FantasticApp,
     rootNavigationRequest: Int,
     active: Boolean,
+    backEnabled: Boolean,
     onSettings: () -> Unit,
     onOpenApple: (CatalogHit) -> Unit,
 ) {
@@ -174,7 +175,7 @@ internal fun HomeScreen(
     val playlist = selected?.takeIf { owners[it.playlist.provider] == it.sessionId }?.playlist
     if (playlist != null) {
         val accountId = summaries[playlist.provider]?.accountId ?: return
-        RecommendationPlaylist(app, playlist, accountId, active = active, onBack = { selected = null })
+        RecommendationPlaylist(app, playlist, accountId, active = active, backEnabled = backEnabled, onBack = { selected = null })
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -414,6 +415,7 @@ private fun RecommendationPlaylist(
     playlist: PersonalizedPlaylist,
     accountId: String,
     active: Boolean,
+    backEnabled: Boolean,
     onBack: () -> Unit,
 ) {
     var tracks by remember(playlist, accountId) { mutableStateOf<List<Track>>(emptyList()) }
@@ -449,10 +451,10 @@ private fun RecommendationPlaylist(
     val hit = remember(playlist, source) {
         CatalogHit(source, "playlist", playlist.id, playlist.title, playlist.creator, playlist.artworkUrl)
     }
-    BackHandler(enabled = active && moreOpen) { moreOpen = false }
-    BackHandler(enabled = active && menuTrack != null) { menuTrack = null }
-    BackHandler(enabled = active && collectionRemoval != null) { collectionRemoval = null }
-    BackHandler(enabled = active && !moreOpen && menuTrack == null && collectionRemoval == null, onBack = onBack)
+    BackHandler(enabled = backEnabled && moreOpen) { moreOpen = false }
+    BackHandler(enabled = backEnabled && menuTrack != null) { menuTrack = null }
+    BackHandler(enabled = backEnabled && collectionRemoval != null) { collectionRemoval = null }
+    BackHandler(enabled = backEnabled && !moreOpen && menuTrack == null && collectionRemoval == null, onBack = onBack)
 
     val count = (if (loading || error) playlist.trackCount else tracks.size.toLong())
         .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()

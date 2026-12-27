@@ -212,7 +212,7 @@ fun MusicLibraryScreen(app: FantasticApp, showLibrarySources: Boolean, rootNavig
         }
     }
     if (onlinePage.isNotEmpty()) {
-        LibraryMigrationScreen(app, onBack = { onlinePage = "" })
+        LibraryMigrationScreen(app, backEnabled = backEnabled, onBack = { onlinePage = "" })
         return
     }
     val currentCategory = category

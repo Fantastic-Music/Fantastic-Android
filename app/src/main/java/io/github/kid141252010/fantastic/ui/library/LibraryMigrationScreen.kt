@@ -116,7 +116,7 @@ private fun onlineMigrationDiagnosticLines(values: List<String>): List<String> =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
+internal fun LibraryMigrationScreen(app: FantasticApp, backEnabled: Boolean = true, onBack: () -> Unit) {
     val local by app.library.snapshot.collectAsStateWithLifecycle()
     val state by app.libraryMigration.state.collectAsStateWithLifecycle()
     val runtime by app.appleRuntime.state.collectAsStateWithLifecycle()
@@ -184,7 +184,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             writeIntent = intent
         }
     }
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = backEnabled, onBack = onBack)
     Scaffold(containerColor = amPageBackground(), topBar = {
         TopAppBar(title = { Text(AppText.get(R.string.online_library_screen_migration_title)) }, navigationIcon = { Md3BackButton(onBack) })
     }) { insets ->

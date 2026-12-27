@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -182,7 +184,16 @@ fun AppShell(app: FantasticApp) {
     val appleMedia = visibleCatalog?.takeIf { it.source == Source.Apple && it.kind in setOf("music-video", "station", "post") }
     val glassSheetVisibility = remember { { visible: Boolean -> glassSheetState.value = visible } }
     val onPlayerBackOwnershipChange = remember { { ownsBack: Boolean -> playerBackOwnership.value = ownsBack } }
-    val libraryBackEnabled = !playerBackOwnership.value && catalog == null && !settings
+    val playerCoversPages = playerExpanded || playerBackOwnership.value
+    val tabsInForeground = !playerCoversPages && catalog == null && librarySearchAlbum == null && !settings
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(playerCoversPages) {
+        if (playerCoversPages) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
     val lyrics = app.lyrics
     val lyricMediaId by lyrics.currentLyricMediaId.collectAsStateWithLifecycle()
     val lyricsStatus by lyrics.status.collectAsStateWithLifecycle()
@@ -217,30 +228,25 @@ fun AppShell(app: FantasticApp) {
             Box(Modifier.fillMaxSize()) {
                 Box(
                     Modifier.fillMaxSize().haze(haze).statusBarsPadding()
-                        .then(if (playerExpanded || settings || visibleCatalog != null || librarySearchAlbum != null) Modifier.clearAndSetSemantics {} else Modifier),
+                        .then(if (tabsInForeground) Modifier else Modifier.clearAndSetSemantics {}),
                 ) {
                     Tab.entries.forEach { page ->
                         val pageActive = tab == page
+                        val pageInteractive = pageActive && tabsInForeground
                         if (pageActive || page in visitedTabs) {
                             Box(
                                 Modifier.fillMaxSize()
                                     .graphicsLayer { alpha = if (pageActive) 1f else 0f }
                                     .then(if (pageActive) Modifier else Modifier.clearAndSetSemantics {})
                                     .zIndex(if (pageActive) 1f else 0f)
-                                    .then(if (pageActive) Modifier else Modifier.pointerInput(page) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { change -> change.consume() }
-                                            }
-                                        }
-                                    }),
+                                    .then(if (pageActive) Modifier else Modifier.blockPageTouches()),
                             ) {
                                 when (page) {
                                     Tab.Search -> SearchScreen(app, rootNavigationRequest = rootNavigationRequests.getValue(page),
-                                        active = pageActive, onOpen = ::openCatalog, onOpenLibraryAlbum = ::openLibrarySearchAlbum,
+                                        active = pageActive, interactive = pageInteractive, onOpen = ::openCatalog, onOpenLibraryAlbum = ::openLibrarySearchAlbum,
                                         showLibrarySources = showLibrarySources)
                                     Tab.Library -> MusicLibraryScreen(app, showLibrarySources,
-                                        rootNavigationRequests.getValue(page), backEnabled = pageActive && libraryBackEnabled,
+                                        rootNavigationRequests.getValue(page), backEnabled = pageInteractive,
                                         onOpen = ::openCatalog,
                                         onOpenAlbumArtist = { hit, expectedRequest ->
                                             if (tab == Tab.Library && rootNavigationRequests[page] == expectedRequest && catalog == null && !settings &&
@@ -250,12 +256,12 @@ fun AppShell(app: FantasticApp) {
                                         })
                                     Tab.New -> AppleDiscoveryScreen(app, radio = false,
                                         rootNavigationRequest = rootNavigationRequests.getValue(page), active = pageActive,
-                                        onOpen = ::openCatalog)
+                                        interactive = pageInteractive, onOpen = ::openCatalog)
                                     Tab.Radio -> AppleDiscoveryScreen(app, radio = true,
                                         rootNavigationRequest = rootNavigationRequests.getValue(page), active = pageActive,
-                                        onOpen = ::openCatalog)
+                                        interactive = pageInteractive, onOpen = ::openCatalog)
                                     Tab.Home -> HomeScreen(app, rootNavigationRequest = rootNavigationRequests.getValue(page),
-                                        active = pageActive, onSettings = { settings = true }, onOpenApple = ::openCatalog)
+                                        active = pageActive, backEnabled = pageInteractive, onSettings = { settings = true }, onOpenApple = ::openCatalog)
                                 }
                             }
                         }
@@ -266,7 +272,7 @@ fun AppShell(app: FantasticApp) {
                 } }
                 if (albumEntry != null && tab == Tab.Search) {
                     LibraryAlbumScreen(app, albumEntry, libraryAlbumTracks(albumEntry, librarySnapshot.items), showLibrarySources,
-                        backEnabled = !playerBackOwnership.value && catalog == null && !settings && !playerExpanded && !glassSheetState.value,
+                        backEnabled = !playerCoversPages && catalog == null && !settings && !glassSheetState.value,
                         onBack = ::closeLibrarySearchAlbum, onOpenCatalog = ::openCatalog,
                         onOpenArtist = { hit ->
                             if (tab == Tab.Search && librarySearchAlbum?.let { it.source == albumEntry.hit.source && it.id == albumEntry.hit.id } == true &&
@@ -277,10 +283,11 @@ fun AppShell(app: FantasticApp) {
                     CatalogDetails(app, hit.source, hit.kind, hit.id, hit.country ?: catalogStorefront,
                         openRequest = catalogOpenRequest,
                         modifier = Modifier.fillMaxSize().haze(haze),
-                        interactive = !playerBackOwnership.value && !playerExpanded && !settings && !glassSheetState.value,
+                        interactive = !playerCoversPages && !settings && !glassSheetState.value,
                         onClose = ::closeCatalog)
                 }
 
+                if (playerCoversPages) Spacer(Modifier.fillMaxSize().blockPageTouches())
                 PlayerSheetHost(
                     state = player,
                     player = playerConnection,
@@ -346,6 +353,14 @@ fun AppShell(app: FantasticApp) {
                         .padding(bottom = barsPadding.calculateBottomPadding() + 16.dp),
                 )
             }
+        }
+    }
+}
+
+private fun Modifier.blockPageTouches() = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
         }
     }
 }

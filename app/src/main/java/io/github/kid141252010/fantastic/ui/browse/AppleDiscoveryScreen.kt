@@ -111,7 +111,8 @@ import io.github.kid141252010.fantastic.data.appleLegacyEditorialLink
 /** Native Apple editorial catalogue through the signed-in account's device transport. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit, searchLanding: Boolean = false, modifier: Modifier = Modifier, active: Boolean = true, searchStorefront: String? = null) {
+fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationRequest: Int, onOpen: (CatalogHit) -> Unit,
+    searchLanding: Boolean = false, modifier: Modifier = Modifier, active: Boolean, interactive: Boolean, searchStorefront: String? = null) {
     val catalogStorefront = rememberAppleCatalogStorefront(app)
     val storefront = searchStorefront?.takeIf { searchLanding } ?: catalogStorefront
     val account by app.appleRuntime.state.collectAsStateWithLifecycle()
@@ -171,7 +172,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
     }
     val target = stack.lastOrNull()
 
-    BackHandler(enabled = active && (stack.isNotEmpty() || chartKind != null || area != initialArea)) {
+    BackHandler(enabled = interactive && (stack.isNotEmpty() || chartKind != null || area != initialArea)) {
         if (stack.isNotEmpty()) stack = stack.dropLast(1)
         else if (chartKind != null) {
             chartKind = null
@@ -521,7 +522,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
         if (!active) return@LaunchedEffect
         if (menuEntry != null && menuHit == null) songOptionsEntry = null
     }
-    BackHandler(enabled = active && menuEntry != null) { songOptionsEntry = null }
+    BackHandler(enabled = interactive && menuEntry != null) { songOptionsEntry = null }
     if (active && menuEntry != null && menuHit != null && menuTrack != null) {
         val dismissMenu = { songOptionsEntry = null }
         GlassSheet(menuHit.title, onDismissRequest = dismissMenu, showHeader = false) {

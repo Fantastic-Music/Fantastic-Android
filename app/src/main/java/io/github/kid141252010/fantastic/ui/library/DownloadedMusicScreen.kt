@@ -91,7 +91,8 @@ internal fun DownloadedMusicScreen(
     val records by app.downloads.entries.collectAsStateWithLifecycle()
     val currentRecords by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val downloadSelection by app.downloads.selection.collectAsStateWithLifecycle()
-    val ready = remember(records) { records.filter { it.status == DownloadStatus.Ready } }
+    val completed = remember(records) { records.filter { it.status == DownloadStatus.Ready } }
+    val ready = remember(completed) { completed.sortedByDescending { it.completedAt } }
     val tasks = remember(records) { records.filter { it.status != DownloadStatus.Ready } }
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
     val player by app.player.state.collectAsStateWithLifecycle()
@@ -150,7 +151,7 @@ internal fun DownloadedMusicScreen(
                 }
                 DownloadedPlaylist(playlist, members, allReady)
             }
-        }
+        }.sortedByDescending { it.latestDownloadAt }
     }
     var page by rememberSaveable { mutableStateOf(DownloadPage.Home.name) }
     var selectedSource by rememberSaveable { mutableStateOf("") }
@@ -553,7 +554,9 @@ private data class DownloadedPlaylist(
     val playlist: LibraryPlaylist,
     val members: List<DownloadedPlaylistMember>,
     val allReady: Boolean,
-)
+) {
+    val latestDownloadAt = members.maxOf { it.record.completedAt }
+}
 
 private fun trackFromLibraryHit(hit: CatalogHit): Track {
     val track = hit.track?.takeIf { it.source == hit.source && it.id == hit.id }

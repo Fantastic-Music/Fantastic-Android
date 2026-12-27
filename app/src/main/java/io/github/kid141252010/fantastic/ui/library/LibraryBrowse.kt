@@ -259,7 +259,7 @@ internal fun LibraryCategoryRow(title: String, icon: ImageVector, onClick: () ->
     val categoryTextPadding = if (LocalConfiguration.current.screenWidthDp >= 600) 12.dp else 10.dp
     val dividerColor = if (amPageBackground() == Color.Black) Color(0xA6545458) else Color(0x4A3C3C43)
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = amLabelColor())
+        Icon(icon, contentDescription = null, modifier = Modifier.size(40.dp).padding(6.dp), tint = amLabelColor())
         Spacer(Modifier.width(5.dp))
         Column(Modifier.weight(1f)) {
             Text(title, Modifier.padding(vertical = categoryTextPadding), color = amLabelColor(),
