@@ -36,6 +36,7 @@ import io.github.kid141252010.fantastic.data.OnlineLibrarySync
 import io.github.kid141252010.fantastic.data.LibraryDisplay
 import io.github.kid141252010.fantastic.data.writeBlocks
 import io.github.kid141252010.fantastic.lyrics.LyricsController
+import io.github.kid141252010.fantastic.lyrics.LyricsRepository
 import io.github.kid141252010.fantastic.fonts.FontRepository
 import io.github.kid141252010.fantastic.fonts.FontState
 import kotlinx.coroutines.CoroutineScope
@@ -152,11 +153,13 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
         Source.Netease -> MusicProvider.Netease !in providerAccounts.summaries.value
     }
     internal val lyricPhraseDictionary by lazy { LyricPhraseDictionary(this, prefs) }
-    private val lyricsDelegate = lazy { LyricsController(this, api, apple, netease, player, prefs) }
+    private val lyricRepository = lazy { LyricsRepository(this) }
+    private val lyricsDelegate = lazy { LyricsController(this, lyricRepository.value, player, prefs) }
     val lyrics by lyricsDelegate
 
     internal fun onAppLanguageChanged() {
-        if (lyricsDelegate.isInitialized()) lyrics.onAppLanguageChanged()
+        if (lyricsDelegate.isInitialized()) lyrics.onAppleOptionsChanged()
+        else if (lyricRepository.isInitialized()) lyricRepository.value.refreshOptions()
     }
 
     internal fun providerClient(provider: MusicProvider): ProviderAccountClient = when (provider) {
@@ -196,6 +199,7 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
             ready = true
             apple.startAccountRegionUpdates()
             serverRegions.start(prefs.baseUrl)
+            lyricRepository.value.start()
             if (started > 0) onlineLibrarySync.foregroundChanged(true)
         }
     }

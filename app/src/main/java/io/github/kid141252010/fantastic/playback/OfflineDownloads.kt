@@ -111,6 +111,11 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val json = Json { ignoreUnknownKeys = true }
     private val state = MutableStateFlow(load())
     val entries = state.asStateFlow()
+    private fun lyricTargets(entries: List<OfflineDownload>) = entries.asSequence()
+        .filter { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Ready }
+        .associateBy { it.fileId }
+    private val targets = MutableStateFlow(lyricTargets(state.value))
+    val lyricTargets = targets.asStateFlow()
     private val updates = Channel<List<OfflineDownload>>(Channel.CONFLATED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lifetimeLock = Any()
@@ -405,7 +410,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                     val current = find(job.key)
                     if (attempt?.isActive == true && current?.fileId == job.fileId &&
                         current.status == DownloadStatus.Downloading && current.percent != percent) {
-                        update(current.copy(percent = percent), durable = false)
+                        update(current.copy(percent = percent), durable = false, progressOnly = true)
                     }
                 }
             }
@@ -459,15 +464,16 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val existing = find(job.key)
         if (existing?.fileId == job.fileId && existing.status == DownloadStatus.Downloading) update(job)
     }
-    private fun update(job: OfflineDownload, durable: Boolean = true) =
-        publish(state.value.map { if (it.fileId == job.fileId) job else it }, durable)
+    private fun update(job: OfflineDownload, durable: Boolean = true, progressOnly: Boolean = false) =
+        publish(state.value.map { if (it.fileId == job.fileId) job else it }, durable, progressOnly)
 
-    private fun publish(list: List<OfflineDownload>, durable: Boolean = true) {
+    private fun publish(list: List<OfflineDownload>, durable: Boolean = true, progressOnly: Boolean = false) {
         synchronized(lifetimeLock) {
             val old = state.value
             val retained = list.asSequence().filter { it.status == DownloadStatus.Ready }.mapTo(hashSetOf()) { it.fileId }
             old.filter { it.status == DownloadStatus.Ready && it.fileId !in retained }.forEach(::retireLocked)
             state.value = list
+            if (!progressOnly) targets.value = lyricTargets(list)
             val fileIds = list.mapTo(hashSetOf()) { it.fileId }
             queuedSelections.keys.retainAll(fileIds)
             old.filter { it.fileId !in fileIds && it.status != DownloadStatus.Ready }.forEach { removed ->

@@ -26,7 +26,7 @@ internal class LyricsSourceLoader(
     private val request: suspend (String) -> ParsedLyrics?,
     private val report: (source: String, result: Int, error: Exception?) -> Unit,
     private val reportDecision: (source: String, decision: Int) -> Unit = { _, _ -> },
-    private val rank: (ParsedLyrics) -> Int = { 0 },
+    private val rank: ((String, LyricSong) -> Int)? = null,
 ) {
     suspend fun candidate(source: String): ParsedLyrics? = try {
         withTimeout(timeoutMs) {
@@ -69,7 +69,8 @@ internal class LyricsSourceLoader(
     ): ParsedLyrics? = supervisorScope {
         currentCoroutineContext().ensureActive()
         if (!isCurrent()) return@supervisorScope null
-        if (cached?.source == "1412") publishCached(cached)
+        if (cached != null) publishCached(cached)
+        var bestRank = cached?.let { rank?.invoke(it.source, it.song) } ?: Int.MAX_VALUE
         var authoritative = cached?.source == "1412"
         var best: ParsedLyrics? = null
         val results = Channel<ParsedLyrics?>(sources.size)
@@ -83,26 +84,27 @@ internal class LyricsSourceLoader(
                 if (!isCurrent()) return@supervisorScope null
                 if (resolved != null) {
                     val current = best
-                    val better = current == null || rank(resolved) < rank(current)
-                    val accepted = resolved.source == "1412" || (!authoritative && better)
+                    val nextRank = rank?.invoke(resolved.source, resolved.song) ?: 0
+                    val accepted = if (resolved.source == "1412") !authoritative || nextRank <= bestRank
+                        else !authoritative && nextRank < bestRank
                     // 1: primary accepted; 2: first backup; 3: primary locked; 4: backup already selected;
                     // 5: strictly better rank replaced the published backup.
                     reportDecision(resolved.source, when {
                         accepted && resolved.source == "1412" -> 1
-                        accepted && current == null -> 2
+                        accepted && current == null && cached == null -> 2
                         accepted -> 5
                         authoritative -> 3
                         else -> 4
                     })
                     if (accepted) {
                         best = resolved
+                        bestRank = nextRank
                         authoritative = resolved.source == "1412"
                         // Only accepted results can update the UI and disk cache.
                         publishResolved(resolved)
                     }
                 }
             }
-            if (best == null && !authoritative && cached != null) publishCached(cached)
             best
         } finally {
             jobs.forEach { it.cancel() }

@@ -426,7 +426,7 @@ fun SettingsScreen(
                                 if (!lyricsScriptError) {
                                     if (script != prefs.appleLyricsScript) {
                                         prefs.appleLyricsScript = script
-                                        lyrics.onAppleLyricsScriptChanged()
+                                        lyrics.onAppleOptionsChanged()
                                     }
                                 }
                             },

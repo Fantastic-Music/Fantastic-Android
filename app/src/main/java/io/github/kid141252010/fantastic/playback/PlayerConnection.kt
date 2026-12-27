@@ -66,6 +66,7 @@ data class PlayerState(
     val queueRevision: Long = 0L,
     internal val trackOccurrence: Int = -1,
     internal val repeatGeneration: Int = 0,
+    internal val offlineDownloadFileId: String? = null,
 ) {
     val canAddToQueueSection: Boolean get() = canEditQueue && upNext.any { it.inQueueSection }
 }
@@ -345,6 +346,7 @@ class PlayerConnection(private val context: Context) {
             queueRevision = queueRevision,
             trackOccurrence = occurrence,
             repeatGeneration = repeatGeneration,
+            offlineDownloadFileId = metadata?.extras?.getString(KEY_OFFLINE_DOWNLOAD_FILE_ID),
         )
     }
 

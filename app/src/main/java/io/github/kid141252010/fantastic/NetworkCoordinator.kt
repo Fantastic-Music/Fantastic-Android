@@ -20,6 +20,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,6 +44,8 @@ internal object NetworkCoordinator {
     private var lastVpnChange = 0L
     private var offlineAt = 0L
     val epoch get() = route.value.epoch
+    val isAvailable get() = route.value.available
+    val available = route.map { it.available }.distinctUntilChanged()
     val frequentVpn get() = SystemClock.elapsedRealtime() < vpnUntil
     val unstable get() = route.value.let { it.epoch != 0L && SystemClock.elapsedRealtime() - it.changedAt < 30_000L }
 
