@@ -26,7 +26,6 @@ internal data class CachedLyrics(
     val source: String,
     val song: LyricSong,
     val qrcPolicy: Int = 0,
-    val savedAt: Long = 0L,
     val candidateKey: String? = null,
 )
 

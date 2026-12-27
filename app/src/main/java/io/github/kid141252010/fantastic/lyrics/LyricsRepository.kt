@@ -1,6 +1,5 @@
 package io.github.kid141252010.fantastic.lyrics
 
-import android.util.LruCache
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.NetworkCoordinator
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
@@ -43,7 +42,6 @@ internal class LyricsRepository(private val app: FantasticApp) {
     private val fetcher = LyricsFetcher(app.api, app.apple, app.netease, prefs)
     private val options = MutableStateFlow(currentOptions())
     private val active = mutableMapOf<String, Lookup>()
-    private val checked = LruCache<String, Long>(128)
     val selectionState get() = downloads.selection
     val appleOptions get() = options.value
 
@@ -196,8 +194,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
             if (cached != null) {
                 if (observer != null) withContext(Dispatchers.Default) { LyricTextWrapEngine.prepare(cached.song) }
                 if (offline == null) save(cached, streaming = false)
-                val age = System.currentTimeMillis() - maxOf(cached.savedAt, checked.get(key) ?: 0L)
-                if (!online || observer == null || age in 0 until REFRESH_COOLDOWN_MS) {
+                if (!online || observer == null) {
                     publishCached(cached)
                     return
                 }
@@ -213,7 +210,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
                 rank = { source, song -> lyricFormatRank(effectiveLyricFormat(declaredLyricFormat(source), song)) },
             )
             val accept: suspend (ParsedLyrics) -> Unit = { parsed ->
-                val value = CachedLyrics(parsed.source, parsed.song, savedAt = System.currentTimeMillis(),
+                val value = CachedLyrics(parsed.source, parsed.song,
                     candidateKey = if (parsed.source.endsWith("Direct")) track.mediaId else null)
                 latest = value
                 observer?.publish(value, parsed)
@@ -221,7 +218,6 @@ internal class LyricsRepository(private val app: FantasticApp) {
             }
             if (track.source == Source.Apple) loader.loadApple(cached, ::publishCached, accept, ::current)
             else loader.loadProvider(track.source.mediaPrefix, cached, ::publishCached, accept, ::current)
-            if (current() && latest != null) checked.put(key, System.currentTimeMillis())
         }
     }
 
@@ -231,8 +227,5 @@ internal class LyricsRepository(private val app: FantasticApp) {
         "qq", "qqDirect" -> "qrc"
         "ncm", "ncmDirect" -> "yrc"
         else -> ""
-    }
-    private companion object {
-        const val REFRESH_COOLDOWN_MS = 5L * 60 * 1000
     }
 }
