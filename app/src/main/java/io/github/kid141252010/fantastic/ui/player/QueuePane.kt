@@ -95,7 +95,7 @@ internal fun QueuePane(
     modifier: Modifier = Modifier,
     contentFade: Modifier,
     onScrollToStartChanged: (Boolean) -> Unit,
-    header: @Composable () -> Unit,
+    header: (@Composable () -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(listState) {
@@ -163,7 +163,7 @@ internal fun QueuePane(
     }
 
     Column(modifier.fillMaxSize()) {
-        header()
+        header?.invoke()
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 32.dp).then(contentFade),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {

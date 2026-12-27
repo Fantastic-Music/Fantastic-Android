@@ -116,6 +116,8 @@ private class MotionBackdropBuffers {
             buffer.update(frame, source, cropPaint)
             lastFrame = frame
         }
+        // The masked strip and tint blend into this frame's own palette, not rotating album art.
+        canvas.drawColor(buffer.tintColor)
         val save = canvas.save()
         canvas.translate(0f, geometry.videoBottom - geometry.overlap + geometry.height)
         canvas.scale(1f, -1f)

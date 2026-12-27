@@ -116,6 +116,8 @@ private val TransportActionBottomMargin = 14.dp
 private val TransportDistance = 40.dp
 
 internal val LandscapeActionsHeight = TransportActionSize + TransportActionBottomMargin
+private val LandscapeActionPadding = 20.dp
+internal val LandscapeActionsWidth = TransportActionSize * 3 + LandscapeActionPadding * 2
 
 @Composable
 internal fun LandscapePlayerActions(
@@ -128,7 +130,7 @@ internal fun LandscapePlayerActions(
     val route = rememberPlatformRouteName()?.takeIf { it.isNotBlank() }
     val lyrics = selectedPane == PlayerPane.Lyrics
     val queue = selectedPane == PlayerPane.Queue
-    Box(modifier.padding(horizontal = 20.dp).padding(bottom = TransportActionBottomMargin)) {
+    Box(modifier.padding(horizontal = LandscapeActionPadding).padding(bottom = TransportActionBottomMargin)) {
         ControlTarget(stringResource(R.string.player_lyrics), Modifier.align(Alignment.CenterStart).size(TransportActionSize),
             selected = lyrics, onClick = toggleLyrics) {
             if (lyrics) {

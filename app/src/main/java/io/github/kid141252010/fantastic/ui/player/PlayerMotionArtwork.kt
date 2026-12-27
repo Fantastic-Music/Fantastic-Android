@@ -212,7 +212,8 @@ internal fun PlayerMotionArtwork(
                             it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             it.isClickable = false
                             it.visibility = if (videoVisible) View.VISIBLE else View.INVISIBLE
-                            it.videoSize = videoSize
+                            // A texture already measured at the decoded ratio needs no second crop.
+                            it.videoSize = if (fitVideo) VideoSize.UNKNOWN else videoSize
                         },
                         onRelease = {
                             if (playerView === it) {
@@ -224,9 +225,7 @@ internal fun PlayerMotionArtwork(
                 },
             ) { measurables, constraints ->
                 val size = videoSize
-                val ratio = if (fitVideo && size.width > 0 && size.height > 0) {
-                    size.width * size.pixelWidthHeightRatio / size.height
-                } else videoAspectRatio
+                val ratio = if (fitVideo) size.displayRatio() ?: videoAspectRatio else videoAspectRatio
                 val nativeHeight = (videoBaseWidthPx / ratio).roundToInt().coerceAtLeast(1)
                 val video = measurables.single().measure(Constraints.fixed(videoBaseWidthPx, nativeHeight))
                 val width = constraints.maxWidth
@@ -244,6 +243,9 @@ internal fun PlayerMotionArtwork(
         }
     }
 }
+
+private fun VideoSize.displayRatio(): Float? =
+    if (width > 0 && height > 0) width * pixelWidthHeightRatio / height else null
 
 private fun TextureView.sampleMotionFrame(): Bitmap? {
     if (width <= 0 || height <= 0) return null
@@ -300,9 +302,7 @@ private class MotionTexture(context: Context) : TextureView(context) {
     private fun updateCrop() {
         if (width == 0 || height == 0) return
         val size = videoSize
-        val ratio = if (size.width > 0 && size.height > 0) {
-            size.width * size.pixelWidthHeightRatio / size.height * height / width
-        } else 1f
+        val ratio = size.displayRatio()?.let { it * height / width } ?: 1f
         setTransform(Matrix().apply {
             setScale(maxOf(1f, ratio), maxOf(1f, 1f / ratio), width * .5f, height * .5f)
         })

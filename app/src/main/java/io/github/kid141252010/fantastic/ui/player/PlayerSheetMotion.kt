@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,7 +66,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -312,24 +317,82 @@ private fun LayoutCoordinates.artworkSlotIn(root: LayoutCoordinates?): ArtworkSl
     return ArtworkSlotBounds(this, root.size, Rect(topLeft.x, topLeft.y, right, bottom))
 }
 
-// Mask a sharp copy over the blurred video, then feather the outer edge into the sheet.
-private fun landscapeArtworkEffect(width: Float, height: Float, weight: Float): androidx.compose.ui.graphics.RenderEffect {
-    val radius = minOf(ArtworkGaussianBlur.Radius.toFloat(), minOf(width, height) / 4f) * weight
+// Keep the blurred edge opaque: it also supplies the colors behind the text column.
+private fun landscapeArtworkEffect(video: Rect, weight: Float): androidx.compose.ui.graphics.RenderEffect {
+    val radius = minOf(ArtworkGaussianBlur.Radius.toFloat(), minOf(video.width, video.height) / 4f) * weight
     fun mask(band: Float): RenderEffect {
         val colors = intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE,
             android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT)
         fun stops(length: Float) = floatArrayOf(0f, band / length, 1f - band / length, 1f)
-        val horizontal = LinearGradient(0f, 0f, width, 0f, colors, stops(width), Shader.TileMode.CLAMP)
-        val vertical = LinearGradient(0f, 0f, 0f, height, colors, stops(height), Shader.TileMode.CLAMP)
+        val horizontal = LinearGradient(video.left, 0f, video.right, 0f, colors, stops(video.width), Shader.TileMode.CLAMP)
+        val vertical = LinearGradient(0f, video.top, 0f, video.bottom, colors, stops(video.height), Shader.TileMode.CLAMP)
         return RenderEffect.createShaderEffect(ComposeShader(horizontal, vertical, PorterDuff.Mode.DST_IN))
     }
     val sharp = RenderEffect.createBlendModeEffect(
         RenderEffect.createOffsetEffect(0f, 0f), mask(radius * 2f), android.graphics.BlendMode.DST_IN,
     )
     val blurred = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-    val combined = RenderEffect.createBlendModeEffect(blurred, sharp, android.graphics.BlendMode.SRC_OVER)
-    return RenderEffect.createBlendModeEffect(combined, mask(radius), android.graphics.BlendMode.DST_IN)
+    return RenderEffect.createBlendModeEffect(blurred, sharp, android.graphics.BlendMode.SRC_OVER)
         .asComposeRenderEffect()
+}
+
+private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, extension: Float, weight: Float) = drawWithCache {
+    if (size.isEmpty()) return@drawWithCache onDrawWithContent { drawContent() }
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val y = (gapY / 2).toFloat()
+    val bottomGap = gapY - y
+    val width = size.width
+    val height = size.height
+    val side = ((width - height * videoRatio) * .5f).coerceAtLeast(0f)
+    val fieldSize = IntSize(width.toInt(), height.toInt() + gapY)
+    val field = obtainGraphicsLayer().apply {
+        renderEffect = landscapeArtworkEffect(Rect(side, y, width - side, y + height), weight)
+    }
+    // Extend each edge of the fitted 3:4 frame before blurring, including the corners in narrow windows.
+    val source = if (side > 0f) obtainGraphicsLayer() else null
+    // Only narrow windows need extra space above and below the square.
+    val frame = if (gapY > 0) obtainGraphicsLayer() else null
+    onDrawWithContent {
+        source?.record { this@onDrawWithContent.drawContent() }
+        val square = frame ?: field
+        square.record {
+            if (source == null) {
+                this@onDrawWithContent.drawContent()
+            } else {
+                drawLayer(source)
+                // Sample just inside the video, not the partially covered pixel at a fractional edge.
+                val pivot = side + 2f
+                clipRect(0f, 0f, side, height) {
+                    scale(pivot, 1f, Offset(pivot, 0f)) { drawLayer(source) }
+                }
+                clipRect(width - side, 0f, width, height) {
+                    scale(pivot, 1f, Offset(width - pivot, 0f)) { drawLayer(source) }
+                }
+            }
+        }
+        if (frame != null) {
+            field.record(size = fieldSize) {
+                translate(top = y) {
+                    drawLayer(frame)
+                    clipRect(0f, -y, width, 0f) {
+                        scale(1f, 1f + y, Offset(0f, 1f)) { drawLayer(frame) }
+                    }
+                    clipRect(0f, height, width, height + bottomGap) {
+                        scale(1f, 1f + bottomGap, Offset(0f, height - 1f)) { drawLayer(frame) }
+                    }
+                }
+            }
+        }
+        translate(top = -y) {
+            drawLayer(field)
+            // Reuse the already blurred column of this frame, without reading back the texture.
+            val pivot = if (rtl) 2f else width - 2f
+            val start = if (rtl) -extension else width
+            clipRect(start, 0f, start + extension, fieldSize.height.toFloat()) {
+                scale(1f + extension, 1f, Offset(pivot, 0f)) { drawLayer(field) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -367,6 +430,7 @@ private fun PlayerSheetArtwork(
         val target = fullTarget ?: return@LaunchedEffect
         val style = when {
             immersive -> ArtworkStyle(0f, 0f, 1f)
+            landscape -> ArtworkStyle(0f, 0f, 0f)
             pane == PlayerPane.Cover -> ArtworkStyle(1f, 0f, 0f)
             pane == PlayerPane.Lyrics -> ArtworkStyle(0f, 0f, 0f)
             else -> ArtworkStyle(0f, 1f, 0f)
@@ -398,7 +462,7 @@ private fun PlayerSheetArtwork(
     } else null
     val videoBaseWidthPx = with(LocalDensity.current) {
         val width = when {
-            landscape && immersive && fullTarget != null -> fullTarget.width.roundToInt()
+            landscape && immersive && fullTarget != null -> (fullTarget.width * videoAspectRatio).roundToInt()
             videoAspectRatio == TallArtworkAspectRatio -> hostSize.width
             else -> hostSize.width - 48.dp.roundToPx()
         }
@@ -411,9 +475,7 @@ private fun PlayerSheetArtwork(
     val artworkShape = remember(radius) { RoundedCornerShape(radius) }
     val immersiveWeight = style.immersive * artworkProgress
     val immersiveLayer = immersiveWeight > 0f
-    // The wide lyric pane handles sheet drags across the whole artwork column.
-    val wideLyrics = landscape && pane == PlayerPane.Lyrics
-    val behindContent = immersiveLayer || wideLyrics && progress > 0f
+    val behindContent = immersiveLayer || landscape && progress > 0f
     val originState = rememberUpdatedState<SheetDragOrigin?>(
         when {
             bounds == null || !chromeVisible || !unobscured -> null
@@ -424,11 +486,14 @@ private fun PlayerSheetArtwork(
         },
     )
     val artworkDragModifier = remember { createDragModifier { originState.value } }
-    val edgeBlur = if (landscape && immersiveLayer && bounds != null) {
-        remember(bounds.size, immersiveWeight) {
-            landscapeArtworkEffect(bounds.width, bounds.height, immersiveWeight)
-        }
-    } else null
+    val motionEdges = if (landscape && immersiveLayer && immersive && fullTarget != null) {
+        Modifier.landscapeMotionEdges(
+            videoAspectRatio,
+            ((hostSize.height - fullTarget.height) * immersiveWeight).roundToInt().coerceAtLeast(0),
+            (hostSize.width - fullTarget.width) * immersiveWeight,
+            immersiveWeight,
+        )
+    } else Modifier
     val artworkFade = if (immersiveLayer && !landscape) Modifier.drawWithCache {
         val mask = Brush.verticalGradient(
             colors = listOf(Color.White, Color.White.copy(alpha = 1f - immersiveWeight)),
@@ -451,14 +516,14 @@ private fun PlayerSheetArtwork(
     } else Modifier
     val left = bounds?.left?.roundToInt() ?: 0
     val top = bounds?.top?.roundToInt() ?: 0
-    val showMotion = bounds != null && artworkProgress > 0f && (pane == PlayerPane.Cover || wideLyrics)
+    val showMotion = bounds != null && artworkProgress > 0f && (landscape || pane == PlayerPane.Cover)
     val staticCover = !immersiveLayer && !(showMotion && variant != null)
     val preserveOutline = staticCover && transparent
     val click = when {
         bounds == null || !chromeVisible || !unobscured -> Modifier.clearAndSetSemantics {}
         progress == 0f -> Modifier.semantics { contentDescription = AppText.get(R.string.player_open_now_playing) }
             .clickable(role = Role.Button, onClick = onOpen)
-        wideLyrics -> Modifier.clearAndSetSemantics {}
+        landscape -> Modifier.clearAndSetSemantics {}
         pane != PlayerPane.Cover -> Modifier.semantics { contentDescription = AppText.get(R.string.player_album_artwork) }
             .clickable(role = Role.Button, onClick = onCover)
         else -> Modifier
@@ -479,16 +544,15 @@ private fun PlayerSheetArtwork(
                     videoBaseWidthPx = videoBaseWidthPx,
                     fitVideo = landscape,
                     playing = showMotion && unobscured,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                    modifier = Modifier.fillMaxSize().then(motionEdges).graphicsLayer {
                         shape = artworkShape
                         clip = !preserveOutline
                         shadowElevation = if (preserveOutline) 0f else elevation.toPx()
-                        renderEffect = edgeBlur
                         compositingStrategy = if (immersiveLayer) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                     }.then(artworkFade),
                     staticArtwork = {
                         PlayerArtwork(artwork, Modifier.fillMaxSize(),
-                            stroke = !preserveOutline && artworkProgress == 1f && pane != PlayerPane.Cover && !wideLyrics,
+                            stroke = !preserveOutline && artworkProgress == 1f && pane != PlayerPane.Cover && !landscape,
                             immersive = showMotion && !landscape && videoAspectRatio < 1f)
                     },
                     showMotion = showMotion,
@@ -590,7 +654,7 @@ internal fun PlayerSheetHost(
             }
         }
     }
-    val wideLyrics = landscape && pane == PlayerPane.Lyrics
+    val motionPane = landscape || pane == PlayerPane.Cover
     val collapsedTopPx = (sheetHeightPx - bottomPeekPx).coerceAtLeast(0f)
     val hiddenTopPx = sheetHeightPx.toFloat()
     val frame = PlayerSheetFrame(
@@ -643,8 +707,8 @@ internal fun PlayerSheetHost(
             apple.motionDiagnostics.record("surface pane=$paneName")
         }
     }
-    LaunchedEffect(track, apple, pane, wideLyrics) {
-        if ((pane == PlayerPane.Cover || wideLyrics) && track?.source == Source.Apple && !motionArtworkLoaded) {
+    LaunchedEffect(track, apple, motionPane) {
+        if (motionPane && track?.source == Source.Apple && !motionArtworkLoaded) {
             try {
                 val artwork = apple.playerMotionArtwork(track)
                 ensureActive()
@@ -667,10 +731,10 @@ internal fun PlayerSheetHost(
     val square = motionArtwork?.square?.takeUnless { it.hlsMasterUrl in failedMotionUrls }
     val selectedTall = tall != null && (if (landscape) square == null else tallWindow)
     val variant = if (selectedTall) tall else square
-    val videoAspectRatio = if (selectedTall) TallArtworkAspectRatio else 1f
-    val immersiveLandscape = landscape && pane != PlayerPane.Queue && variant != null
-    val immersiveCover = !landscape && pane == PlayerPane.Cover && selectedTall
     val selectedUrl = variant?.hlsMasterUrl
+    val videoAspectRatio = if (selectedTall) TallArtworkAspectRatio else 1f
+    val immersiveLandscape = landscape && variant != null
+    val immersiveCover = !landscape && pane == PlayerPane.Cover && selectedTall
     val motionFrame = remember(track, apple, selectedUrl) { mutableStateOf<Bitmap?>(null) }
     val onMotionFrame = remember(motionFrame) {
         { sample: Bitmap? ->
@@ -1094,23 +1158,27 @@ internal fun PlayerSheetHost(
 
     val fullVisible = frame.progress > 0f
     val tallTarget = if (immersiveCover) tallSlot.rectIn(hostSize) else null
+    // Measure from the screen edge; only the static image and text respect the cutout.
+    val rtl = direction == LayoutDirection.Rtl
+    val startInset = if (rtl) insetPixels.right else insetPixels.left
+    val artworkSide = if (landscape) {
+        val actionsWidth = with(density) { LandscapeActionsWidth.roundToPx() }
+        minOf(sheetHeightPx, startInset + safeWidth - minOf(actionsWidth, safeWidth / 2))
+    } else 0
     val artworkTarget = when {
         immersiveCover -> tallTarget
         immersiveLandscape -> {
-            // Fit the complete video in the artwork half, without extending under the lyrics.
-            val columnWidth = safeWidth * .5f
-            val centerX = if (direction == LayoutDirection.Ltr) insetPixels.left + columnWidth * .5f
-                else sheetWidthPx - insetPixels.right - columnWidth * .5f
-            val height = minOf(sheetHeightPx.toFloat(), columnWidth / videoAspectRatio)
-            val width = height * videoAspectRatio
-            val top = (sheetHeightPx - height) * .5f
-            Rect(centerX - width * .5f, top, centerX + width * .5f, top + height)
+            val left = if (rtl) sheetWidthPx - artworkSide else 0
+            val top = (sheetHeightPx - artworkSide) / 2
+            Rect(left.toFloat(), top.toFloat(), (left + artworkSide).toFloat(), (top + artworkSide).toFloat())
         }
+        landscape -> paneSlots[PlayerPane.Cover].rectIn(hostSize)
         else -> paneSlots[pane].rectIn(hostSize)
     }
-    val motionBackdropBottom = tallTarget?.bottom?.takeIf {
-        frame.progress == 1f && artworkUnobscured && state.playWhenReady
-    }
+    val motionBackdropBottom = if (!landscape && pane == PlayerPane.Cover && variant != null &&
+        frame.progress == 1f && artworkUnobscured) artworkTarget?.bottom else null
+    // Only the transition to/from a valid sample changes composition, not every sampled frame.
+    val hasMotionFrame by remember(motionFrame) { derivedStateOf { motionFrame.value != null } }
     val sheetModifier = remember {
         Modifier.fillMaxSize().graphicsLayer {
             val current = renderFrame.value
@@ -1135,18 +1203,19 @@ internal fun PlayerSheetHost(
                 drawRect(Color.Black, alpha = renderFrame.value.progress)
                 drawContent()
             }) {
-                AppleArtworkBackdrop(
-                    playerArtworkUri,
-                    Modifier.fillMaxSize().then(contentFade),
-                    motionEnabled = fullVisible,
-                    prewarmedArtwork = prewarmedArtwork,
-                )
-                if (motionBackdropBottom != null) {
+                if (motionBackdropBottom != null && hasMotionFrame) {
                     PlayerMotionBackdrop(
                         frame = motionFrame,
                         videoBottomPx = motionBackdropBottom,
-                        barrierMarginPx = with(density) { 150.dp.toPx() },
+                        barrierMarginPx = minOf(motionBackdropBottom, with(density) { 150.dp.toPx() }),
                         modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (!immersiveLandscape || frame.progress < 1f) {
+                    AppleArtworkBackdrop(
+                        playerArtworkUri,
+                        Modifier.fillMaxSize().then(contentFade),
+                        motionEnabled = fullVisible && !(motionPane && variant != null),
+                        prewarmedArtwork = prewarmedArtwork,
                     )
                 }
             }
@@ -1154,13 +1223,16 @@ internal fun PlayerSheetHost(
                 sheetModifier.zIndex(3f).onGloballyPositioned { sheetCoordinates = it }
                     .then(if (fullVisible) Modifier else Modifier.clearAndSetSemantics {}),
             ) {
-                if (wideLyrics) {
+                if (landscape) {
                     Box(Modifier.fillMaxSize().then(contentFade).drawWithCache {
                         val shade = Color.Black.copy(alpha = .45f)
-                        val scrim = if (direction == LayoutDirection.Ltr) {
-                            Brush.horizontalGradient(listOf(Color.Transparent, shade), size.width * .35f, size.width * .55f)
+                        val split = artworkSide.toFloat()
+                        val start = split - size.width * .15f
+                        val end = split + size.width * .05f
+                        val scrim = if (!rtl) {
+                            Brush.horizontalGradient(listOf(Color.Transparent, shade), start, end)
                         } else {
-                            Brush.horizontalGradient(listOf(shade, Color.Transparent), size.width * .45f, size.width * .65f)
+                            Brush.horizontalGradient(listOf(shade, Color.Transparent), size.width - end, size.width - start)
                         }
                         onDrawBehind { drawRect(scrim) }
                     })
@@ -1190,6 +1262,7 @@ internal fun PlayerSheetHost(
                     library = library,
                     fullVisible = fullVisible,
                     landscape = landscape,
+                    artworkColumnPx = (artworkSide - startInset).coerceAtLeast(0),
                     contentFade = contentFade,
                     sheetDragModifier = fullDragModifier,
                     sheetNestedScroll = sheetNestedScroll,
