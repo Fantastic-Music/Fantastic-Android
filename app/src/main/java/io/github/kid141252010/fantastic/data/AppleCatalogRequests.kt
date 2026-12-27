@@ -8,6 +8,23 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 /** Pure endpoint policy shared by live requests and the route matrix regression. */
 internal object AppleCatalogRequests {
     private const val INVALID_PATH = "Invalid Apple catalog request"
+    private val motionAlbumPath = Regex("/v1/catalog/[a-z]{2}/albums/[0-9]+")
+    private val motionAlbumBase = "https://amp-api.music.apple.com".toHttpUrl().newBuilder()
+        .addQueryParameter("extend", "editorialVideo")
+        .addQueryParameter("fields[albums]", "name,editorialVideo")
+        .addQueryParameter("platform", "web")
+        .build()
+
+    // Only the dedicated artwork lookup uses Web AMP; album details and pagination stay public.
+    fun motionAlbumUrl(path: String): HttpUrl {
+        require(motionAlbumPath.matches(path)) { INVALID_PATH }
+        return motionAlbumBase.newBuilder().encodedPath(path).build()
+    }
+
+    fun isMotionAlbumUrl(url: HttpUrl): Boolean = url.host == motionAlbumBase.host && url.isHttps &&
+        url.port == 443 && url.username.isEmpty() && url.password.isEmpty() && url.fragment == null &&
+        motionAlbumPath.matches(url.encodedPath) && url.encodedQuery == motionAlbumBase.encodedQuery
+
     fun requestUrl(path: String, params: Map<String, String> = emptyMap(), language: String? = null): HttpUrl {
         val parsed = APPLE_CATALOG_BASE.resolve(path) ?: throw IllegalArgumentException(INVALID_PATH)
         require(parsed.scheme == "https" && parsed.host in setOf("api.music.apple.com", appleCatalogHost(parsed.encodedPath)) &&

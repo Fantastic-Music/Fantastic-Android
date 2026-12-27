@@ -348,17 +348,18 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
         val header = official("music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
             buildJsonObject { put("SingerMid", singerMid) }).objectAt("data")
         val info = header["Info"] as? JsonObject ?: header
-        val detail = info.objectAt("Singer")
+        val detail = info["Singer"] as? JsonObject ?: header.objectAt("Singer")
         val base = info["BaseInfo"] as? JsonObject ?: detail
         val returned = detail.text("SingerMid").ifBlank { detail.text("singerMid") }.ifBlank { detail.text("singer_mid") }
             .ifBlank { base.text("SingerMid") }.ifBlank { base.text("Mid") }
         if (returned != singerMid) throw IOException(BackendText.qqResponseInvalid)
-        val name = base.text("Name").ifBlank { detail.text("name") }.ifBlank { detail.text("singerName") }
+        val name = base.text("Name").ifBlank { detail.text("Name") }
+            .ifBlank { detail.text("name") }.ifBlank { detail.text("singerName") }
             .ifBlank { detail.requiredText("SingerName") }
         return buildJsonObject {
             put("artist", buildJsonObject {
                 put("mid", returned); put("name", name)
-                put("avatar", publicArtwork(base.text("Avatar").ifBlank { detail.text("SingerPic") }))
+                put("avatar", publicArtwork(base.text("Avatar")).ifBlank { publicArtwork(detail.text("SingerPic")) })
                 put("cover", publicArtwork(base.text("BackgroundImage")))
                 put("briefDesc", detail.text("Desc")); put("description", detail.text("Desc"))
                 put("transNames", JsonArray(emptyList()))
@@ -374,6 +375,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
             val response = official("musichall.song_list_server", "GetSingerSongList",
                 buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
                 .objectAt("data")
+            response.requireSinger(singerMid)
             val rows = response.arrayAt("songList")
             val total = response.totalAt("totalNum")
             if (rows.isEmpty() && start < total) throw IOException(BackendText.qqResponseInvalid)
@@ -392,6 +394,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
             val response = official("music.musichallAlbum.AlbumListServer", "GetAlbumList",
                 buildJsonObject { put("singerMid", singerMid); put("order", 5); put("number", count); put("begin", start) })
                 .objectAt("data")
+            response.requireSinger(singerMid)
             val rows = response.arrayAt("albumList")
             val total = response.totalAt("total")
             if (rows.isEmpty() && start < total) throw IOException(BackendText.qqResponseInvalid)
@@ -411,6 +414,10 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
                 put("more", start.toLong() + rows.size < total)
             }
         }, fallback = { root -> root.apply { arrayAt("albums"); booleanAt("more") } })
+    }
+
+    private fun JsonObject.requireSinger(expected: String) {
+        if ("singerMid" in this && text("singerMid") != expected) throw IOException(BackendText.qqResponseInvalid)
     }
 
     suspend fun playlist(id: String, limit: Int = 100, offset: Int = 0, route: CatalogRoute = CatalogRoute()): JsonObject {
@@ -491,10 +498,10 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     }
 
     private fun artistCredit(value: JsonObject) = buildJsonObject {
-        val artistMid = value.text("mid")
+        val artistMid = value.text("mid").takeIf(::validMid).orEmpty()
         put("mid", artistMid)
         put("name", value.text("name").ifEmpty { value.text("title") })
-        put("avatar", "https://y.gtimg.cn/music/photo_new/T001R300x300M000$artistMid.jpg")
+        if (artistMid.isNotEmpty()) put("avatar", "https://y.gtimg.cn/music/photo_new/T001R300x300M000$artistMid.jpg")
     }
 
     private fun songSummary(value: JsonObject) = buildJsonObject {

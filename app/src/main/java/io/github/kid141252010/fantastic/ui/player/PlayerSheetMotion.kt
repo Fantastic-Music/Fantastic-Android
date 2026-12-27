@@ -567,6 +567,7 @@ internal fun PlayerSheetHost(
             try {
                 val artwork = apple.playerMotionArtwork(track)
                 ensureActive()
+                failedMotionUrls = emptySet()
                 motionArtwork = artwork
                 motionArtworkLoaded = true
             } catch (cancel: CancellationException) {
@@ -605,6 +606,8 @@ internal fun PlayerSheetHost(
             if (track == currentTrack && apple === currentApple && url == selectedUrl && url == currentUrl &&
                 url !in failedMotionUrls) {
                 failedMotionUrls = failedMotionUrls + url
+                motionArtworkLoaded = false
+                scope.launch { apple.discardMotionArtwork(url) }
             }
         }
     }

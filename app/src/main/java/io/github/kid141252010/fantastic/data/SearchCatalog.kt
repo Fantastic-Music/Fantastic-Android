@@ -159,7 +159,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             }
             Source.Netease -> netease.suggest(query).let { result ->
                 result.songs.map { song ->
-                    val track = Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "", null, 0L)
+                    val track = Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "",
+                        song.cover.ifBlank { null }, 0L)
                     Suggestion(track.title, hit = trackHit(track))
                 } +
                     result.artists.map { Suggestion(it.name, hit = CatalogHit(source, "artist", it.mid, it.name, artwork = it.avatar)) } +

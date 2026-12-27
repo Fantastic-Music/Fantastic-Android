@@ -381,6 +381,7 @@ private data class DetailPage(
     val notice: String? = null,
     val country: String? = null,
     val artistArtwork: AppleArtistArtwork? = null,
+    val artistProfilePending: Boolean = false,
 )
 private class DetailUnavailable(message: String) : IOException(message)
 
@@ -425,13 +426,21 @@ private fun DetailBody(
     val selectedStorefront = io.github.kid141252010.fantastic.ui.rememberAppleCatalogStorefront(app)
     val attemptedArtists = remember(repository) { mutableSetOf<DetailTarget>() }
     LaunchedEffect(repository, retry) {
-        if (page != null) return@LaunchedEffect
+        if (page?.artistProfilePending == false) return@LaunchedEffect
         error = null
         attemptedArtists.clear()
         try {
-            val loadedPage = repository.load()
-            ensureActive()
-            if (sourceIdentityCurrent()) page = loadedPage
+            if (page == null) {
+                val loadedPage = repository.load()
+                ensureActive()
+                if (!sourceIdentityCurrent()) return@LaunchedEffect
+                page = loadedPage
+            }
+            if (page?.artistProfilePending == true) {
+                val profile = repository.artistProfile()
+                ensureActive()
+                if (sourceIdentityCurrent()) page = page?.let { profile.copy(sections = it.sections) }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -440,7 +449,7 @@ private fun DetailBody(
     }
     val loaded = page
     DisposableEffect(target, loaded, onMoreActionChange) {
-        onMoreActionChange(loaded?.let { model -> {
+        onMoreActionChange(loaded?.takeUnless { it.artistProfilePending }?.let { model -> {
             moreSection = null
             moreIndex = -1
             moreEntry = DetailEntry(target, model.title, model.subtitle, model.artwork, model.song)
@@ -741,6 +750,16 @@ private fun DetailBody(
                             actionLabel = stringResource(R.string.catalog_download),
                             actionReady = collectionActionReady,
                         )
+                    }
+                } else if (loaded.artistProfilePending) {
+                    val message = error
+                    if (message == null) {
+                        Box(Modifier.fillMaxWidth().padding(Dimens.Page), Alignment.Center) { CircularProgressIndicator() }
+                    } else {
+                        Column(Modifier.padding(horizontal = Dimens.Page)) {
+                            Text(message, color = MaterialTheme.colorScheme.error)
+                            TextButton(enabled = interactive, onClick = { retry++ }) { Text(stringResource(R.string.catalog_reload)) }
+                        }
                     }
                 } else if (artistPage) {
                     ArtistDetailHero(
@@ -1653,23 +1672,11 @@ private class DetailRepository(private val app: FantasticApp, private val target
                     }
                 })
         }
-        "artist" -> {
-            val result = artist()
-            val artist = result.artist
-            if (artist.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_artist))
-            DetailPage(artist.name, artist.transNames.joinToString(" / "), artwork(artist.avatar.ifBlank { artist.cover }),
-                listOf(artist.briefDesc, artist.description).filter { it.isNotBlank() }.distinct()
-                    .joinToString("\n\n").let { detailPlainText(JsonPrimitive(it)) },
-                buildList {
-                    if (artist.musicSize > 0) add(AppText.get(R.string.catalog_kind_song) to artist.musicSize.toString())
-                    if (artist.albumSize > 0) add(AppText.get(R.string.catalog_kind_album) to artist.albumSize.toString())
-                }, sections = listOf(
-                    DetailSection("songs", AppText.get(R.string.catalog_section_tracks), emptyList(),
-                        DetailCursor.Adapter("songs", 0, 50, total = artist.musicSize.takeIf { it > 0 })),
-                    DetailSection("albums", AppText.get(R.string.catalog_section_albums), emptyList(),
-                        DetailCursor.Adapter("albums", 0, 30, total = artist.albumSize.takeIf { it > 0 })),
-                ))
-        }
+        // Profile, songs and albums are independent requests. Keep each cursor on its own route.
+        "artist" -> DetailPage("", artistProfilePending = true, sections = listOf(
+            DetailSection("songs", AppText.get(R.string.catalog_section_tracks), emptyList(), DetailCursor.Adapter("songs", 0, 50)),
+            DetailSection("albums", AppText.get(R.string.catalog_section_albums), emptyList(), DetailCursor.Adapter("albums", 0, 30)),
+        ))
         "playlist" -> {
             val result = playlist(0, 100)
             val playlist = result.playlist
@@ -1739,8 +1746,22 @@ private class DetailRepository(private val app: FantasticApp, private val target
         }.also { requireCurrent() }
     }
 
-    private suspend fun artist(): NeteaseArtistPage = if (target.source == Source.Netease) app.netease.artist(target.id)
-        else json.decodeFromJsonElement(app.qq.artistInfo(target.id, route = adapterRoute("artist:${target.id}")))
+    suspend fun artistProfile(): DetailPage = providerRequest(chain = 4, source = target.source.ordinal + 1) {
+        requireCurrent()
+        val result = if (target.source == Source.Netease) app.netease.artist(target.id)
+            else json.decodeFromJsonElement<NeteaseArtistPage>(app.qq.artistInfo(target.id, route = adapterRoute("artist:${target.id}")))
+        requireCurrent()
+        val artist = result.artist
+        if (artist.mid != target.id) throw DetailUnavailable(AppText.get(R.string.catalog_wrong_artist))
+        DetailPage(artist.name, artist.transNames.joinToString(" / "), artwork(artist.avatar.ifBlank { artist.cover }),
+            listOf(artist.briefDesc, artist.description).filter { it.isNotBlank() }.distinct()
+                .joinToString("\n\n").let { detailPlainText(JsonPrimitive(it)) },
+            buildList {
+                if (artist.musicSize > 0) add(AppText.get(R.string.catalog_kind_song) to artist.musicSize.toString())
+                if (artist.albumSize > 0) add(AppText.get(R.string.catalog_kind_album) to artist.albumSize.toString())
+            })
+    }
+
     private suspend fun artistSongs(offset: Int, limit: Int): NeteaseSongPage = if (target.source == Source.Netease)
         app.netease.artistSongs(target.id, limit, offset, adapterRoute("songs")) else json.decodeFromJsonElement(
             app.qq.artistSongs(target.id, limit, offset, route = adapterRoute("songs")))

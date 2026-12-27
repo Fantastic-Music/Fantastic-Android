@@ -286,7 +286,8 @@ class LyricsController(
                 "apple" -> apple.songTtml(id, options, storefront = country ?: prefs.storefront)
                 "ncm" -> {
                     val lyricId = if (matchingTrack == null) id else matchLyrics(matchingTrack,
-                        netease.search("${matchingTrack.title} ${matchingTrack.artist}").songs.asSequence().map { it.toTrack() })?.id
+                        netease.search("${matchingTrack.title} ${matchingTrack.artist}", resolveMissingCovers = false)
+                            .songs.asSequence().map { it.toTrack() })?.id
                     lyricId?.let { Json.encodeToString(NeteaseLyrics.serializer(), netease.lyrics(it)) }
                 }
                 "qq" -> {

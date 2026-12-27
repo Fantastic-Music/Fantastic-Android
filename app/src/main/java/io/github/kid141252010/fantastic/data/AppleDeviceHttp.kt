@@ -64,13 +64,14 @@ private fun requiresAppleAccountToken(path: String): Boolean =
 /** Catalogue credentials and their web origin are constructed in one place. */
 internal fun appleCatalogRequest(url: HttpUrl, developerToken: String, musicUserToken: String? = null): Request.Builder {
     val token = appleTransportToken(developerToken) ?: throw AppleCatalogTokenMissingException()
-    require(url.host == appleCatalogHost(url.encodedPath) &&
+    val motion = AppleCatalogRequests.isMotionAlbumUrl(url)
+    require(motion || (url.host == appleCatalogHost(url.encodedPath) &&
         if (appleCatalogWebEndpoint(url.encodedPath)) url.queryParameterValues("platform") == listOf("web")
-        else "platform" !in url.queryParameterNames) { BackendText.appleCatalogPathInvalid }
+        else "platform" !in url.queryParameterNames)) { BackendText.appleCatalogPathInvalid }
     return Request.Builder().url(url)
         .header("Authorization", "Bearer $token")
         .header("Origin", "https://music.apple.com")
-        .header("Referer", "https://music.apple.com/us/browse")
+        .header("Referer", if (motion) "https://music.apple.com/" else "https://music.apple.com/us/browse")
         .header("Accept", "application/json")
         .header("User-Agent", if (url.encodedPath.startsWith("/v1/me/")) "Music/5.7 Android/10" else
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")

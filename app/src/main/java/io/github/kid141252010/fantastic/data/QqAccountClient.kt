@@ -1223,7 +1223,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 if (!songMid(id)) rejectManagement()
                 val data = libraryRequest(account, "music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader",
                     buildJsonObject { put("SingerMid", id) })
-                val artist = data["Singer"] as? JsonObject ?: throw protocolError()
+                val artist = (data["Info"] as? JsonObject)?.get("Singer") as? JsonObject
+                    ?: data["Singer"] as? JsonObject ?: throw protocolError()
                 val mid = artist.text("SingerMid").ifEmpty { artist.text("singerMid") }.ifEmpty { artist.text("singer_mid") }
                 if (mid != id) identityMismatch()
                 val followed = favoriteFlag(account, kind, mid)
@@ -1838,13 +1839,20 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
 
     /** Public metadata never needs account credentials in the body. */
     internal fun catalogRequest(module: String, method: String, param: JsonObject): Request {
+        val singerHeader = module == "music.UnifiedHomepage.UnifiedHomepageSrv" && method == "GetHomepageHeader"
         val body = buildJsonObject {
-            // Public catalog methods use QQ Music's web read contract. The mobile comm tuple returns
-            // HTTP 200 but business code 104403 for anonymous album requests.
-            put("comm", buildJsonObject { put("ct", 19); put("cv", 1873); put("uin", "0") })
+            // The profile service uses the music client contract, not the web album contract.
+            put("comm", buildJsonObject {
+                if (singerHeader) {
+                    put("ct", 11); put("cv", 13020508); put("v", 13020508); put("tmeAppID", "qqmusic")
+                    put("format", "json"); put("inCharset", "utf-8"); put("outCharset", "utf-8")
+                } else {
+                    put("ct", 19); put("cv", 1873); put("uin", "0")
+                }
+            })
             put("req_0", buildJsonObject { put("module", module); put("method", method); put("param", param) })
         }
-        return musicuPost(body, mobile = true).build()
+        return musicuPost(body, mobile = !singerHeader).build()
     }
 
     /** Read-only catalog requests never need the WeChat refresh credentials. */

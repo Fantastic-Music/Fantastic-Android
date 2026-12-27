@@ -162,6 +162,7 @@ internal class ApplePublicCatalogClient {
     }
 
     private fun requireCatalogUrl(url: HttpUrl): HttpUrl {
+        if (AppleCatalogRequests.isMotionAlbumUrl(url)) return url
         val safe = try {
             AppleCatalogRequests.requestUrl(url.toString())
         } catch (error: IllegalArgumentException) {

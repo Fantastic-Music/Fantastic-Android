@@ -76,6 +76,9 @@ fun NeteaseSong.toTrack() = Track(
     artistId = artists.firstOrNull()?.mid.orEmpty(),
     albumId = albumMid,
     artistArtworkTemplate = artists.firstOrNull()?.avatar?.ifBlank { null },
+    albumArtist = albumArtist,
+    discNumber = discNumber.coerceAtLeast(0),
+    trackNumber = trackNumber.coerceAtLeast(0),
 )
 
 // ---- QQ：/qq/search ----

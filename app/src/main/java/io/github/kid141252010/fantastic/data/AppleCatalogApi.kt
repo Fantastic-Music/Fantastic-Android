@@ -537,7 +537,7 @@ class AppleCatalogApi internal constructor(
 
     suspend fun playerMotionArtwork(track: Track): AppleMotionArtwork? {
         if (track.source != Source.Apple) return null
-        val storefront = track.country.normalizedAppleCountry() ?: prefs.storefront
+        val songCountry = track.country.normalizedAppleCountry() ?: catalogStorefront()
         val knownAlbumId = track.albumId.takeIf(String::isMotionCatalogId)
         motionDiagnostics.record("lookup start album_known=${knownAlbumId != null} scope=public")
         val songKey = if (knownAlbumId == null) {
@@ -545,20 +545,25 @@ class AppleCatalogApi internal constructor(
                 motionDiagnostics.record("lookup unavailable reason=invalid_song_id")
                 return null
             }
-            val key = motionArtworkKey(APPLE_PUBLIC_MOTION_NAMESPACE, storefront, "song", track.id)
+            val key = motionArtworkKey(APPLE_PUBLIC_MOTION_NAMESPACE, songCountry, "song", track.id)
             readMotionArtwork(key)?.let { cached ->
                 motionDiagnostics.record("lookup result=cache scope=song tall=${cached.tall != null} square=${cached.square != null}")
                 return cached
             }
             key
         } else null
-        val albumId = knownAlbumId ?: run {
-            val song = entity(Entity.Song, track.id, storefront)
-            song.relationships["albums"]?.data?.firstOrNull { it.id.isMotionCatalogId() }?.id
-        } ?: run {
+        val relation = if (knownAlbumId == null) {
+            val song = request("${catalog(songCountry)}/songs/${track.id}", mapOf("include" to "albums"))
+                .data.firstOrNull { it.type == "songs" && it.id == track.id }
+                ?: throw IOException(BackendText.appleCatalogResourceNotFound)
+            song.relationships["albums"]?.data?.firstOrNull { it.type == "albums" && it.id.isMotionCatalogId() }
+        } else null
+        val albumId = knownAlbumId ?: relation?.id ?: run {
             motionDiagnostics.record("lookup unavailable reason=album_id_missing")
             return null
         }
+        val storefront = if (relation != null) relation.catalogCountry(songCountry) ?: songCountry
+            else track.albumCountry.normalizedAppleCountry() ?: songCountry
         val albumKey = motionArtworkKey(APPLE_PUBLIC_MOTION_NAMESPACE, storefront, "album", albumId)
         val cachedAlbum = readMotionArtwork(albumKey)
         if (cachedAlbum != null && songKey == null) {
@@ -567,7 +572,9 @@ class AppleCatalogApi internal constructor(
         }
 
         val artwork = cachedAlbum ?: run {
-            val album = entity(Entity.Album, albumId, storefront)
+            val url = AppleCatalogRequests.motionAlbumUrl("${catalog(storefront)}/albums/$albumId")
+            val album = requestPublic(url).data.firstOrNull { it.type == "albums" && it.id == albumId }
+                ?: throw IOException(BackendText.appleCatalogResourceNotFound)
             val editorial = album.attributes["editorialVideo"] as? JsonObject ?: run {
                 motionDiagnostics.record("lookup empty reason=editorial_video_missing")
                 return null
@@ -581,7 +588,11 @@ class AppleCatalogApi internal constructor(
             AppleMotionArtwork(tall, square)
         }
         motionDiagnostics.record("lookup result=available source=${if (cachedAlbum == null) "api" else "cache"} tall=${artwork.tall != null} square=${artwork.square != null}")
-        saveMotionArtwork(albumKey, songKey, artwork)
+        updateMotionArtwork { entries ->
+            entries.putRecentMotionArtwork(albumKey, artwork)
+            if (songKey != null) entries.putRecentMotionArtwork(songKey, artwork)
+            true
+        }
         return artwork
     }
 
@@ -589,16 +600,18 @@ class AppleCatalogApi internal constructor(
         motionArtworkMutex.withLock { motionArtworkEntries()[key] }
     }
 
-    private suspend fun saveMotionArtwork(
-        albumKey: String,
-        songKey: String?,
-        artwork: AppleMotionArtwork,
+    // One playlist can be indexed by both song and album. Never pin a failed URL across launches.
+    internal suspend fun discardMotionArtwork(url: String) = updateMotionArtwork { entries ->
+        entries.values.removeAll { it.tall?.hlsMasterUrl == url || it.square?.hlsMasterUrl == url }
+    }
+
+    private suspend fun updateMotionArtwork(
+        update: (LinkedHashMap<String, AppleMotionArtwork>) -> Boolean,
     ) = withContext(Dispatchers.IO) {
         motionArtworkMutex.withLock {
             ensureActive()
             val entries = motionArtworkEntries()
-            entries.putRecentMotionArtwork(albumKey, artwork)
-            if (songKey != null) entries.putRecentMotionArtwork(songKey, artwork)
+            if (!update(entries)) return@withLock
             try {
                 val stream = motionArtworkFile.startWrite()
                 try {
@@ -615,7 +628,7 @@ class AppleCatalogApi internal constructor(
         }
     }
 
-    // Both callers hold the index mutex on IO.
+    // All callers hold the index mutex on IO.
     private fun motionArtworkEntries(): LinkedHashMap<String, AppleMotionArtwork> {
         loadedMotionArtwork?.let { return it }
         val entries = LinkedHashMap<String, AppleMotionArtwork>()

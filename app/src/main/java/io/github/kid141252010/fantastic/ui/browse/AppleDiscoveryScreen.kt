@@ -469,7 +469,7 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                             return@launch
                                         }
                                         try {
-                                            val response = app.apple.page(cursor, params = TRACK_PAGE_PARAMS)
+                                            val response = app.apple.page(cursor, params = pageModel.nextParams)
                                             currentCoroutineContext().ensureActive()
                                             if (!active || app.apple.originCacheKey() != appleSourceIdentity || app.apple.accountRegionKey() != accountScope) return@launch
                                             val chart = pageModel.nextChartKind
@@ -477,11 +477,15 @@ fun AppleDiscoveryScreen(app: FantasticApp, radio: Boolean, rootNavigationReques
                                             val more = page?.data ?: response.data
                                             val first = pageModel.sections.firstOrNull()
                                             val next = page?.next ?: response.next
+                                            if (next == cursor) error(AppText.get(R.string.catalog_repeated_page))
                                             if (first == null) model = pageModel.copy(next = next, country = response.requestStorefront ?: pageModel.country)
                                             else {
                                                 val appended = (first.entries + more.mapIndexed { index, resource ->
                                                     resource.toEntry(index + first.entries.size, response.requestStorefront ?: pageModel.country)
                                                 }).distinctBy { it.key }
+                                                if (!next.isNullOrBlank() && appended.size == first.entries.size) {
+                                                    error(AppText.get(R.string.catalog_page_no_progress))
+                                                }
                                                 model = pageModel.copy(
                                                     sections = pageModel.sections.toMutableList().also { sections ->
                                                         sections[0] = first.copy(entries = appended)
@@ -963,6 +967,7 @@ private data class DiscoveryModel(
     val nextChartKind: String? = null,
     val genres: List<DiscoveryGenre> = emptyList(),
     val country: String? = null,
+    val nextParams: Map<String, String> = emptyMap(),
 )
 private data class DiscoveryGenre(val id: String, val name: String)
 
@@ -992,6 +997,7 @@ private suspend fun loadDiscovery(
                         entries = page.data.mapIndexed { index, resource -> resource.toEntry(index + 1, country) },
                         country = country,
                     )), next = page.next, nextChartKind = chartKind, genres = genres, country = country,
+                    nextParams = TRACK_PAGE_PARAMS,
                 )
             }
         }
@@ -1081,7 +1087,7 @@ private suspend fun loadEditorialTarget(api: AppleCatalogApi, storefront: String
             DiscoveryModel(listOf(DiscoverySection(
                 "room-${target.id}", target.title.ifBlank { room.attributes.text("title").ifBlank { room.attributes.text("name") } },
                 contents?.data.orEmpty().mapIndexed { index, resource -> resource.toEntry(index + 1, country) },
-            )), contents?.next, country = country)
+            )), contents?.next, country = country, nextParams = TRACK_PAGE_PARAMS)
         }
         "multi-room" -> {
             val response = api.editorial(AppleCatalogApi.Editorial.MultiRoom, target.id, storefront)

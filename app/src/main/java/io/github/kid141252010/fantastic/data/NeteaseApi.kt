@@ -4,6 +4,7 @@ import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -57,11 +58,12 @@ class NeteaseApi internal constructor(
         limit: Int = 30,
         offset: Int = 0,
         route: CatalogRoute = CatalogRoute(),
+        resolveMissingCovers: Boolean = true,
     ): NeteaseSearchResult {
         val context = catalogContext()
         val (pageLimit, pageOffset) = page(limit, offset)
         return catalogFallback(context, "/ncm/search?q=${enc(query)}&kind=${kind.wireValue}&limit=$pageLimit&offset=$pageOffset", route,
-            direct = { directSearch(query, kind, pageLimit, pageOffset, context) },
+            direct = { directSearch(query, kind, pageLimit, pageOffset, context, resolveMissingCovers) },
             decode = { root ->
                 val (rowsKey, idKey) = when (kind) {
                     NeteaseSearchKind.Song -> "songs" to "id"
@@ -83,6 +85,7 @@ class NeteaseApi internal constructor(
         pageLimit: Int,
         pageOffset: Int,
         context: CatalogContext,
+        resolveMissingCovers: Boolean,
     ): NeteaseSearchResult {
         val type = when (kind) {
             NeteaseSearchKind.Song -> 1
@@ -103,7 +106,10 @@ class NeteaseApi internal constructor(
         val selectedRows = catalogRows(result, rowsKey, allowMissing = count == 0L)
         if (selectedRows.isEmpty() && count > pageOffset) throw IOException(BackendText.neteaseResponseInvalid)
         return when (kind) {
-            NeteaseSearchKind.Song -> NeteaseSearchResult(songs = selectedRows.map { it.catalogSong() }, total = count)
+            NeteaseSearchKind.Song -> NeteaseSearchResult(
+                songs = if (resolveMissingCovers) searchSongs(context, selectedRows) else selectedRows.map { it.catalogSong() },
+                total = count,
+            )
             NeteaseSearchKind.Album -> NeteaseSearchResult(albums = selectedRows.map { it.catalogAlbum() }, total = count)
             NeteaseSearchKind.Artist -> NeteaseSearchResult(artists = selectedRows.map { it.catalogArtist() }, total = count)
             NeteaseSearchKind.Playlist -> NeteaseSearchResult(playlists = selectedRows.map { row ->
@@ -131,8 +137,10 @@ class NeteaseApi internal constructor(
             NeteaseArtistCredit(it.text("name"), it.text("id"), it.artwork("picUrl"))
         } }
     }
+    private fun JsonObject.songAlbum(): JsonObject? = get("al") as? JsonObject ?: get("album") as? JsonObject
+
     private fun JsonObject.catalogSong(): NeteaseSong {
-        val album = (get("al") ?: get("album")) as? JsonObject
+        val album = songAlbum()
         return NeteaseSong(
             id = text("id"), name = text("name"), artists = credits(),
             album = album?.text("name").orEmpty(), albumMid = album?.text("id")?.takeUnless { it == "0" }.orEmpty(),
@@ -141,6 +149,28 @@ class NeteaseApi internal constructor(
             mv = text("mv").ifBlank { text("mvid") }.takeUnless { it == "0" }.orEmpty(), subtitle = catalogSubtitle(),
         )
     }
+
+    // Web search frequently supplies album.picId without a URL. Resolve only missing images,
+    // by song ID, without replacing ranked rows or requiring a complete playlist-style response.
+    private suspend fun searchSongs(context: CatalogContext, rows: List<JsonObject>): List<NeteaseSong> {
+        val songs = rows.mapTo(ArrayList(rows.size)) { it.catalogSong() }
+        if (songs.none { it.cover.isBlank() }) return songs
+        val missing = songs.asSequence().filter { it.cover.isBlank() }.map { it.id }.toSet()
+        val details = try {
+            withTimeoutOrNull(2500L) { songDetails(context, missing, requireAll = false) }
+        } catch (_: IOException) {
+            null
+        } ?: return songs
+        songs.forEachIndexed { index, song ->
+            val album = details[song.id]?.songAlbum()
+            if (song.cover.isNotBlank() || album == null ||
+                song.albumMid.isNotBlank() && album.text("id") != song.albumMid) return@forEachIndexed
+            val cover = album.artwork("picUrl")
+            if (cover.isNotBlank()) songs[index] = song.copy(cover = cover)
+        }
+        return songs
+    }
+
     private fun JsonObject.catalogAlbum() = NeteaseAlbumSummary(text("id"), text("name"), artwork("picUrl"),
         number("publishTime"), number("size"), credits(), subtitle = catalogSubtitle())
     private fun JsonObject.catalogArtist() = NeteaseArtistSummary(text("id"), text("name"), artwork("picUrl").ifBlank { artwork("img1v1Url") },
@@ -161,10 +191,12 @@ class NeteaseApi internal constructor(
             if (result.isNotEmpty() && listOf("songs", "artists", "albums", "order", "playlists").none { it in result }) {
                 throw IOException(BackendText.neteaseResponseInvalid)
             }
+            val songRows = catalogRows(result, "songs", allowMissing = true)
             NeteaseSuggestions(
-                songs = catalogRows(result, "songs", allowMissing = true).map { row ->
-                    NeteaseSuggestSong(row.text("id"), row.text("relname").ifBlank { row.text("name") },
-                        row.credits().joinToString(" / ") { it.name }, row.catalogSubtitle())
+                songs = searchSongs(context, songRows).mapIndexed { index, song ->
+                    val row = songRows[index]
+                    NeteaseSuggestSong(song.id, row.text("relname").ifBlank { song.name },
+                        song.artists.joinToString(" / ") { it.name }, song.subtitle, song.cover)
                 },
                 artists = catalogRows(result, "artists", allowMissing = true).map { it.catalogArtist() },
                 albums = catalogRows(result, "albums", allowMissing = true).map { row ->
@@ -195,7 +227,7 @@ class NeteaseApi internal constructor(
     suspend fun song(id: String): NeteaseSongInfo {
         val context = catalogContext()
         return catalogFallback(context, "/ncm/song/${validId(id)}", direct = {
-            val row = songDetails(context, listOf(id)).getValue(id)
+            val row = songDetails(context, setOf(id)).getValue(id)
             NeteaseSongInfo(row.catalogSong(), row["meta"])
         }, decode = { root ->
             if (root.text("id") != id || root.text("name").isBlank()) throw IOException(BackendText.neteaseSongResponseInvalid)
@@ -302,15 +334,18 @@ class NeteaseApi internal constructor(
         })
     }
 
-    private suspend fun songDetails(context: CatalogContext, ids: List<String>): Map<String, JsonObject> {
-        val requested = ids.toSet()
+    private suspend fun songDetails(
+        context: CatalogContext, requested: Set<String>, requireAll: Boolean = true,
+    ): Map<String, JsonObject> {
         val params = buildJsonObject {
             put("c", JsonArray(requested.map { id -> buildJsonObject { put("id", id.toLong()) } }).toString())
         }
         val root = directRead(context, "/api/v3/song/detail", params)
         val rows = catalogRows(root, "songs")
         val songs = rows.associateBy { it.text("id") }
-        if (songs.size != rows.size || songs.keys != requested) throw IOException(BackendText.neteaseSongResponseInvalid)
+        if (songs.size != rows.size || !requested.containsAll(songs.keys) || requireAll && songs.size != requested.size) {
+            throw IOException(BackendText.neteaseSongResponseInvalid)
+        }
         return songs
     }
 
@@ -343,7 +378,7 @@ class NeteaseApi internal constructor(
             if (cursor.header?.id != id || start > ids.size) throw IOException(BackendText.neteaseResponseInvalid)
             val slice = ids.subList(start, minOf(start + size, ids.size))
             val songs = if (slice.isEmpty()) emptyList() else {
-                val details = songDetails(context, slice)
+                val details = songDetails(context, slice.toSet())
                 slice.map { details.getValue(it).catalogSong() }
             }
             NeteasePlaylistPage(cursor.header, songs, start + songs.size < ids.size)
@@ -669,7 +704,9 @@ data class NeteaseSearchResult(
 )
 
 @Serializable
-data class NeteaseSuggestSong(val mid: String = "", val name: String = "", val artist: String = "", val subtitle: String = "")
+data class NeteaseSuggestSong(
+    val mid: String = "", val name: String = "", val artist: String = "", val subtitle: String = "", val cover: String = "",
+)
 
 @Serializable
 data class NeteaseSuggestAlbum(
