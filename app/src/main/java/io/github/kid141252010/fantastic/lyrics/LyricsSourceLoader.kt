@@ -17,9 +17,39 @@ internal data class ParsedLyrics(
     val chars: Int,
 )
 
+// 同一份 QQ 正文重新解析后允许补全旧缓存；不以音译换掉译文、已有注音或其他来源。
+private fun ParsedLyrics.improvesQrc(cached: CachedLyrics): Boolean {
+    if (source != cached.source || (source != "qqDirect" && source != "qq") || song.timing != "Word" ||
+        cached.song.timing != song.timing || song.lines.size != cached.song.lines.size) return false
+    var improved = false
+    fun compatible(old: LyricVoice, fresh: LyricVoice): Boolean {
+        if (old === fresh) return true
+        if (old.text != fresh.text || old.translation != fresh.translation || old.agentName != fresh.agentName ||
+            old.tokens.size != fresh.tokens.size) return false
+        if (old.pronunciation.isNotBlank() && fresh.pronunciation.isBlank() &&
+            fresh.tokens.none { it.pronunciation.isNotBlank() }) return false
+        if (old.pronunciation.isBlank() && fresh.pronunciation.isNotBlank()) improved = true
+        for (i in old.tokens.indices) {
+            val a = old.tokens[i]
+            val b = fresh.tokens[i]
+            if (a.begin != b.begin || a.end != b.end || a.text != b.text || a.ruby != b.ruby) return false
+            if (a.pronunciation.isNotBlank() && a.pronunciation != b.pronunciation) return false
+            if (a.pronunciation.isBlank() && b.pronunciation.isNotBlank()) improved = true
+        }
+        return true
+    }
+    for (i in song.lines.indices) {
+        val old = cached.song.lines[i]
+        val fresh = song.lines[i]
+        if (old.begin != fresh.begin || old.end != fresh.end ||
+            !compatible(old.main, fresh.main) || !compatible(old.background, fresh.background)) return false
+    }
+    return improved
+}
+
 /**
  * Isolates parallel sources and serializes publication: the first backup wins until 1412 arrives,
- * and a strictly better-ranked backup may replace the published one.
+ * a better-ranked backup or more complete readings for the same cached QRC may replace it.
  */
 internal class LyricsSourceLoader(
     private val timeoutMs: Long,
@@ -86,9 +116,10 @@ internal class LyricsSourceLoader(
                     val current = best
                     val nextRank = rank?.invoke(resolved.source, resolved.song) ?: 0
                     val accepted = if (resolved.source == "1412") !authoritative || nextRank <= bestRank
-                        else !authoritative && nextRank < bestRank
+                        else !authoritative && (nextRank < bestRank || (nextRank == bestRank && current == null &&
+                            cached != null && resolved.improvesQrc(cached)))
                     // 1: primary accepted; 2: first backup; 3: primary locked; 4: backup already selected;
-                    // 5: strictly better rank replaced the published backup.
+                    // 5: better format or more complete QRC readings replaced the published backup.
                     reportDecision(resolved.source, when {
                         accepted && resolved.source == "1412" -> 1
                         accepted && current == null && cached == null -> 2

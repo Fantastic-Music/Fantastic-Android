@@ -311,7 +311,7 @@ private fun jsRound(value: Double): Long {
     return if (value - lower >= 0.5) lower.toLong() + 1 else lower.toLong()
 }
 
-private suspend fun alignSources(sources: List<Source>, groups: List<Group>): List<Match> {
+private suspend fun alignSources(sources: List<Source>, groups: List<Group>, readings: Boolean): List<Match> {
     if (sources.isEmpty() || groups.isEmpty()) return emptyList()
     val context = currentCoroutineContext()
     val projections = ArrayList<Projection>(52)
@@ -359,9 +359,99 @@ private suspend fun alignSources(sources: List<Source>, groups: List<Group>): Li
     val best = evaluated.minWithOrNull(compareByDescending<Evaluation> { it.count }.thenBy { it.residual }
         .thenBy { abs(it.projection.scale - 1) }.thenBy { abs(it.projection.offset) }
         .thenBy { it.projection.scale }.thenBy { it.projection.offset })
-        ?: return projectMatches(sources, groups, identity).filter { it.residual <= 20 }
-    return if (evaluated.any { it.count == best.count && it.residual == best.residual && it.signature != best.signature }) emptyList()
-    else best.matches
+    if (best != null && evaluated.any { candidate ->
+            candidate.count == best.count && candidate.residual == best.residual && candidate.signature != best.signature
+        }) return emptyList()
+    val matches = best?.matches ?: projectMatches(sources, groups, identity).filter { it.residual <= 20 }
+    if (!readings || !sources.first().hasDuration || matches.size == sources.size) return matches
+    return fillReadingGaps(sources, groups, matches, best?.projection ?: identity)
+}
+
+// QRC 的原文填充和标点都占词槽。不能把括号伴唱的标点当成主唱音节。
+private fun sameReadingSlots(tokens: List<ParsedToken>, readings: List<ParsedToken>): Boolean {
+    if (tokens.isEmpty() || tokens.size != readings.size) return false
+    return tokens.indices.all { i ->
+        val base = tokens[i].text
+        val reading = readings[i].text
+        !base.isLyricBlank() && !reading.isLyricBlank() &&
+            base.isLyricPunctuationOnly() == reading.isLyricPunctuationOnly()
+    }
+}
+
+private fun String.startsWithParenthesis(): Boolean = startsWith('(') || startsWith('（')
+
+private fun Source.fitsReading(target: Target): Boolean {
+    val voice = target.voice
+    val wrapped = text.startsWithParenthesis() && finalLyricParenthesisGroup(text)?.first == 0
+    val backing = target.background || (voice.text.startsWithParenthesis() && finalLyricParenthesisGroup(voice.text)?.first == 0)
+    if (wrapped != backing) return false
+    val words = if (target.background) unwrapBackingTokens(tokens).filterNot { it.text.isLyricBlank() } else tokens
+    if (words.size > 1 && sameReadingSlots(voice.tokens, words)) return true
+
+    // 同一句在两版中可能有不同的合词。只用空格核对汉字数，不按音译字符串长度猜。
+    val reading = if (target.background) unwrapBackingText(text) else text
+    if (' ' !in reading) return false
+    var han = 0
+    var offset = 0
+    while (offset < voice.text.length) {
+        val cp = voice.text.codePointAt(offset)
+        offset += Character.charCount(cp)
+        if (!Character.isLetterOrDigit(cp)) continue
+        if (Character.UnicodeScript.of(cp) != Character.UnicodeScript.HAN) return false
+        han++
+    }
+    return han == 1 + reading.count { it == ' ' }
+}
+
+/** 精确匹配固定不动。两锚点之间从两端顺序试配，只接受最早和最晚都指向同一条的结果。 */
+private suspend fun fillReadingGaps(
+    sources: List<Source>, groups: List<Group>, anchors: List<Match>, projection: Projection,
+): List<Match> {
+    val context = currentCoroutineContext()
+    val result = ArrayList<Match>(sources.size)
+    var firstSource = 0
+    var firstGroup = 0
+    for (index in 0..anchors.size) {
+        val anchor = anchors.getOrNull(index)
+        val untilSource = anchor?.sourceIndex ?: sources.size
+        val untilGroup = anchor?.groupIndex ?: groups.size
+        if (firstSource < untilSource && firstGroup < untilGroup) {
+            fun find(group: Int, candidates: IntProgression): Int {
+                context.ensureActive()
+                val target = groups[group].members.singleOrNull() ?: return -1
+                if (target.end <= target.begin || target.voice.tokens.isEmpty()) return -1
+                for (i in candidates) {
+                    val source = sources[i]
+                    if (source.end <= source.begin || source.begin * projection.scale + projection.offset >= target.end ||
+                        source.end * projection.scale + projection.offset <= target.begin) continue
+                    if (source.fitsReading(target)) return i
+                }
+                return -1
+            }
+            val earliest = IntArray(untilGroup - firstGroup)
+            var next = firstSource
+            for (group in firstGroup until untilGroup) {
+                val i = find(group, next until untilSource)
+                earliest[group - firstGroup] = i
+                if (i >= 0) next = i + 1
+            }
+            var last = untilSource - 1
+            for (group in untilGroup - 1 downTo firstGroup) {
+                val i = find(group, last downTo firstSource)
+                if (i < 0) continue
+                last = i - 1
+                if (i == earliest[group - firstGroup]) {
+                    val target = groups[group].members.single()
+                    val projected = sources[i].begin * projection.scale + projection.offset
+                    result.add(Match(i, group, target, abs(target.begin - projected)))
+                }
+            }
+        }
+        if (anchor != null) result.add(anchor)
+        firstSource = untilSource + 1
+        firstGroup = untilGroup + 1
+    }
+    return result
 }
 
 private class ReadingProjection(val sourceBegin: Long, val targetBegin: Long, val scale: Double?) {
@@ -448,7 +538,8 @@ internal fun pairQrcReadings(tokens: List<ParsedToken>, readings: List<ParsedTok
             if (pronunciation == token.pronunciation) token else token.copy(pronunciation = pronunciation)
         }
     }
-    return null
+    if (!sameReadingSlots(tokens, readings)) return null
+    return tokens.mapIndexed { index, token -> token.copy(pronunciation = readings[index].tokenText()) }
 }
 
 private class ReadingSpan(var begin: Long, var end: Long, val reading: StringBuilder = StringBuilder())
@@ -465,7 +556,7 @@ private suspend fun applyCategory(raw: String?, groups: List<Group>, translation
             target.voice.qrcReadingClock = null
         }
     }
-    for (match in alignSources(sources, groups)) {
+    for (match in alignSources(sources, groups, readings = !translation)) {
         val target = match.member
         val source = sources[match.sourceIndex]
         val value = if (target.background) unwrapBackingText(source.text) else source.text

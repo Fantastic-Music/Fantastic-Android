@@ -293,7 +293,7 @@ private fun pairReadings(tokens: List<ParsedToken>, readings: List<ParsedToken>)
 private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean): LyricVoice {
     val normalized = normalizeContainerTokens(tokens, rightAligned)
     val readings = normalizeContainerTokens(pronunciationTokens, rightAligned)
-    if (readings.isEmpty()) return LyricVoice(
+    if (readings.isEmpty() && qrcReadingClock == null) return LyricVoice(
         text = text,
         tokens = normalized.toLyricTokens(language),
         translation = translation,
@@ -310,11 +310,16 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
         val clock = qrcReadingClock
         if (clock == null) pairReadings(normalized, readings) else pairQrcReadings(normalized, readings, clock)
     } else null
+    val base = (paired ?: normalized).toLyricTokens(language)
+    val lineReading = if (paired == null) plainReading.ifEmpty { timedReading } else ""
+    val spaced = if (wordTimed && qrcReadingClock != null && ' ' in lineReading) {
+        LyricSpanFragments.pairHanSyllables(base, lineReading, language, rightAligned)
+    } else null
     return LyricVoice(
         text = text,
-        tokens = (paired ?: normalized).toLyricTokens(language),
+        tokens = spaced ?: base,
         translation = translation,
-        pronunciation = if (paired == null) plainReading.ifEmpty { timedReading } else "",
+        pronunciation = if (spaced == null) lineReading else "",
         pronunciationLanguage = pronunciationLanguage,
         agentName = agentName,
     )

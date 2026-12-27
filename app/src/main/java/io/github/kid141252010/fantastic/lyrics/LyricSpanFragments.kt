@@ -70,6 +70,12 @@ internal object LyricSpanFragments {
         if (reading.none { it.isWhitespace() } || tokens.none {
                 mergedLanguage(it.text, it.language.ifEmpty { fallbackLanguage }) == SpanLanguage.ZH
             }) return null
+        return pairHanSyllables(tokens, reading, fallbackLanguage, right)
+    }
+
+    fun pairHanSyllables(
+        tokens: List<LyricToken>, reading: String, fallbackLanguage: String, right: Boolean,
+    ): List<LyricToken>? {
         val ends = IntArray(tokens.size)
         var cursor = 0
         for ((index, token) in tokens.withIndex()) {
