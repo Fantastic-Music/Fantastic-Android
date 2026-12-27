@@ -131,6 +131,3 @@ data class QqSong(
     )
 }
 
-@Serializable
-data class QqSearch(val songs: List<QqSong> = emptyList())
-

@@ -1,5 +1,8 @@
 package io.github.kid141252010.fantastic.lyrics
 import io.github.kid141252010.fantastic.data.BackendText
+import io.github.kid141252010.fantastic.data.Source
+import io.github.kid141252010.fantastic.data.Track
+import io.github.kid141252010.fantastic.playback.mediaId
 
 import android.content.Context
 import android.util.AtomicFile
@@ -27,6 +30,17 @@ internal data class CachedLyrics(
     val candidateKey: String? = null,
 )
 
+// 旧版直连缓存可能是按歌名搜到的另一份录音；仅接受能核对原平台 ID 的结果。
+private fun CachedLyrics.matches(track: Track): Boolean = when (source) {
+    "1412" -> true
+    "apple", "AMLL" -> track.source == Source.Apple
+    "qq" -> track.source == Source.QQ
+    "ncm" -> track.source == Source.Netease
+    "qqDirect" -> track.source == Source.QQ && candidateKey == track.mediaId
+    "ncmDirect" -> track.source == Source.Netease && candidateKey == track.mediaId
+    else -> false
+}
+
 /** Stores the complete parsed song, including the timing and annotation data used by the renderer. */
 internal class LyricsCache(context: Context, private val retained: (String) -> Boolean) {
     private val offline = File(context.noBackupFilesDir, "offline-lyrics")
@@ -37,7 +51,7 @@ internal class LyricsCache(context: Context, private val retained: (String) -> B
     }
 
     private fun file(fileId: String, key: String) =
-        AtomicFile(File(File(offline, fileId), key.encodeUtf8().sha256().hex()))
+        AtomicFile(File(File(offline, fileId), "id-" + key.encodeUtf8().sha256().hex()))
 
     // The startup pass only checks presence; validate and repair the document on playback.
     suspend fun hasDownload(key: String, fileId: String): Boolean = withContext(Dispatchers.IO) {
@@ -54,14 +68,21 @@ internal class LyricsCache(context: Context, private val retained: (String) -> B
         }
     }
 
-    suspend fun find(key: String, fileId: String? = null): CachedLyrics? = withContext(Dispatchers.IO) {
+    suspend fun find(key: String, track: Track, fileId: String? = null): CachedLyrics? = withContext(Dispatchers.IO) {
         if (fileId != null) {
             val saved = files.withLock {
-                val entry = file(fileId, key)
+                // 只在首次读取旧下载时校验并迁移，之后启动补词仍只需检查文件长度。
+                val target = file(fileId, key)
+                val entry = if (target.baseFile.exists()) target else AtomicFile(
+                    File(target.baseFile.parentFile, target.baseFile.name.removePrefix("id-")),
+                )
                 try {
                     entry.openRead().use { input ->
                         if (input.channel.size() !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
-                        json.decodeFromString<CachedLyrics>(input.readBytes().decodeToString()).takeIf { it.valid }
+                        json.decodeFromString<CachedLyrics>(input.readBytes().decodeToString())
+                            .takeIf { it.valid && it.matches(track) }
+                    }?.also {
+                        if (entry !== target) entry.baseFile.renameTo(target.baseFile)
                     }
                 } catch (_: FileNotFoundException) {
                     null
@@ -80,7 +101,7 @@ internal class LyricsCache(context: Context, private val retained: (String) -> B
                 if (size !in 1L..MAX_DOCUMENT_BYTES) throw IOException(BackendText.lyricsCacheLengthInvalid)
                 disk.fileSystem.read(it.data) { json.decodeFromString<CachedLyrics>(readUtf8(size)) }
             }
-            if (cached.valid) return@withContext cached
+            if (cached.valid && cached.matches(track)) return@withContext cached
             disk.remove(key)
         } catch (error: Exception) {
             if (error !is IOException && error !is IllegalArgumentException) throw error

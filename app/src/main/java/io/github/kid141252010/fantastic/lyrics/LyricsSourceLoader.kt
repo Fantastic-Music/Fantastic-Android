@@ -49,7 +49,7 @@ internal class LyricsSourceLoader(
         publishCached: (CachedLyrics) -> Unit,
         publishResolved: suspend (ParsedLyrics) -> Unit,
         isCurrent: () -> Boolean = { true },
-    ): ParsedLyrics? = loadSources(listOf("1412", "community", "qq", "ncm", "apple"),
+    ): ParsedLyrics? = loadSources(listOf("1412", "community", "apple"),
         cached, publishCached, publishResolved, isCurrent)
 
     suspend fun loadProvider(

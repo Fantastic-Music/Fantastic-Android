@@ -278,10 +278,6 @@
     <string name="backend_apple_template_identity_mismatch">The server decryption template does not match the requested song</string>
     <string name="backend_apple_template_runtime_unavailable">The local decryption component is unavailable</string>
     <string name="backend_apple_template_rejected">The server rejected the decryption parameter request (code %1$d)</string>
-    <string name="backend_lyric_direct_selected">stage=direct platform=%1$s candidates=%2$d hit=%3$s format=%4$s score=%5$d rank=%6$d durationDelta=%7$dms</string>
-    <string name="backend_lyric_direct_rejected">stage=direct result=below-threshold candidates=%1$d</string>
     <string name="backend_lyric_direct_failed">stage=direct platform=%1$s stage=%2$s failure=%3$s</string>
     <string name="backend_lyric_direct_failed_other">stage=direct platform=%1$s stage=%2$s failure=other</string>
-    <string name="backend_lyric_manual_hit">stage=manual selection=%1$s/%2$s hit=true</string>
-    <string name="backend_lyric_manual_fallback">stage=manual invalid, falling back to automatic</string>
 </resources>

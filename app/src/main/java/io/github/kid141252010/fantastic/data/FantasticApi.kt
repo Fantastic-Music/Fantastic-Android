@@ -5,7 +5,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -18,12 +17,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private val LYRICS_LIBRARY_BASE = "https://api-lb.1412520.xyz/".toHttpUrl()
 
-internal data class QqLyricsDocument(val mid: String, val endpoint: HttpUrl, val payload: String)
+internal data class QqLyricsDocument(val endpoint: HttpUrl, val payload: String)
 /** Fantastic catalogue/provider endpoints and the independent 1412 lyrics library. */
 class FantasticApi(private val prefs: Prefs) {
     val client: OkHttpClient = OkHttpClient.Builder()
@@ -46,19 +44,11 @@ class FantasticApi(private val prefs: Prefs) {
 
     fun url(path: String) = prefs.baseUrl + path
 
-    private suspend fun <T> get(path: String, de: DeserializationStrategy<T>): T =
-        json.decodeFromString(de, client.responseText(Request.Builder().url(url(path)).build()).ifBlank {
-            throw IOException(BackendText.responseEmpty)
-        })
-
-    suspend fun qqSearch(query: String): List<Track> =
-        get("/qq/search?type=song&q=${enc(query)}", QqSearch.serializer()).songs.map { it.toTrack() }
-
     /** QQ 歌词候选（QRC / LRC 等，均已转成 TTML），保留原始请求地址供注释补充请求使用。 */
     internal suspend fun qqLyrics(mid: String): QqLyricsDocument {
         val request = Request.Builder().url(url("/qq/song/$mid/lyrics")).build()
         val payload = client.responseText(request).ifBlank { throw IOException(BackendText.lyricsResponseEmpty) }
-        return QqLyricsDocument(mid, request.url, payload)
+        return QqLyricsDocument(request.url, payload)
     }
 
     /** API-LB returns raw TTML in data.lyrics; language selection happens in the parser. */
@@ -180,6 +170,4 @@ class FantasticApi(private val prefs: Prefs) {
         requireCurrent()
         return payload.ifBlank { throw IOException(BackendText.responseEmpty) }
     }
-
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 }

@@ -220,16 +220,10 @@ internal object BackendText {
         AppText.get(R.string.backend_lyric_diagnostic, songId, status, event)
     val lyricStageRequest get() = AppText.get(R.string.backend_lyric_stage_request)
     val lyricStageParse get() = AppText.get(R.string.backend_lyric_stage_parse)
-    fun lyricDirectSelected(platform: String, candidates: Int, hit: String, format: String, score: Int, rank: Int, deltaMs: Long) =
-        AppText.get(R.string.backend_lyric_direct_selected, platform, candidates, hit, format, score, rank, deltaMs)
-    fun lyricDirectRejected(candidates: Int) = AppText.get(R.string.backend_lyric_direct_rejected, candidates)
     fun lyricDirectFailed(platform: String, stage: String, kind: String) =
         AppText.get(R.string.backend_lyric_direct_failed, platform, stage, kind)
     fun lyricDirectFailedOther(platform: String, stage: String) =
         AppText.get(R.string.backend_lyric_direct_failed_other, platform, stage)
-    fun lyricManualHit(platform: String, platformId: String) =
-        AppText.get(R.string.backend_lyric_manual_hit, platform, platformId)
-    val lyricManualFallback get() = AppText.get(R.string.backend_lyric_manual_fallback)
     val appleSongIdInvalid get() = AppText.get(R.string.backend_apple_song_id_invalid)
     val appleLyricsTagsInvalid get() = AppText.get(R.string.backend_apple_lyrics_tags_invalid)
     val appleCatalogPathInvalid get() = AppText.get(R.string.backend_apple_catalog_path_invalid)

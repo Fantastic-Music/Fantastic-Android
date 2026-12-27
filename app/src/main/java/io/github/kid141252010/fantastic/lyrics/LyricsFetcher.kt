@@ -8,12 +8,9 @@ import io.github.kid141252010.fantastic.data.NeteaseApi
 import io.github.kid141252010.fantastic.data.NeteaseLyrics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqLyricsDocument
+import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
-import io.github.kid141252010.fantastic.data.toTrack
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -21,8 +18,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import java.text.Normalizer
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
@@ -46,74 +41,8 @@ internal class LyricsFetcher(
             .retryOnConnectionFailure(false).build()
     }
     private val qqClient = QqLyricClient(directClient)
-    fun directBackup(diagnostic: (String) -> Unit) = DirectLyricBackup(
-        qqClient,
-        NeteaseLyricClient(neteaseDirectClient, netease.mobileUserAgent, netease::requestCookieHeader),
-        diagnostic,
-    )
-
-    private class LyricRequest(
-        val result: Result<String?>,
-        val startedAt: Long,
-        val finishedAt: Long,
-        val qq: QqLyricsDocument? = null,
-        val source: String,
-    )
-    private suspend fun requestLyrics(
-        source: String,
-        id: String,
-        options: AppleLyricsOptions,
-        matchingTrack: Track? = null,
-        country: String? = null,
-        kind: String = "apple",
-    ): LyricRequest {
-        val startedAt = SystemClock.elapsedRealtime()
-        var qq: QqLyricsDocument? = null
-        var resolvedSource = source
-        val result: Result<String?> = try {
-            Result.success(when (source) {
-                "community" -> {
-                    resolvedSource = "AMLL"
-                    apple.communitySongTtml(id)
-                }
-                "1412" -> when (kind) {
-                    "qq" -> api.qqLyricsLibrary(id)
-                    "ncm" -> api.ncmLyricsLibrary(id)
-                    else -> api.appleLyrics(id, options.language, options.script)
-                }
-                "apple" -> apple.songTtml(id, options, storefront = country ?: prefs.storefront)
-                "ncm" -> {
-                    val lyricId = if (matchingTrack == null) id else matchLyrics(matchingTrack,
-                        netease.search("${matchingTrack.title} ${matchingTrack.artist}", resolveMissingCovers = false)
-                            .songs.asSequence().map { it.toTrack() })?.id
-                    lyricId?.let { Json.encodeToString(NeteaseLyrics.serializer(), netease.lyrics(it)) }
-                }
-                "qq" -> {
-                    val lyricId = if (matchingTrack == null) id else matchLyrics(matchingTrack,
-                        api.qqSearch("${matchingTrack.title} ${matchingTrack.artist}").asSequence())?.id
-                    lyricId?.let { api.qqLyrics(it).also { document -> qq = document }.payload }
-                }
-                else -> null
-            })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-        return LyricRequest(result, startedAt, SystemClock.elapsedRealtime(), qq, resolvedSource)
-    }
-
-    /** Provider IDs are not interchangeable; ambiguous recordings cannot supply Apple lyrics. */
-    private fun matchLyrics(seed: Track, candidates: Sequence<Track>): Track? {
-        fun normalized(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
-        val title = normalized(seed.title)
-        val artist = normalized(seed.artist)
-        val album = normalized(seed.album)
-        if (title.isEmpty() || artist.isEmpty()) return null
-        return candidates.filter {
-            normalized(it.title) == title && normalized(it.artist) == artist &&
-                (album.isEmpty() || normalized(it.album) == album)
-        }.distinctBy { it.id }.singleOrNull()
+    private val ncmClient = lazy {
+        NeteaseLyricClient(neteaseDirectClient, netease.mobileUserAgent, netease::requestCookieHeader)
     }
 
     suspend fun requestCandidate(
@@ -121,32 +50,45 @@ internal class LyricsFetcher(
         track: Track,
         options: AppleLyricsOptions,
         country: String?,
-        direct: DirectLyricBackup,
-        onDirect: (DirectLyricResolution?) -> Unit,
+        diagnostic: (String) -> Unit,
     ): ParsedLyrics? {
-        val kind = track.source.mediaPrefix
-        if (isDirectSlot(source, kind)) {
-            val resolution = direct.resolve(track)
-            onDirect(resolution)
-            if (resolution != null) return resolution.parsed
+        val id = track.id
+        var startTs: Long? = null
+        if (source == track.source.mediaPrefix && track.source != Source.Apple) {
+            val direct = DirectLyricBackup(qqClient, ncmClient, diagnostic)
+            val parsed = direct.fetchLyric(track)
+            diagnostic(if (parsed != null) "decision=6" else "decision=7")
+            if (parsed != null) return parsed
+            startTs = direct.qqStartTs
         }
-        val response = requestLyrics(source, track.id, options, track.takeIf { kind == "apple" }, country, kind)
-        val payload = response.result.getOrThrow()?.takeUnless { it.isBlank() } ?: return null
+
+        val requested = SystemClock.elapsedRealtime()
+        var qq: QqLyricsDocument? = null
+        val payload = when (source) {
+            "1412" -> when (track.source) {
+                Source.Apple -> api.appleLyrics(id, options.language, options.script)
+                Source.QQ -> api.qqLyricsLibrary(id)
+                Source.Netease -> api.ncmLyricsLibrary(id)
+            }
+            "community" -> if (track.source == Source.Apple) apple.communitySongTtml(id) else null
+            track.source.mediaPrefix -> when (track.source) {
+                Source.Apple -> apple.songTtml(id, options, storefront = country ?: prefs.storefront)
+                Source.QQ -> api.qqLyrics(id).also { qq = it }.payload
+                Source.Netease -> Json.encodeToString(NeteaseLyrics.serializer(), netease.lyrics(id))
+            }
+            else -> null
+        }?.takeIf(String::isNotBlank) ?: return null
         val started = SystemClock.elapsedRealtime()
         val song = when (source) {
             "1412", "community", "apple" -> parser.parse("apple", payload, language = options.language)
-            "qq" -> response.qq?.let { parseQqLyrics(it) }
+            "qq" -> qq?.let { parseQqLyrics(it, startTs) }
             else -> parser.parse("ncm", payload)
         } ?: return null
-        return ParsedLyrics(response.source, song, response.finishedAt - response.startedAt,
+        return ParsedLyrics(if (source == "community") "AMLL" else source, song, started - requested,
             SystemClock.elapsedRealtime() - started, payload.length)
     }
 
-    /** 直连层只在备份槽位里运行：Apple 曲目走 qq 槽位，平台曲目走自身槽位。 */
-    private fun isDirectSlot(source: String, kind: String): Boolean =
-        if (kind == "apple") source == "qq" else source == kind
-
-    private suspend fun parseQqLyrics(document: QqLyricsDocument): LyricSong? {
+    private suspend fun parseQqLyrics(document: QqLyricsDocument, startTs: Long?): LyricSong? {
         val root = try {
             qqJson.parseToJsonElement(document.payload) as? JsonObject
         } catch (_: Exception) {
@@ -167,26 +109,14 @@ internal class LyricsFetcher(
             if (amllSong != null) return amllSong
         }
 
-        // 只有真正进入 QRC 后备才补取起唱时间；与原始注释并行，不阻塞 AMLL。
-        val needsStart = root["startTs"] == null && qrcCandidates.any { (it as JsonObject)["startTs"] == null }
+        val needsStart = startTs != null && root["startTs"] == null &&
+            qrcCandidates.any { (it as JsonObject)["startTs"] == null }
         if (!needsStart && !rawRoma && !rawTrans) return parser.parse("qq", root)
-        val enriched = coroutineScope {
-            val start = if (needsStart) async {
-                withTimeoutOrNull(2500L) {
-                    try {
-                        qqClient.startTime(document.mid)
-                    } catch (_: DirectLyricFailure) {
-                        null
-                    }
-                }
-            } else null
-            val annotations = api.qqQrcAnnotations(document, rawRoma, rawTrans)
-            val startTs = start?.await()
-            if (annotations.isEmpty() && startTs == null) root else JsonObject(root.toMutableMap().apply {
-                putAll(annotations)
-                if (startTs != null) put("startTs", JsonPrimitive(startTs))
-            })
-        }
+        val annotations = api.qqQrcAnnotations(document, rawRoma, rawTrans)
+        val enriched = if (annotations.isEmpty() && !needsStart) root else JsonObject(root.toMutableMap().apply {
+            putAll(annotations)
+            if (needsStart) put("startTs", JsonPrimitive(startTs))
+        })
         return parser.parse("qq", enriched)
     }
 

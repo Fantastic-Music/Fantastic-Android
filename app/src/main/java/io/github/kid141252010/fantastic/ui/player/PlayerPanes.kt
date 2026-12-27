@@ -372,46 +372,26 @@ internal fun LyricsPlayerPane(
                 controls(Modifier.fillMaxSize().panelTouchBoundary())
             }
         }
-        val showCandidates = status == LyricsController.Status.Ready
-        if (showControls && (showAnnotations || showCandidates)) {
+        if (showControls && showAnnotations) {
             Row(
                 modifier = Modifier.align(Alignment.BottomStart)
-                    .then(if (sideBySide) Modifier.fillMaxWidth() else Modifier)
                     .padding(bottom = if (sideBySide) controlsHeight else controlsHeight + 27.dp)
                     .then(contentFade).graphicsLayer { alpha = controlsProgress },
-                horizontalArrangement = when {
-                    !sideBySide -> Arrangement.Start
-                    showAnnotations -> Arrangement.SpaceBetween
-                    else -> Arrangement.End
-                },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showAnnotations) {
-                    LyricsAnnotationLauncher(
-                        translation = translation,
-                        pronunciation = pronunciation,
-                        agentNames = agentNames,
-                        translationAvailable = annotations.translation,
-                        pronunciationAvailable = annotations.pronunciation,
-                        agentNamesAvailable = annotations.agentNames,
-                        onTranslationChange = onTranslationChange,
-                        onPronunciationChange = onPronunciationChange,
-                        onAgentNamesChange = onAgentNamesChange,
-                        expanded = popupExpanded && interactive,
-                        onExpandedChange = { if (interactive) popupExpanded = it },
-                    )
-                }
-                if (showCandidates) {
-                    HeaderAction(
-                        modifier = if (sideBySide) Modifier.size(36.dp) else Modifier,
-                        symbol = PlayerSymbol.More,
-                        description = stringResource(R.string.player_lyrics_candidates),
-                        padding = if (sideBySide) PaddingValues(end = 32.dp, top = 10.dp)
-                            else PaddingValues(start = if (showAnnotations) 4.dp else 32.dp, end = 10.dp, top = 10.dp),
-                        tint = PlayerSecondary,
-                        exactHitTarget = true,
-                    ) { if (interactive) lyrics.showCandidateSheet() }
-                }
+                LyricsAnnotationLauncher(
+                    translation = translation,
+                    pronunciation = pronunciation,
+                    agentNames = agentNames,
+                    translationAvailable = annotations.translation,
+                    pronunciationAvailable = annotations.pronunciation,
+                    agentNamesAvailable = annotations.agentNames,
+                    onTranslationChange = onTranslationChange,
+                    onPronunciationChange = onPronunciationChange,
+                    onAgentNamesChange = onAgentNamesChange,
+                    expanded = popupExpanded && interactive,
+                    onExpandedChange = { if (interactive) popupExpanded = it },
+                )
             }
         }
     }

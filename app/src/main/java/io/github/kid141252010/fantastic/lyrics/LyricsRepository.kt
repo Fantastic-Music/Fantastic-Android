@@ -8,6 +8,7 @@ import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.SourceStatus
 import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
+import io.github.kid141252010.fantastic.data.validCatalogId
 import io.github.kid141252010.fantastic.localization.AppLanguages
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.OfflineDownload
@@ -30,7 +31,6 @@ internal class LyricObserver(
     val diagnostic: (String) -> Unit,
     val result: (String, Int, Exception?) -> Unit,
     val decision: (String, Int) -> Unit,
-    val direct: (DirectLyricResolution?) -> Unit,
     val publish: (CachedLyrics, ParsedLyrics?) -> Unit,
 )
 
@@ -47,8 +47,6 @@ internal class LyricsRepository(private val app: FantasticApp) {
     val selectionState get() = downloads.selection
     val appleOptions get() = options.value
 
-    fun directBackup(diagnostic: (String) -> Unit) = fetcher.directBackup(diagnostic)
-
     private fun currentOptions() = AppleLyricsOptions(AppLanguages.effective(app).tag, prefs.appleLyricsScript)
 
     fun refreshOptions() {
@@ -60,25 +58,6 @@ internal class LyricsRepository(private val app: FantasticApp) {
         return track?.country.normalizedAppleCountry()
             ?: record?.takeIf { it.track.mediaId == track?.mediaId }?.storefront.normalizedAppleCountry()
             ?: prefs.storefront.normalizedAppleCountry()
-    }
-
-    suspend fun manual(
-        key: String,
-        selection: ManualLyricSelection,
-        direct: DirectLyricBackup,
-        current: () -> Boolean,
-    ): CachedLyrics? {
-        val cacheKey = "$key\u0000${selection.platform}:${selection.platformId}\u0000${selection.secondaryId}"
-        val cached = cache.find(cacheKey)
-        if (cached != null) {
-            withContext(Dispatchers.Default) { LyricTextWrapEngine.prepare(cached.song) }
-            return cached
-        }
-        if (!current() || !NetworkCoordinator.isAvailable) return null
-        val parsed = direct.fetchBySelection(selection) ?: return null
-        val value = CachedLyrics(parsed.source, parsed.song, savedAt = System.currentTimeMillis())
-        if (current()) cache.store(cacheKey, value)
-        return value
     }
 
     private fun selection() = OfflineDownloadSelection(app.appleRuntime.state.value.accountKey,
@@ -141,6 +120,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
         online: Boolean = NetworkCoordinator.isAvailable,
         isCurrent: () -> Boolean,
     ) {
+        if (track.id == "0" || !validCatalogId(track.source, "song", track.id)) return
         val selected = selection()
         val apple = track.source == Source.Apple
         val options = if (apple) appleOptions else AppleLyricsOptions.DEFAULT
@@ -189,7 +169,6 @@ internal class LyricsRepository(private val app: FantasticApp) {
         val subscribers = mutableListOf<Subscriber>()
         val job = scope.launch(start = CoroutineStart.LAZY) { resolve() }
         var latest: CachedLyrics? = null
-        private var directKey: String? = null
         private val observer get() = subscribers.firstOrNull { it.observer != null && it.current() }?.observer
         fun current() = subscribers.any { it.current() }
 
@@ -207,8 +186,8 @@ internal class LyricsRepository(private val app: FantasticApp) {
 
         private suspend fun resolve() {
             val id = subscribers.firstNotNullOfOrNull { it.fileId }
-            val offline = id?.let { cache.find(key, it) }
-            val cached = offline ?: cache.find(key)
+            val offline = id?.let { cache.find(key, track, it) }
+            val cached = offline ?: cache.find(key, track)
             if (!current()) return
             fun publishCached(value: CachedLyrics) {
                 latest = value
@@ -224,14 +203,10 @@ internal class LyricsRepository(private val app: FantasticApp) {
                 }
             }
             if (!online || !current()) return
-            val direct = directBackup { observer?.diagnostic(it) }
             val loader = LyricsSourceLoader(
                 timeoutMs = app.api.client.callTimeoutMillis.toLong(),
                 request = { source ->
-                    fetcher.requestCandidate(source, track, options, country, direct) { resolution ->
-                        directKey = resolution?.winner?.let { "${it.platform}:${it.platformId}" }
-                        observer?.direct(resolution)
-                    }
+                    fetcher.requestCandidate(source, track, options, country) { observer?.diagnostic(it) }
                 },
                 report = { source, result, error -> observer?.result(source, result, error) },
                 reportDecision = { source, decision -> observer?.decision(source, decision) },
@@ -239,7 +214,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
             )
             val accept: suspend (ParsedLyrics) -> Unit = { parsed ->
                 val value = CachedLyrics(parsed.source, parsed.song, savedAt = System.currentTimeMillis(),
-                    candidateKey = directKey.takeIf { parsed.source.endsWith("Direct") })
+                    candidateKey = if (parsed.source.endsWith("Direct")) track.mediaId else null)
                 latest = value
                 observer?.publish(value, parsed)
                 save(value, streaming = observer != null)
@@ -250,7 +225,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
         }
     }
 
-    /** 仲裁用的声明格式；与直连层内部选候选用同一套阶梯，缺逐词时间的按逐行计。 */
+    /** 没有真实逐词时间的歌词按逐行计。 */
     private fun declaredLyricFormat(source: String): String = when (source) {
         "1412", "community", "AMLL", "apple" -> "ttml"
         "qq", "qqDirect" -> "qrc"

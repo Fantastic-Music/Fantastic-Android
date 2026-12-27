@@ -278,10 +278,6 @@
     <string name="backend_apple_template_identity_mismatch">伺服器解密範本與請求的歌曲不符</string>
     <string name="backend_apple_template_runtime_unavailable">本機解密元件無法使用</string>
     <string name="backend_apple_template_rejected">伺服器解密參數請求失敗（業務碼 %1$d）</string>
-    <string name="backend_lyric_direct_selected">階段=直連 平台=%1$s 候選=%2$d 命中=%3$s 格式=%4$s 分數=%5$d 階梯=%6$d 時長差=%7$dms</string>
-    <string name="backend_lyric_direct_rejected">階段=直連 結果=未過門檻 候選=%1$d</string>
     <string name="backend_lyric_direct_failed">階段=直連 平台=%1$s 階段=%2$s 失敗=%3$s</string>
     <string name="backend_lyric_direct_failed_other">階段=直連 平台=%1$s 階段=%2$s 失敗=其他</string>
-    <string name="backend_lyric_manual_hit">階段=手動 選擇=%1$s/%2$s 命中=true</string>
-    <string name="backend_lyric_manual_fallback">階段=手動 失效 回退自動</string>
 </resources>

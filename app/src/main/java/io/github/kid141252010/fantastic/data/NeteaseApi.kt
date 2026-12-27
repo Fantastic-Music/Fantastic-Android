@@ -58,12 +58,11 @@ class NeteaseApi internal constructor(
         limit: Int = 30,
         offset: Int = 0,
         route: CatalogRoute = CatalogRoute(),
-        resolveMissingCovers: Boolean = true,
     ): NeteaseSearchResult {
         val context = catalogContext()
         val (pageLimit, pageOffset) = page(limit, offset)
         return catalogFallback(context, "/ncm/search?q=${enc(query)}&kind=${kind.wireValue}&limit=$pageLimit&offset=$pageOffset", route,
-            direct = { directSearch(query, kind, pageLimit, pageOffset, context, resolveMissingCovers) },
+            direct = { directSearch(query, kind, pageLimit, pageOffset, context) },
             decode = { root ->
                 val (rowsKey, idKey) = when (kind) {
                     NeteaseSearchKind.Song -> "songs" to "id"
@@ -85,7 +84,6 @@ class NeteaseApi internal constructor(
         pageLimit: Int,
         pageOffset: Int,
         context: CatalogContext,
-        resolveMissingCovers: Boolean,
     ): NeteaseSearchResult {
         val type = when (kind) {
             NeteaseSearchKind.Song -> 1
@@ -107,7 +105,7 @@ class NeteaseApi internal constructor(
         if (selectedRows.isEmpty() && count > pageOffset) throw IOException(BackendText.neteaseResponseInvalid)
         return when (kind) {
             NeteaseSearchKind.Song -> NeteaseSearchResult(
-                songs = if (resolveMissingCovers) searchSongs(context, selectedRows) else selectedRows.map { it.catalogSong() },
+                songs = searchSongs(context, selectedRows),
                 total = count,
             )
             NeteaseSearchKind.Album -> NeteaseSearchResult(albums = selectedRows.map { it.catalogAlbum() }, total = count)

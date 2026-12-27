@@ -9,7 +9,6 @@ import kotlinx.coroutines.ensureActive
 import io.github.kid141252010.fantastic.readOnRoute
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -26,19 +25,6 @@ internal class NeteaseLyricClient(
     private val requestCookieHeader: (HttpUrl) -> String?,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-
-    suspend fun search(keyword: String, limit: Int = 20): List<LyricSearchHit> = stage("search") {
-        val body = call("/api/cloudsearch/pc", buildJsonObject {
-            put("s", keyword)
-            put("type", 1)
-            put("limit", limit)
-            put("offset", 0)
-            put("total", true)
-        })
-        val songs = (body["result"] as? JsonObject)?.get("songs") as? JsonArray
-            ?: return@stage emptyList()
-        songs.mapNotNull { element -> (element as? JsonObject)?.let(::toHit) }
-    }
 
     suspend fun lyric(id: String): NeteaseLyricPayload = stage("lyric") {
         val body = call("/api/song/lyric/v1", buildJsonObject {
@@ -114,24 +100,6 @@ internal class NeteaseLyricClient(
 
     private fun lyricText(body: JsonObject, key: String): String? =
         (body[key] as? JsonObject)?.jsonStringValue("lyric")?.takeUnless { it.isBlank() }
-
-    private fun toHit(song: JsonObject): LyricSearchHit? {
-        val id = song.jsonLongValue("id")?.toString() ?: return null
-        val name = song.jsonStringValue("name") ?: return null
-        val artists = (song["ar"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonObject)?.jsonStringValue("name") }
-            .orEmpty()
-        val album = (song["al"] as? JsonObject)?.jsonStringValue("name").orEmpty()
-        return LyricSearchHit(
-            platform = "ncm",
-            platformId = id,
-            secondaryId = "",
-            name = name,
-            artist = artists.joinToString(" / "),
-            album = album,
-            durationMs = song.jsonLongValue("dt") ?: 0L,
-        )
-    }
 
     private suspend fun <T> stage(name: String, block: suspend () -> T): T = try {
         withTimeout(STAGE_TIMEOUT_MS) { block() }

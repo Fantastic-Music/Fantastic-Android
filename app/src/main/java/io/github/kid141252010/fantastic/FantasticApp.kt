@@ -154,7 +154,7 @@ class FantasticApp : Application(), SingletonImageLoader.Factory {
     }
     internal val lyricPhraseDictionary by lazy { LyricPhraseDictionary(this, prefs) }
     private val lyricRepository = lazy { LyricsRepository(this) }
-    private val lyricsDelegate = lazy { LyricsController(this, lyricRepository.value, player, prefs) }
+    private val lyricsDelegate = lazy { LyricsController(lyricRepository.value, player, prefs) }
     val lyrics by lyricsDelegate
 
     internal fun onAppLanguageChanged() {

@@ -11,8 +11,6 @@ import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.FantasticServerConfig
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.ProviderHttpException
-import io.github.kid141252010.fantastic.data.SourceStatus
-import io.github.kid141252010.fantastic.data.Track
 import io.github.kid141252010.fantastic.playback.mediaId
 import io.github.kid141252010.fantastic.data.BackendText
 import io.github.kid141252010.fantastic.data.isValidAppleLyricsTag
@@ -29,7 +27,6 @@ import java.io.IOException
 
 /** Preload the lyric document on track change; only an attached surface receives clock updates. */
 class LyricsController internal constructor(
-    context: Context,
     private val repository: LyricsRepository,
     private val player: PlayerConnection,
     private val prefs: Prefs,
@@ -83,23 +80,6 @@ class LyricsController internal constructor(
     private var pronunciation = false
     private var agentNames = prefs.lyricAgentNames
     private val visibleAgentNames get() = agentNames && _annotations.value.agentNames
-
-    private val manualStore = ManualLyricSelectionStore(context.applicationContext)
-    private val directBackup = repository.directBackup(::recordSourceDiagnostic)
-
-    private val _candidates = MutableStateFlow<List<LyricCandidate>>(emptyList())
-    val candidates = _candidates.asStateFlow()
-    private val _candidatesLoading = MutableStateFlow(false)
-    val candidatesLoading = _candidatesLoading.asStateFlow()
-    private val _manualSelection = MutableStateFlow(false)
-    val manualSelection = _manualSelection.asStateFlow()
-    private val _candidateSheetVisible = MutableStateFlow(false)
-    val candidateSheetVisible = _candidateSheetVisible.asStateFlow()
-    private var candidateTrack: Track? = null
-    private var candidateScored: List<ScoredLyricCandidate> = emptyList()
-    private var candidateFormats: Map<String, String> = emptyMap()
-    private var candidateBestKey: String? = null
-    private var currentSourceKey: String? = null
 
     internal fun createView(context: Context): NativeLyricsView = NativeLyricsView(context).apply {
         onSeek = { target ->
@@ -227,7 +207,7 @@ class LyricsController internal constructor(
 
     private fun lyricSourceCode(source: String): Int = when (source) {
         "1412" -> 1; "community", "AMLL" -> 2; "qq" -> 3; "ncm" -> 4
-        "qqDirect" -> 6; "ncmDirect" -> 7; "manual" -> 8; "apple" -> 9; else -> 5
+        "qqDirect" -> 6; "ncmDirect" -> 7; "apple" -> 9; else -> 5
     }
 
     private fun reportSourceDecision(source: String, decision: Int) {
@@ -265,14 +245,6 @@ class LyricsController internal constructor(
         diagnosticSummary = ""
         sourceDiagnostics.clear()
         _diag.value = ""
-        _candidates.value = emptyList()
-        candidateTrack = null
-        candidateScored = emptyList()
-        candidateFormats = emptyMap()
-        candidateBestKey = null
-        currentSourceKey = null
-        _manualSelection.value = false
-        _candidateSheetVisible.value = false
         val track = player.state.value.currentTrack?.takeIf { it.mediaId == mediaId }
         if (track == null || mediaId == null) {
             _status.value = Status.None
@@ -286,38 +258,11 @@ class LyricsController internal constructor(
         note(mediaId, if (kind == "apple") BackendText.lyricParallelRequest("") else BackendText.lyricRequest(kind, "", ""))
         loadJob = scope.launch {
             val loadStartedAt = SystemClock.elapsedRealtime()
-            val manualKey = manualSelectionKey(mediaId)
-            val manual = manualKey?.let { manualStore.find(it) }
-            if (!isActive || !isCurrentLoad()) return@launch
-            if (manual != null) {
-                _manualSelection.value = true
-                val resolved = repository.manual(manualKey, manual, directBackup, ::isCurrentLoad)
-                if (!isActive || !isCurrentLoad()) return@launch
-                if (resolved != null) {
-                    currentSourceKey = "${manual.platform}:${manual.platformId}"
-                    publishSong(resolved.song)
-                    note(mediaId, BackendText.lyricManualHit(manual.platform, manual.platformId))
-                    recordSourceDiagnostic("decision=5")
-                    refreshCandidates()
-                    return@launch
-                }
-                recordSourceDiagnostic("decision=8")
-                recordSourceDiagnostic(BackendText.lyricManualFallback)
-            }
             val observer = LyricObserver(
                 diagnostic = ::recordSourceDiagnostic,
                 result = ::reportSourceResult,
                 decision = ::reportSourceDecision,
-                direct = { resolution ->
-                    if (resolution == null) recordSourceDiagnostic("decision=7") else {
-                        recordSourceDiagnostic("decision=6")
-                        val best = "${resolution.winner.platform}:${resolution.winner.platformId}"
-                        publishCandidates(track, resolution.scored, resolution.formats, best)
-                    }
-                },
                 publish = { value, parsed ->
-                    currentSourceKey = value.candidateKey
-                    refreshCandidates()
                     if (value.song != currentSong) publishSong(value.song) else _status.value = Status.Ready
                     val info = if (parsed == null) BackendText.lyricCacheHit(value.source, value.song.lines.size)
                     else BackendText.lyricSuccess(value.source, parsed.requestMs, parsed.parseMs,
@@ -373,102 +318,6 @@ class LyricsController internal constructor(
 
     private fun visibleSong(song: LyricSong?): LyricSong? =
         song?.let { if (prefs.lyricRejectPinyin) it.withoutPinyinTransliteration() else it }
-
-    /** 打开候选面板并刷新一次候选检索。 */
-    fun showCandidateSheet() {
-        _candidateSheetVisible.value = true
-        reloadCandidates()
-    }
-
-    fun hideCandidateSheet() {
-        _candidateSheetVisible.value = false
-    }
-
-    /** 重新检索两个直连平台的候选；只更新候选列表，不发布歌词。 */
-    fun reloadCandidates() {
-        val track = player.state.value.currentTrack ?: return
-        val mediaId = loadedMediaId ?: return
-        val generation = loadGeneration
-        scope.launch {
-            _candidatesLoading.value = true
-            try {
-                val inspection = directBackup.inspect(track)
-                if (!isActive || generation != loadGeneration || loadedMediaId != mediaId) return@launch
-                publishCandidates(track, inspection.scored, inspection.formats, inspection.bestKey)
-            } finally {
-                if (generation == loadGeneration) _candidatesLoading.value = false
-            }
-        }
-    }
-
-    /** 记住用户选定的来源并重载歌词；选择按曲目永久保留。 */
-    fun applyCandidate(candidate: LyricCandidate) {
-        val mediaId = loadedMediaId ?: return
-        val key = manualSelectionKey(mediaId) ?: return
-        val selection = ManualLyricSelection(
-            platform = candidate.platform,
-            platformId = candidate.platformId,
-            secondaryId = candidate.secondaryId,
-            name = candidate.name,
-            artist = candidate.artist,
-            album = candidate.album,
-            durationMs = candidate.durationMs,
-            pickedAt = System.currentTimeMillis(),
-        )
-        scope.launch {
-            manualStore.put(key, selection)
-            load(mediaId, loadedCountry)
-        }
-    }
-
-    /** 清除手动选择，回到自动匹配。 */
-    fun restoreAutoSelection() {
-        val mediaId = loadedMediaId ?: return
-        val key = manualSelectionKey(mediaId) ?: return
-        scope.launch {
-            manualStore.clear(key)
-            load(mediaId, loadedCountry)
-        }
-    }
-
-    private fun manualSelectionKey(mediaId: String?): String? {
-        val parts = mediaId?.split(':', limit = 2) ?: return null
-        val kind = parts.firstOrNull() ?: return null
-        val id = parts.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
-        if (kind !in setOf("qq", "apple", "ncm")) return null
-        val server = SourceStatus.normalizeBaseUrl(prefs.baseUrl) ?: prefs.baseUrl
-        return manualLyricSelectionKey(server, prefs.storefront, kind, id)
-    }
-
-    private fun publishCandidates(
-        track: Track,
-        scored: List<ScoredLyricCandidate>,
-        formats: Map<String, String>,
-        bestKey: String?,
-    ) {
-        candidateTrack = track
-        candidateScored = scored
-        candidateFormats = formats
-        candidateBestKey = bestKey
-        refreshCandidates()
-    }
-
-    private fun refreshCandidates() {
-        val track = candidateTrack
-        if (track == null || candidateScored.isEmpty()) {
-            _candidates.value = emptyList()
-            return
-        }
-        _candidates.value = candidateScored.map { candidate ->
-            val key = "${candidate.hit.platform}:${candidate.hit.platformId}"
-            candidate.toUiCandidate(
-                track,
-                candidateFormats[key].orEmpty(),
-                key == candidateBestKey,
-                key == currentSourceKey,
-            )
-        }
-    }
 
     private fun sync() {
         val view = surface ?: return
