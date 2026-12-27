@@ -318,8 +318,7 @@ internal fun NowPlayingContent(
                                     QueuePane(state, player, inset, Modifier.fillMaxSize(), contentFade,
                                         onScrollToStartChanged = onQueueAtTopChanged)
                                 },
-                                // Both the header and native lyric rows include the same 32dp leading inset.
-                                modifier = Modifier.padding(start = (column - 32.dp).coerceAtLeast(0.dp)),
+                                modifier = Modifier.padding(start = column),
                                 sideBySide = landscape,
                                 contentFade = contentFade,
                             )
