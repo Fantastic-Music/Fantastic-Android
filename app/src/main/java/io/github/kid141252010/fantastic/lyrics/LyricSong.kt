@@ -36,6 +36,12 @@ internal data class LyricLine(
         if (backing != null && lead != null && backing < lead) backing else null
     } else null
 
+    // Some paragraphs end with the lead, even when a timed response starts at that very boundary.
+    @kotlinx.serialization.Transient
+    val backingWordEnd: Long? = background.tokens.maxOfOrNull { token ->
+        if (token.end > token.begin && token.text.isNotBlank()) token.end else 0L
+    }?.takeIf { it > 0L }
+
     fun entryBegin(sourceBegin: Long = begin): Long = minOf(sourceBegin, upperBackingBegin ?: sourceBegin)
 }
 

@@ -122,7 +122,13 @@ internal class LyricInkView(context: Context) : View(context) {
 
         fun updateTiming(line: LyricLine, pronunciation: Boolean) {
             naturalBegin = Long.MAX_VALUE
-            lastWordEnd = line.main.tokens.lastOrNull { it.isTimed && it.text.isNotBlank() }?.end ?: Long.MAX_VALUE
+            val mainEnd = line.main.tokens.lastOrNull { it.isTimed && it.text.isNotBlank() }?.end
+            val backingEnd = line.backingWordEnd
+            lastWordEnd = when {
+                mainEnd == null -> backingEnd ?: Long.MAX_VALUE
+                backingEnd == null -> mainEnd
+                else -> maxOf(mainEnd, backingEnd)
+            }
             naturalEnd = maxOf(collectVoiceTiming(line.main, pronunciation), collectVoiceTiming(line.background, pronunciation))
         }
 
@@ -835,16 +841,39 @@ internal class LyricInkView(context: Context) : View(context) {
     fun updateBackingRoom(previous: LyricInkView?, next: View?, now: Long) {
         if (!backgroundVisible || isStatic) return
         val distance = if (next == null) Float.POSITIVE_INFINITY else next.y - y
+        val distanceChanged = distance != nextRowDistance
+        val needsRedraw = backingAbove || minOf(distance, nextRowDistance) < backingPivotY + rowBottomPaddingPx
+        nextRowDistance = distance
         val above = if (backingAbove) {
-            val bottom = if (previous == null) Float.NEGATIVE_INFINITY else previous.y + previous.occupiedBottom(now)
+            val bottom = when {
+                previous == null -> Float.NEGATIVE_INFINITY
+                backingTargetVisible && previous.isClosingLowerVoice() -> handoffBottom(previous, now)
+                else -> previous.y + previous.occupiedBottom(now)
+            }
             // A tall first voice also needs room above it while unfolding at the playback slot.
             (if (backingTargetVisible && backingHeightDuration > 0L) maxOf(0f, bottom) else bottom) - y
         } else Float.NEGATIVE_INFINITY
-        if (distance == nextRowDistance && above == previousRowBottom) return
-        val needsRedraw = backingAbove || minOf(distance, nextRowDistance) < backingPivotY + rowBottomPaddingPx
+        if (!distanceChanged && above == previousRowBottom) return
         previousRowBottom = above
-        nextRowDistance = distance
         if (needsRedraw) invalidate()
+    }
+
+    private fun isClosingLowerVoice() = backgroundVisible && !backingAbove && !backingTargetVisible
+
+    private fun handoffBottom(previous: LyricInkView, now: Long): Float {
+        // Reserve only the shrinking slot. Hit testing still uses the actual painted bounds.
+        val bottom = previous.y + previous.currentBackingHeight(now)
+        if (previous.paintedBackingAlpha <= 0f || currentBackingExpansion(now) <= 0f) return bottom
+
+        // Rows are sampled top to bottom before drawing. If our ink extends above our slot,
+        // apply the tighter clearance to the departing lower voice, not the incoming one.
+        val offset = backingOffsetY(currentBackingOpenness(now), upperInset(now))
+        val inkTop = y + upperInkTop(offset, currentBackingScale(now))
+        if (inkTop < y && inkTop > bottom && inkTop < previous.y + previous.occupiedBottom(now)) {
+            previous.nextRowDistance = minOf(previous.nextRowDistance, inkTop - previous.y)
+            previous.invalidate()
+        }
+        return bottom
     }
 
     private fun occupiedBottom(now: Long): Float = when {
@@ -961,10 +990,13 @@ internal class LyricInkView(context: Context) : View(context) {
         return if (backingAbove) inset - upperExtent + closedGap else -closedGap
     }
 
+    private fun upperInkTop(offset: Float, scale: Float): Float =
+        backingPivotY + offset - (upperExtent - backingGapPx) * scale
+
     private fun backingPaintAlpha(alpha: Float, offset: Float, scale: Float): Float {
         if (isStatic || alpha <= 0f) return alpha
         val clearance = if (backingAbove) {
-            backingPivotY + offset - (upperExtent - backingGapPx) * scale - previousRowBottom
+            upperInkTop(offset, scale) - previousRowBottom
         } else nextRowDistance - (backingPivotY + offset)
         val limit = if (backingTargetVisible) alpha else minOf(alpha, paintedBackingAlpha)
         return minOf(limit, (clearance / rowBottomPaddingPx).coerceAtLeast(0f))

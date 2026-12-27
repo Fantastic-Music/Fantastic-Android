@@ -23,7 +23,9 @@ internal class LyricLineTimeline(
         val line = lines[index]
         val begin = line.paragraphBegin
         val end = line.paragraphEnd
-        if (begin != null && end != null && end > begin) minOf(end, line.end) else line.end
+        if (begin != null && end != null && end > begin) {
+            minOf(line.end, maxOf(end, line.backingWordEnd ?: end))
+        } else line.end
     }
     private val durations = LongArray(lines.size) { index ->
         val gap = if (!naturalEnd[index] && index + 1 < lines.size) begins[index + 1] - ends[index] else -1L
