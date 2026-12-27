@@ -115,8 +115,42 @@ private val TransportActionSize = 60.dp
 private val TransportActionBottomMargin = 14.dp
 private val TransportDistance = 40.dp
 
-internal fun landscapeTransportHeight(live: Boolean) =
-    (if (live) 27.dp else TransportTopHeight) + TransportActionSize + TransportActionBottomMargin
+internal val LandscapeActionsHeight = TransportActionSize + TransportActionBottomMargin
+
+@Composable
+internal fun LandscapePlayerActions(
+    modifier: Modifier,
+    selectedPane: PlayerPane,
+    toggleLyrics: () -> Unit,
+    onRoute: () -> Unit,
+    toggleQueue: () -> Unit,
+) {
+    val route = rememberPlatformRouteName()?.takeIf { it.isNotBlank() }
+    val lyrics = selectedPane == PlayerPane.Lyrics
+    val queue = selectedPane == PlayerPane.Queue
+    Box(modifier.padding(horizontal = 20.dp).padding(bottom = TransportActionBottomMargin)) {
+        ControlTarget(stringResource(R.string.player_lyrics), Modifier.align(Alignment.CenterStart).size(TransportActionSize),
+            selected = lyrics, onClick = toggleLyrics) {
+            if (lyrics) {
+                Icon(Icons.Filled.Lyrics, null, Modifier.size(36.dp).background(TransportPrimary, CircleShape).padding(6.dp),
+                    tint = Color.Black.copy(alpha = .65f))
+            } else {
+                Icon(Icons.Outlined.Lyrics, null, Modifier.size(28.dp), tint = PlayerSecondary)
+            }
+        }
+        ControlTarget(if (route == null) stringResource(R.string.player_audio_output)
+            else stringResource(R.string.player_audio_output_named, route),
+            Modifier.align(Alignment.Center).size(TransportActionSize), selected = route != null, onClick = onRoute) {
+            PlayerGlyph(PlayerSymbol.Route, null, if (route == null) PlayerSecondary else TransportPrimary,
+                Modifier.size(PlayerSymbol.Route.intrinsicSize))
+        }
+        ControlTarget(stringResource(R.string.player_playing_next), Modifier.align(Alignment.CenterEnd).size(TransportActionSize),
+            selected = queue, onClick = toggleQueue) {
+            Icon(if (queue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.QueueMusic,
+                null, Modifier.size(28.dp), tint = if (queue) TransportPrimary else PlayerSecondary)
+        }
+    }
+}
 
 @Composable
 internal fun TransportControls(
@@ -129,7 +163,6 @@ internal fun TransportControls(
     onQuality: () -> Unit,
     onRoute: () -> Unit,
     seekEnabled: Boolean,
-    landscape: Boolean,
     onScrubStart: ((Long) -> Unit)? = null,
     onScrubPreview: ((Long) -> Unit)? = null,
     onScrubCommit: ((Long) -> Unit)? = null,
@@ -161,8 +194,7 @@ internal fun TransportControls(
     }
 
     val progress = if (!canSeek) 0f else if (dragging) dragFraction else (position.toDouble() / duration).toFloat().coerceIn(0f, 1f)
-    val routeName = if (landscape) null else rememberPlatformRouteName()
-    val externalRouteDescription = routeName?.takeIf { it.isNotBlank() }
+    val externalRouteDescription = rememberPlatformRouteName()?.takeIf { it.isNotBlank() }
     val source = state.currentTrack?.source
     val presentation = qualityPresentation(source, state.qualityLabel, state.audioDetails)
     val atmos = presentation?.dolbyAtmos == true
@@ -185,13 +217,10 @@ internal fun TransportControls(
         val topRegionHeight = if (state.isLive) 27.dp else TransportTopHeight
         val actionTop = (height - TransportActionBottomMargin - TransportActionSize).coerceAtLeast(0.dp)
         val centerY = ((topRegionHeight + actionTop) / 2f).coerceAtLeast(TransportActionSize / 2f)
-        val controlTop = (centerY - TransportActionSize / 2f).coerceAtLeast(0.dp)
-        val button = if (landscape) minOf(TransportActionSize, width / 5f) else TransportActionSize
-        val pitch = if (landscape) maxOf(button, (width - 64.dp - button) / 4f) else TransportActionSize + TransportDistance
-        val skipOffset = if (landscape) pitch else TransportActionSize / 2f + TransportDistance + 31.dp
-        val skipWidth = if (landscape) button else 62.dp
-        val skipHeight = if (landscape) button else 56.dp
-        val playTop = if (landscape) topRegionHeight else controlTop
+        val playTop = (centerY - TransportActionSize / 2f).coerceAtLeast(0.dp)
+        val skipOffset = TransportActionSize / 2f + TransportDistance + 31.dp
+        val skipWidth = 62.dp
+        val skipHeight = 56.dp
 
         Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(topRegionHeight)
@@ -280,7 +309,7 @@ internal fun TransportControls(
             enabled = state.hasPrevious,
             onClick = player::previous,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = -skipOffset,
-                y = playTop + (button - skipHeight) / 2f).size(skipWidth, skipHeight),
+                y = playTop + (TransportActionSize - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
             PlayerGlyph(
                 PlayerSymbol.Previous,
@@ -294,7 +323,7 @@ internal fun TransportControls(
             description = if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause),
             enabled = playbackEnabled,
             onClick = player::togglePlay,
-            modifier = Modifier.align(Alignment.TopCenter).offset(y = playTop).size(button),
+            modifier = Modifier.align(Alignment.TopCenter).offset(y = playTop).size(TransportActionSize),
         ) {
             PlayerGlyph(playSymbol, null, TransportPrimary, Modifier.size(playSymbol.intrinsicSize))
         }
@@ -303,7 +332,7 @@ internal fun TransportControls(
             enabled = state.hasNext,
             onClick = player::next,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = skipOffset,
-                y = playTop + (button - skipHeight) / 2f).size(skipWidth, skipHeight),
+                y = playTop + (TransportActionSize - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
             PlayerGlyph(
                 PlayerSymbol.Next,
@@ -313,13 +342,12 @@ internal fun TransportControls(
             )
         }
 
-        val bottomTop = if (landscape) playTop else actionTop
-        val outerOffset = if (landscape) pitch * 2 else pitch
+        val outerOffset = TransportActionSize + TransportDistance
         ControlTarget(
             description = stringResource(R.string.player_lyrics),
             selected = lyrics,
             onClick = toggleLyrics,
-            modifier = Modifier.align(Alignment.TopCenter).offset(x = -outerOffset, y = bottomTop).size(button),
+            modifier = Modifier.align(Alignment.TopCenter).offset(x = -outerOffset, y = actionTop).size(TransportActionSize),
         ) {
             Icon(
                 imageVector = if (lyrics) Icons.Filled.Lyrics else Icons.Outlined.Lyrics,
@@ -329,7 +357,7 @@ internal fun TransportControls(
             )
         }
 
-        if (!landscape) Box(Modifier.align(Alignment.TopCenter).offset(y = bottomTop).size(TransportActionSize)) {
+        Box(Modifier.align(Alignment.TopCenter).offset(y = actionTop).size(TransportActionSize)) {
             ControlTarget(
                 description = if (externalRouteDescription != null) stringResource(R.string.player_audio_output_named, externalRouteDescription) else stringResource(R.string.player_audio_output),
                 selected = externalRouteDescription != null,
@@ -346,11 +374,11 @@ internal fun TransportControls(
         }
         if (!externalRouteDescription.isNullOrBlank()) {
             TransportText(externalRouteDescription, TransportSecondary,
-                Modifier.align(Alignment.TopCenter).offset(y = bottomTop + (TransportActionSize + 32.dp) / 2f + 6.dp)
+                Modifier.align(Alignment.TopCenter).offset(y = actionTop + (TransportActionSize + 32.dp) / 2f + 6.dp)
                     .widthIn(max = width), 16, FontWeight.SemiBold)
         }
 
-        Box(Modifier.align(Alignment.TopCenter).offset(x = outerOffset, y = bottomTop).size(button)) {
+        Box(Modifier.align(Alignment.TopCenter).offset(x = outerOffset, y = actionTop).size(TransportActionSize)) {
             ControlTarget(
                 description = stringResource(R.string.player_playing_next),
                 selected = queue,

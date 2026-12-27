@@ -1859,7 +1859,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     }
 
     private fun focusOffset(): Int {
-        val anchor = if (sideBySide) .30f else .08f
+        // Landscape lyrics start below the track header, not at the top of the sheet.
+        val anchor = if (sideBySide) .14f else .08f
         return ((anchor * height).roundToInt() - dp(2f)).coerceAtLeast(0)
     }
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()

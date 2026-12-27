@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleMotionArtwork
@@ -307,6 +308,8 @@ private fun PlayerSheetArtwork(
     transparent: Boolean,
     variant: AppleMotionVariant?,
     immersive: Boolean,
+    landscape: Boolean,
+    insetPixels: IntRect,
     videoAspectRatio: Float,
     trackPlaying: Boolean,
     hostSize: IntSize,
@@ -329,25 +332,15 @@ private fun PlayerSheetArtwork(
     var measuredPane by remember { mutableStateOf<PlayerPane?>(null) }
     var measuredImmersive by remember { mutableStateOf(false) }
     var measuredSize by remember { mutableStateOf(hostSize) }
-    val statusBars = WindowInsets.statusBars
-    val navigationBars = WindowInsets.navigationBars
-    val displayCutout = WindowInsets.displayCutout
-    val insets = remember(statusBars, navigationBars, displayCutout) {
-        statusBars.union(navigationBars).union(displayCutout)
-    }
-    val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val insetPixels = IntRect(
-        insets.getLeft(density, direction), insets.getTop(density),
-        insets.getRight(density, direction), insets.getBottom(density),
-    )
     var measuredInsets by remember { mutableStateOf(insetPixels) }
     LaunchedEffect(pane, fullTarget, hostSize, insetPixels, immersive) {
         val target = fullTarget ?: return@LaunchedEffect
-        val style = when (pane) {
-            PlayerPane.Cover -> if (immersive) ArtworkStyle(0f, 0f, 1f) else ArtworkStyle(1f, 0f, 0f)
-            PlayerPane.Lyrics -> ArtworkStyle(0f, 0f, 0f)
-            PlayerPane.Queue -> ArtworkStyle(0f, 1f, 0f)
+        val style = when {
+            immersive -> ArtworkStyle(0f, 0f, 1f)
+            pane == PlayerPane.Cover -> ArtworkStyle(1f, 0f, 0f)
+            pane == PlayerPane.Lyrics -> ArtworkStyle(0f, 0f, 0f)
+            else -> ArtworkStyle(0f, 1f, 0f)
         }
         val animate = measuredPane != null && (measuredPane != pane || measuredImmersive != immersive) &&
             measuredSize == hostSize && measuredInsets == insetPixels
@@ -374,8 +367,13 @@ private fun PlayerSheetArtwork(
         1f -> full
         else -> lerp(mini, full, artworkProgress)
     } else null
-    val videoBaseWidthPx = with(density) {
-        val width = if (videoAspectRatio == TallArtworkAspectRatio) hostSize.width else hostSize.width - 48.dp.roundToPx()
+    val videoBaseWidthPx = with(LocalDensity.current) {
+        val width = when {
+            landscape && pane == PlayerPane.Lyrics && immersive && fullTarget != null ->
+                maxOf(fullTarget.width, fullTarget.height * videoAspectRatio).roundToInt()
+            videoAspectRatio == TallArtworkAspectRatio -> hostSize.width
+            else -> hostSize.width - 48.dp.roundToPx()
+        }
         width.coerceAtLeast(1)
     }
     val style = fullStyle.value
@@ -385,16 +383,31 @@ private fun PlayerSheetArtwork(
     val artworkShape = remember(radius) { RoundedCornerShape(radius) }
     val immersiveWeight = style.immersive * artworkProgress
     val immersiveLayer = immersiveWeight > 0f
+    // The wide lyric pane handles sheet drags across the whole artwork column.
+    val wideLyrics = landscape && pane == PlayerPane.Lyrics
+    val behindContent = immersiveLayer || wideLyrics && progress > 0f
     val originState = rememberUpdatedState<SheetDragOrigin?>(
         when {
             bounds == null || !chromeVisible || !unobscured -> null
+            behindContent -> null
             progress == 0f && miniInteractive -> SheetDragOrigin.Mini
-            progress > 0f && !immersiveLayer -> SheetDragOrigin.Full
+            progress > 0f -> SheetDragOrigin.Full
             else -> null
         },
     )
     val artworkDragModifier = remember { createDragModifier { originState.value } }
-    val bottomFade = if (immersiveLayer) Modifier.drawWithCache {
+    val artworkFade = if (immersiveLayer && landscape) Modifier.drawWithCache {
+        val edge = Color.White.copy(alpha = 1f - immersiveWeight)
+        val mask = if (direction == LayoutDirection.Ltr) {
+            Brush.horizontalGradient(listOf(Color.White, edge), startX = size.width * .75f)
+        } else {
+            Brush.horizontalGradient(listOf(edge, Color.White), endX = size.width * .25f)
+        }
+        onDrawWithContent {
+            drawContent()
+            drawRect(mask, blendMode = BlendMode.DstIn)
+        }
+    } else if (immersiveLayer) Modifier.drawWithCache {
         val mask = Brush.verticalGradient(
             colors = listOf(Color.White, Color.White.copy(alpha = 1f - immersiveWeight)),
             startY = .75f * size.height,
@@ -416,13 +429,14 @@ private fun PlayerSheetArtwork(
     } else Modifier
     val left = bounds?.left?.roundToInt() ?: 0
     val top = bounds?.top?.roundToInt() ?: 0
-    val showMotion = bounds != null && artworkProgress > 0f && pane == PlayerPane.Cover
+    val showMotion = bounds != null && artworkProgress > 0f && (pane == PlayerPane.Cover || wideLyrics)
     val staticCover = !immersiveLayer && !(showMotion && variant != null)
     val preserveOutline = staticCover && transparent
     val click = when {
         bounds == null || !chromeVisible || !unobscured -> Modifier.clearAndSetSemantics {}
         progress == 0f -> Modifier.semantics { contentDescription = AppText.get(R.string.player_open_now_playing) }
             .clickable(role = Role.Button, onClick = onOpen)
+        wideLyrics -> Modifier.clearAndSetSemantics {}
         pane != PlayerPane.Cover -> Modifier.semantics { contentDescription = AppText.get(R.string.player_album_artwork) }
             .clickable(role = Role.Button, onClick = onCover)
         else -> Modifier
@@ -430,7 +444,7 @@ private fun PlayerSheetArtwork(
 
     CircularTouchScope {
         Layout(
-            modifier = Modifier.zIndex(if (immersiveLayer) 2f else 4f).absoluteOffset { IntOffset(left, top) }
+            modifier = Modifier.zIndex(if (behindContent) 2f else 4f).absoluteOffset { IntOffset(left, top) }
                 .then(artworkDragModifier).then(click)
                 .graphicsLayer {
                     translationX = (bounds?.left ?: 0f) - left
@@ -447,11 +461,11 @@ private fun PlayerSheetArtwork(
                         clip = !preserveOutline
                         shadowElevation = if (preserveOutline) 0f else elevation.toPx()
                         compositingStrategy = if (immersiveLayer) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                    }.then(bottomFade),
+                    }.then(artworkFade),
                     staticArtwork = {
                         PlayerArtwork(artwork, Modifier.fillMaxSize(),
-                            stroke = !preserveOutline && artworkProgress == 1f && pane != PlayerPane.Cover,
-                            immersive = showMotion && videoAspectRatio < 1f)
+                            stroke = !preserveOutline && artworkProgress == 1f && pane != PlayerPane.Cover && !wideLyrics,
+                            immersive = showMotion && (videoAspectRatio < 1f || wideLyrics && variant != null))
                     },
                     showMotion = showMotion,
                     captureMotionFrame = captureMotionFrame,
@@ -523,6 +537,20 @@ internal fun PlayerSheetHost(
     val sheetWidthPx = constraints.maxWidth
     val sheetHeightPx = constraints.maxHeight
     val hostSize = IntSize(sheetWidthPx, sheetHeightPx)
+    val direction = LocalLayoutDirection.current
+    val statusBars = WindowInsets.statusBars
+    val navigationBars = WindowInsets.navigationBars
+    val displayCutout = WindowInsets.displayCutout
+    val insets = remember(statusBars, navigationBars, displayCutout) {
+        statusBars.union(navigationBars).union(displayCutout)
+    }
+    val insetPixels = IntRect(
+        insets.getLeft(density, direction), insets.getTop(density),
+        insets.getRight(density, direction), insets.getBottom(density),
+    )
+    val safeWidth = sheetWidthPx - insetPixels.left - insetPixels.right
+    val landscape = safeWidth > sheetHeightPx - insetPixels.top - insetPixels.bottom
+    val wideLyrics = landscape && pane == PlayerPane.Lyrics
     val collapsedTopPx = (sheetHeightPx - bottomPeekPx).coerceAtLeast(0f)
     val hiddenTopPx = sheetHeightPx.toFloat()
     val frame = PlayerSheetFrame(
@@ -575,8 +603,8 @@ internal fun PlayerSheetHost(
             apple.motionDiagnostics.record("surface pane=$paneName")
         }
     }
-    LaunchedEffect(track, apple, pane) {
-        if (pane == PlayerPane.Cover && track?.source == Source.Apple && !motionArtworkLoaded) {
+    LaunchedEffect(track, apple, pane, wideLyrics) {
+        if ((pane == PlayerPane.Cover || wideLyrics) && track?.source == Source.Apple && !motionArtworkLoaded) {
             try {
                 val artwork = apple.playerMotionArtwork(track)
                 ensureActive()
@@ -596,8 +624,10 @@ internal fun PlayerSheetHost(
     val tallWindow = sheetWidthPx > 0 && sheetHeightPx > 0 && sheetWidthPx < with(density) { 600.dp.roundToPx() } &&
         sheetWidthPx.toFloat() / sheetHeightPx in .40f..TallArtworkAspectRatio
     val tall = motionArtwork?.tall?.takeUnless { it.hlsMasterUrl in failedMotionUrls }
-    val selectedTall = tallWindow && tall != null
-    val variant = if (selectedTall) tall else motionArtwork?.square?.takeUnless { it.hlsMasterUrl in failedMotionUrls }
+    val square = motionArtwork?.square?.takeUnless { it.hlsMasterUrl in failedMotionUrls }
+    val selectedTall = tall != null && (tallWindow || wideLyrics && square == null)
+    val variant = if (selectedTall) tall else square
+    val immersiveLyrics = wideLyrics && variant != null
     val immersiveCover = pane == PlayerPane.Cover && selectedTall
     val selectedUrl = variant?.hlsMasterUrl
     val motionFrame = remember(track, apple, selectedUrl) { mutableStateOf<Bitmap?>(null) }
@@ -1023,6 +1053,17 @@ internal fun PlayerSheetHost(
 
     val fullVisible = frame.progress > 0f
     val tallTarget = if (immersiveCover) tallSlot.rectIn(hostSize) else null
+    val artworkTarget = when {
+        immersiveCover -> tallTarget
+        immersiveLyrics -> {
+            // Bleed past the safe-area midpoint so the feather crosses the text guide.
+            val middle = insetPixels.left + safeWidth * .5f
+            val bleed = safeWidth * .06f
+            if (direction == LayoutDirection.Ltr) Rect(0f, 0f, middle + bleed, sheetHeightPx.toFloat())
+            else Rect(middle - bleed, 0f, sheetWidthPx.toFloat(), sheetHeightPx.toFloat())
+        }
+        else -> paneSlots[pane].rectIn(hostSize)
+    }
     val motionBackdropBottom = tallTarget?.bottom?.takeIf {
         frame.progress == 1f && artworkUnobscured && state.playWhenReady
     }
@@ -1069,6 +1110,17 @@ internal fun PlayerSheetHost(
                 sheetModifier.zIndex(3f).onGloballyPositioned { sheetCoordinates = it }
                     .then(if (fullVisible) Modifier else Modifier.clearAndSetSemantics {}),
             ) {
+                if (wideLyrics) {
+                    Box(Modifier.fillMaxSize().then(contentFade).drawWithCache {
+                        val shade = Color.Black.copy(alpha = .45f)
+                        val scrim = if (direction == LayoutDirection.Ltr) {
+                            Brush.horizontalGradient(listOf(Color.Transparent, shade), size.width * .35f, size.width * .55f)
+                        } else {
+                            Brush.horizontalGradient(listOf(shade, Color.Transparent), size.width * .45f, size.width * .65f)
+                        }
+                        onDrawBehind { drawRect(scrim) }
+                    })
+                }
                 if (immersiveCover) {
                     val tallHeight = with(density) { (sheetWidthPx / TallArtworkAspectRatio).roundToInt().toDp() }
                     Box(Modifier.align(AbsoluteAlignment.TopLeft).fillMaxWidth().height(tallHeight)
@@ -1093,7 +1145,7 @@ internal fun PlayerSheetHost(
                     lyrics = lyrics,
                     library = library,
                     fullVisible = fullVisible,
-                    fullyExpanded = frame.progress == 1f,
+                    landscape = landscape,
                     contentFade = contentFade,
                     sheetDragModifier = fullDragModifier,
                     sheetNestedScroll = sheetNestedScroll,
@@ -1147,12 +1199,14 @@ internal fun PlayerSheetHost(
             artwork = prewarmedArtwork?.source,
             transparent = prewarmedArtwork?.transparent == true,
             variant = variant,
-            immersive = immersiveCover,
+            immersive = immersiveCover || immersiveLyrics,
+            landscape = landscape,
+            insetPixels = insetPixels,
             videoAspectRatio = if (selectedTall) TallArtworkAspectRatio else 1f,
             trackPlaying = state.isPlaying,
             hostSize = hostSize,
             pane = pane,
-            fullTarget = if (immersiveCover) tallTarget else paneSlots[pane].rectIn(hostSize),
+            fullTarget = artworkTarget,
             mini = miniSlot.rectIn(hostSize),
             progress = frame.progress,
             chromeVisible = chromeVisible,

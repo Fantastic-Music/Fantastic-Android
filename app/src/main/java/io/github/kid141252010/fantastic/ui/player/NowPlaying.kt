@@ -10,12 +10,12 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +46,7 @@ import io.github.kid141252010.fantastic.data.validCatalogId
 import io.github.kid141252010.fantastic.data.catalogCountry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -83,7 +87,7 @@ internal fun NowPlayingContent(
     lyrics: LyricsController,
     library: MusicLibrary,
     fullVisible: Boolean,
-    fullyExpanded: Boolean,
+    landscape: Boolean,
     contentFade: Modifier,
     sheetDragModifier: Modifier,
     sheetNestedScroll: NestedScrollConnection,
@@ -237,7 +241,8 @@ internal fun NowPlayingContent(
                 .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
-                val landscape = maxWidth > maxHeight
+                // Both the header and the native lyric rows have a 32dp leading inset.
+                val split = (maxWidth / 2 - 32.dp).coerceAtLeast(0.dp)
                 Box(Modifier.fillMaxWidth().height(32.dp).then(sheetDragModifier))
                 AnimatedContent(
                     targetState = pane,
@@ -247,26 +252,34 @@ internal fun NowPlayingContent(
                 ) { target ->
                     val activePane = target == pane
                     val interactive = fullVisible && activePane && panel == null
-                    val paneSettled = transition.currentState == EnterExitState.Visible && !transition.isRunning
                     val topInset = if (landscape) 0.dp else if (target == PlayerPane.Queue) 32.5.dp else 32.dp
                     BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset)
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
-                        val inset = if (landscape) 0.dp else maxHeight * PlayerControlsHeight
-                        val scrubLyrics = interactive && target == PlayerPane.Lyrics
+                        val inset = when {
+                            !landscape -> maxHeight * PlayerControlsHeight
+                            target == PlayerPane.Lyrics -> LandscapeActionsHeight
+                            else -> 0.dp
+                        }
+                        val scrubLyrics = !landscape && interactive && target == PlayerPane.Lyrics
                         if (scrubLyrics) {
                             DisposableEffect(lyrics) {
                                 onDispose { lyrics.attachedView?.cancelScrubPreview() }
                             }
                         }
                         val controls: @Composable (Modifier) -> Unit = { modifier ->
-                            TransportControls(
+                            if (landscape) LandscapePlayerActions(
+                                modifier = modifier.then(contentFade),
+                                selectedPane = preferredPane,
+                                toggleLyrics = { if (interactive) togglePane(PlayerPane.Lyrics) },
+                                onRoute = { if (interactive) route() },
+                                toggleQueue = { if (interactive) togglePane(PlayerPane.Queue) },
+                            ) else TransportControls(
                                 state, player, preferredPane == PlayerPane.Lyrics, preferredPane == PlayerPane.Queue,
                                 toggleLyrics = { if (interactive) togglePane(PlayerPane.Lyrics) },
                                 toggleQueue = { if (interactive) togglePane(PlayerPane.Queue) },
                                 onQuality = { if (interactive) changePanel(PlayerPanel.Quality) },
                                 onRoute = { if (interactive) route() },
                                 seekEnabled = interactive,
-                                landscape = landscape,
                                 onScrubStart = { if (scrubLyrics) lyrics.attachedView?.beginScrubPreview(it) },
                                 onScrubPreview = { if (scrubLyrics) lyrics.attachedView?.updateScrubPreview(it) },
                                 onScrubCommit = { position ->
@@ -278,20 +291,30 @@ internal fun NowPlayingContent(
                             )
                         }
                         val header: @Composable () -> Unit = {
-                            if (!landscape) CurrentTrackHeader(
+                            if (!landscape || target == PlayerPane.Lyrics) CurrentTrackHeader(
                                 state = state,
-                                artwork = { modifier -> artworkSlot(target, modifier) },
+                                artwork = if (landscape) null else { modifier -> artworkSlot(target, modifier) },
                                 marquee = interactive,
                                 favorite = favorite,
                                 onFavorite = openTrackActions,
                                 onMore = showTrackMenu,
                                 onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
-                                modifier = Modifier.then(sheetDragModifier),
+                                modifier = sheetDragModifier.then(if (landscape) Modifier.padding(top = minOf(32.dp, maxHeight * .08f)) else Modifier),
                                 contentFade = contentFade,
                             )
                         }
                         val detail: @Composable () -> Unit = {
                             if (target == PlayerPane.Lyrics) {
+                                if (landscape) {
+                                    val side = minOf(maxHeight * .5f, (split - 48.dp).coerceAtLeast(0.dp))
+                                    Box(
+                                        Modifier.width(split).fillMaxSize().then(sheetDragModifier)
+                                            .padding(start = 32.dp, bottom = maxHeight * .11f),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        artworkSlot(target, Modifier.size(side))
+                                    }
+                                }
                                 LyricsPlayerPane(
                                     lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
                                     translation, pronunciation, agentNames, annotations,
@@ -301,7 +324,9 @@ internal fun NowPlayingContent(
                                     phraseDictionary = lyricPhraseDictionary,
                                     onSheetDragBy = onLyricsDragBy,
                                     onSheetScrollEnd = onLyricsScrollEnd,
-                                    header = header, controls = if (landscape) null else controls,
+                                    header = header, controls = controls,
+                                    modifier = if (landscape) Modifier.padding(start = split) else Modifier,
+                                    sideBySide = landscape,
                                     contentFade = contentFade,
                                 )
                             } else {
@@ -313,11 +338,12 @@ internal fun NowPlayingContent(
                             }
                         }
                         when {
+                            target == PlayerPane.Lyrics -> detail()
                             landscape -> LandscapePlayer(
                                 state, artwork = { artworkSlot(target, it) }, marquee = interactive,
                                 drag = sheetDragModifier, favorite = favorite, onFavorite = openTrackActions,
                                 onMore = showTrackMenu, onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
-                                onRoute = { if (interactive) route() }, controls = controls, contentFade = contentFade,
+                                actions = controls, contentFade = contentFade,
                                 detail = if (target == PlayerPane.Cover) null else detail,
                             )
                             target == PlayerPane.Cover -> CoverPane(
@@ -335,6 +361,10 @@ internal fun NowPlayingContent(
                             else -> detail()
                         }
                     }
+                }
+                if (landscape && pane == PlayerPane.Lyrics) {
+                    Box(Modifier.align(Alignment.TopCenter).then(contentFade).padding(top = 8.dp)
+                        .size(56.dp, 4.dp).background(Color.White.copy(alpha = .45f), CircleShape))
                 }
             }
         }
