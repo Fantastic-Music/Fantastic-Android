@@ -308,6 +308,7 @@ fun AppShell(app: FantasticApp) {
                     initiallyExpanded = nowPlaying,
                     onExpandedChange = { nowPlaying = it },
                     chromeVisible = !glassSheetState.value,
+                    playerInForeground = !settings && appleMedia == null,
                     onBackOwnershipChange = onPlayerBackOwnershipChange,
                     bottomBar = { frame, chromeInteractive ->
                         Box(

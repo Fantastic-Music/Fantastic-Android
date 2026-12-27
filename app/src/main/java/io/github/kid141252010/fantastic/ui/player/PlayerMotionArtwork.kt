@@ -61,6 +61,7 @@ internal fun PlayerMotionArtwork(
     videoBaseWidthPx: Int,
     playing: Boolean,
     modifier: Modifier,
+    fitVideo: Boolean = false,
     staticArtwork: (@Composable () -> Unit)? = null,
     showMotion: Boolean = true,
     captureMotionFrame: Boolean,
@@ -198,7 +199,8 @@ internal fun PlayerMotionArtwork(
             }
             val preview = variant.previewArtworkUri
             if (videoVisible && videoAlpha < 1f && preview != null) key(preview) {
-                AsyncImage(preview, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(preview, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                    contentScale = if (fitVideo) ContentScale.Fit else ContentScale.Crop)
             }
             Layout(
                 modifier = Modifier.fillMaxSize(),
@@ -221,15 +223,21 @@ internal fun PlayerMotionArtwork(
                     )
                 },
             ) { measurables, constraints ->
-                val nativeHeight = (videoBaseWidthPx / videoAspectRatio).roundToInt().coerceAtLeast(1)
+                val size = videoSize
+                val ratio = if (fitVideo && size.width > 0 && size.height > 0) {
+                    size.width * size.pixelWidthHeightRatio / size.height
+                } else videoAspectRatio
+                val nativeHeight = (videoBaseWidthPx / ratio).roundToInt().coerceAtLeast(1)
                 val video = measurables.single().measure(Constraints.fixed(videoBaseWidthPx, nativeHeight))
                 val width = constraints.maxWidth
                 val height = constraints.maxHeight
-                val scale = maxOf(width / video.width.toFloat(), height / video.height.toFloat())
+                val scaleX = width / video.width.toFloat()
+                val scaleY = height / video.height.toFloat()
+                val scale = if (fitVideo) minOf(scaleX, scaleY) else maxOf(scaleX, scaleY)
                 layout(width, height) {
                     video.placeWithLayer(((width - video.width) * .5f).roundToInt(), ((height - video.height) * .5f).roundToInt()) {
-                        scaleX = scale
-                        scaleY = scale
+                        this.scaleX = scale
+                        this.scaleY = scale
                     }
                 }
             }

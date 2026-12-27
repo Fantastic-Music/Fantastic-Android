@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -240,7 +239,8 @@ internal fun NowPlayingContent(
             Modifier.fillMaxSize().panelTouchBoundary()
                 .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
+            val safeArea = if (landscape) Modifier else Modifier.statusBarsPadding()
+            BoxWithConstraints(safeArea.fillMaxSize().navigationBarsPadding().displayCutoutPadding()) {
                 // Both the header and the native lyric rows have a 32dp leading inset.
                 val split = (maxWidth / 2 - 32.dp).coerceAtLeast(0.dp)
                 Box(Modifier.fillMaxWidth().height(32.dp).then(sheetDragModifier))
@@ -306,13 +306,8 @@ internal fun NowPlayingContent(
                         val detail: @Composable () -> Unit = {
                             if (target == PlayerPane.Lyrics) {
                                 if (landscape) {
-                                    val side = minOf(maxHeight * .5f, (split - 48.dp).coerceAtLeast(0.dp))
-                                    Box(
-                                        Modifier.width(split).fillMaxSize().then(sheetDragModifier)
-                                            .padding(start = 32.dp, bottom = maxHeight * .11f),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        artworkSlot(target, Modifier.size(side))
+                                    LandscapeArtwork(Modifier.fillMaxWidth(.5f).then(sheetDragModifier)) {
+                                        artworkSlot(target, it)
                                     }
                                 }
                                 LyricsPlayerPane(

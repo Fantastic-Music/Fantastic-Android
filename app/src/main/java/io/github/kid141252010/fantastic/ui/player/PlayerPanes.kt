@@ -76,6 +76,13 @@ private val ControlsFadeIn = tween<Float>(ControlsFadeMs, easing = Easing { it *
 private val ControlsFadeOut = tween<Float>(ControlsFadeMs, easing = Easing { 1f - (1f - it) * (1f - it) })
 
 @Composable
+internal fun LandscapeArtwork(modifier: Modifier, artwork: @Composable (Modifier) -> Unit) {
+    Box(modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+        artwork(Modifier.aspectRatio(1f))
+    }
+}
+
+@Composable
 internal fun LandscapePlayer(
     state: PlayerState,
     artwork: @Composable (Modifier) -> Unit,
@@ -91,9 +98,7 @@ internal fun LandscapePlayer(
 ) {
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         if (detail == null) {
-            Box(Modifier.weight(1f).fillMaxSize().then(drag).padding(24.dp), contentAlignment = Alignment.Center) {
-                artwork(Modifier.aspectRatio(1f))
-            }
+            LandscapeArtwork(Modifier.weight(1f).then(drag), artwork)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
             val inlineArt = detail != null && maxHeight < LandscapeActionsHeight + 60.dp * 2 + 32.dp
