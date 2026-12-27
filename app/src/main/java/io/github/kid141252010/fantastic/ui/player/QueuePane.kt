@@ -284,7 +284,7 @@ private fun QueueRow(
         }) {
         Row(Modifier.fillMaxWidth().height(60.dp).clickable(enabled = selectable, onClick = onSelect).padding(start = 32.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(entry.track.artwork(96), null, contentScale = ContentScale.Crop,
+            AsyncImage(entry.track.artwork(96, preferAlpha = true), null, contentScale = ContentScale.Fit,
                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(5.dp)))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f).padding(end = 16.dp)) {

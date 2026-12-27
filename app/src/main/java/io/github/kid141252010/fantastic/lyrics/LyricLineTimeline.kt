@@ -36,6 +36,7 @@ internal class LyricLineTimeline(
         val begin: Long,
         val boundary: Long,
         val duration: Long,
+        val response: Double,
         val natural: Boolean,
         val joinsOverlap: Boolean,
     ) {
@@ -79,6 +80,7 @@ internal class LyricLineTimeline(
         var groupStartsNaturally = false
         var firstInGroup = -1
         var joinsOverlap = false
+        var gap = 0L
         for (i in ordered.indices) {
             val index = ordered[i]
             val begin = begins[index]
@@ -87,12 +89,14 @@ internal class LyricLineTimeline(
             if (firstInGroup < 0) {
                 firstInGroup = index
                 joinsOverlap = previousEnd > begin
+                gap = if (previousEnd == Long.MIN_VALUE) 0L else begin - previousEnd
             }
             previousEnd = maxOf(previousEnd, ends[index])
             groupOf[index] = groups.size
             if (next != null && begins[next] == begin) continue
             val previous = groups.lastOrNull()?.begin ?: Long.MIN_VALUE
-            groups.add(MoveGroup(firstInGroup, begin, previous, durations[firstInGroup], groupStartsNaturally, joinsOverlap))
+            groups.add(MoveGroup(firstInGroup, begin, previous, durations[firstInGroup],
+                LyricMotion.playbackResponse(gap), groupStartsNaturally, joinsOverlap))
             groupStartsNaturally = false
             firstInGroup = -1
         }
@@ -158,6 +162,8 @@ internal class LyricLineTimeline(
         private set
     private var moveFrameMs = -1L
     var duration = 560L
+        private set
+    var response = 0.0
         private set
     var groupChanged = false
         private set
@@ -291,6 +297,7 @@ internal class LyricLineTimeline(
         overlapMove = handoff && target == firstSinging
         anchor = target
         duration = durations[target]
+        response = group.response
         if (overlapMove) {
             // A handoff is local to the departing row, regardless of how long the ensemble continues.
             moveStartsAt = minOf(ends[previousAnchor], position)

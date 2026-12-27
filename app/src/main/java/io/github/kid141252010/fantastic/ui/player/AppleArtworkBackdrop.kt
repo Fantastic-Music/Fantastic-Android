@@ -36,6 +36,7 @@ import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.size.Scale
 import io.github.kid141252010.fantastic.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -62,6 +63,7 @@ internal fun rememberPrewarmedArtwork(artwork: String?, fallback: String?, playe
             val request = ImageRequest.Builder(context)
                 .data(url)
                 .size(playerSize.width.coerceAtLeast(1))
+                .scale(Scale.FIT)
                 .allowHardware(false)
                 .build()
             val result = imageLoader.execute(request)
@@ -72,15 +74,28 @@ internal fun rememberPrewarmedArtwork(artwork: String?, fallback: String?, playe
         if (BuildConfig.DEBUG && source != null) {
             Log.d("FantasticMotion", "Artwork host=${playerSize.width}px decoded=${source.width}x${source.height} fallback=${requested == null}")
         }
-        val frame = source?.let { bitmap ->
-            withContext(Dispatchers.Default) {
+        val result = withContext(Dispatchers.Default) {
+            val frame = source?.let { bitmap ->
                 ArtworkBuffers().render(bitmap, playerSize.width.toFloat(), playerSize.height.toFloat(), 0L,
                     downscale, saturation, blackScrim, whiteScrim)
             }
+            PrewarmedArtwork(artwork, source, frame, downscale, saturation, blackScrim, whiteScrim,
+                transparent = source?.hasTransparentPixels() == true)
         }
-        if (isActive) prewarmed = PrewarmedArtwork(artwork, source, frame, downscale, saturation, blackScrim, whiteScrim)
+        if (isActive) prewarmed = result
     }
     return prewarmed
+}
+
+// hasAlpha reports the format, not whether the image actually needs a transparent outline.
+private fun Bitmap.hasTransparentPixels(): Boolean {
+    if (!hasAlpha()) return false
+    val row = IntArray(width)
+    for (y in 0 until height) {
+        getPixels(row, 0, row.size, 0, y, row.size, 1)
+        if (row.any { it ushr 24 != 255 }) return true
+    }
+    return false
 }
 
 internal class PrewarmedArtwork(
@@ -91,6 +106,7 @@ internal class PrewarmedArtwork(
     val saturation: Float,
     val blackScrim: Float,
     val whiteScrim: Float,
+    val transparent: Boolean,
 ) {
     var elapsedNanos: Long = 0L
 }

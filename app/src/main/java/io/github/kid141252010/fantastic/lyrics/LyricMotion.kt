@@ -81,7 +81,14 @@ internal object LyricMotion {
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)
 
     fun lineDuration(gap: Long): Long = (520 + (gap.coerceIn(200, 750) - 200) * (80f / 550)).roundToInt().toLong()
-    /** Short gaps use a firmer critically damped spring; the existing arrival deadline stays fixed. */
+
+    /** Dimensionless frequency: shorten the whole response together when a fast line cuts the window. */
+    fun playbackResponse(gap: Long): Double {
+        val spacing = fraction(gap.coerceIn(200L, 750L) - 200L, 550L)
+        return 2.0 * PI * lineDuration(gap) / (480.0 + 270.0 * spacing)
+    }
+
+    /** Keep the original response for scrubbing and non-playback moves. */
     fun lineSpringTension(durationMs: Long): Double =
         (1.15 - fraction(durationMs - 520L, 80L) * .30).coerceIn(.85, 1.15).toDouble()
     /** Normalized damping stays in the critical-damping band while gap length changes. */
@@ -109,12 +116,16 @@ internal object LyricMotion {
         private var progressFrom = 0f
         private var initialVelocity = 0.0
         private var stiffness = 0.0
+        private var response = 0.0
+        private var endDistance = 0.0
+        private var endTangent = 0.0
         private var startAt = Long.MIN_VALUE
         private var endAt = Long.MIN_VALUE
         private var nextTarget = 0f
         private var nextStart = Long.MAX_VALUE
         private var nextEnd = 0L
         private var nextBackingShare = 0.0
+        private var nextResponse = 0.0
 
         fun reset(visualTop: Float) {
             target = visualTop
@@ -122,6 +133,7 @@ internal object LyricMotion {
             velocity = 0.0
             offset = 0.0
             backingShare = 0.0
+            response = 0.0
             progressFrom = 0f
             startAt = Long.MIN_VALUE
             endAt = Long.MIN_VALUE
@@ -181,20 +193,23 @@ internal object LyricMotion {
 
         fun retarget(
             top: Float, visualTop: Float, start: Long, end: Long, now: Long, backingShare: Double,
+            response: Double,
             keepEarlierStart: Boolean, replacePendingTiming: Boolean,
         ) {
             if (nextStart != Long.MAX_VALUE && nextTarget == top) {
                 if (replacePendingTiming) reschedule(start, end, now)
                 return
             }
+            val canAdvance = position == visualTop
             if (nextStart <= now) beginNext()
             // A newer playback target can supersede an unstarted trailing row, but cannot keep delaying it.
             val handoff = if (keepEarlierStart) minOf(nextStart, start) else start
             nextStart = Long.MAX_VALUE
             if (target == top && (now < endAt || visualTop == top)) return
             if (handoff <= now) {
-                // Preserve the actual screen position captured before RecyclerView reflowed the row.
-                position = visualTop
+                // Consume the elapsed frame unless layout or the crossing guard displaced this row.
+                if (canAdvance) sampleSpring(now) else position = visualTop
+                this.response = response
                 this.backingShare = backingShare
                 startSpring(top, now, end)
                 progressFrom = 0f
@@ -203,6 +218,7 @@ internal object LyricMotion {
                 nextStart = handoff
                 nextEnd = end
                 nextBackingShare = backingShare
+                nextResponse = response
             }
         }
 
@@ -223,6 +239,7 @@ internal object LyricMotion {
             val start = maxOf(nextStart, startAt)
             sampleSpring(start)
             backingShare = nextBackingShare
+            response = nextResponse
             startSpring(nextTarget, start, nextEnd)
             progressFrom = 0f
             nextStart = Long.MAX_VALUE
@@ -234,6 +251,14 @@ internal object LyricMotion {
             startAt = start
             endAt = maxOf(start, end)
             stiffness = springStiffness()
+            if (response > 0.0) {
+                // Cancel the residual position and velocity at the deadline without changing either at t=0.
+                val duration = (endAt - startAt).toDouble()
+                val decay = exp(-stiffness * duration)
+                val slope = initialVelocity + stiffness * springOffset
+                endDistance = (springOffset + slope * duration) * decay
+                endTangent = (slope * decay - stiffness * endDistance) * duration
+            }
             target = top
         }
 
@@ -243,7 +268,8 @@ internal object LyricMotion {
         private fun springStiffness(): Double = if (offset == 0.0 || endAt == startAt) 0.0 else {
             val duration = endAt - startAt
             maxOf(
-                lineSettle * lineSpringTension(duration) / (duration * lineSpringDamping(duration)),
+                if (response > 0.0) response / duration
+                else lineSettle * lineSpringTension(duration) / (duration * lineSpringDamping(duration)),
                 -initialVelocity / springOffset,
             )
         }
@@ -256,8 +282,7 @@ internal object LyricMotion {
             }
             val elapsed = (now - startAt).coerceAtLeast(0L).toDouble()
             val remaining = (endAt - now).toDouble()
-            // Run the same spring up to its last time constant, then finish at rest at the deadline.
-            val tail = ((1.0 / stiffness) - remaining).coerceAtLeast(0.0) / remaining
+            val tail = if (response > 0.0) 0.0 else ((1.0 / stiffness) - remaining).coerceAtLeast(0.0) / remaining
             val time = elapsed + tail * tail * remaining
             val decay = exp(-stiffness * time)
             val spring = springOffset
@@ -265,10 +290,15 @@ internal object LyricMotion {
             val displacement = spring + slope * time
             var distance = displacement * decay
             velocity = (slope - stiffness * displacement) * decay * (1.0 + tail * (2.0 + tail))
+            val duration = (endAt - startAt).toDouble()
+            val u = elapsed / duration
+            if (response > 0.0) {
+                // Cubic Hermite endpoint correction, including its derivative for mid-flight retargets.
+                distance -= u * u * ((3.0 - 2.0 * u) * endDistance + (u - 1.0) * endTangent)
+                velocity -= u * (6.0 * (1.0 - u) * endDistance + (3.0 * u - 2.0) * endTangent) / duration
+            }
             if (backingShare > 0.0) {
                 // Move a little more backing distance earlier while preserving a zero-speed arrival.
-                val duration = (endAt - startAt).toDouble()
-                val u = elapsed / duration
                 val rest = (1.0 - u).coerceIn(0.0, 1.0)
                 val backing = offset - spring
                 val smoothStep = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))

@@ -27,7 +27,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -57,13 +56,12 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerMotionArtwork(
-    artwork: Any?,
     variant: AppleMotionVariant?,
     videoAspectRatio: Float,
     videoBaseWidthPx: Int,
     playing: Boolean,
     modifier: Modifier,
-    stroke: Boolean = false,
+    staticArtwork: (@Composable () -> Unit)? = null,
     showMotion: Boolean = true,
     captureMotionFrame: Boolean,
     onMotionFrame: (Bitmap?) -> Unit,
@@ -80,7 +78,7 @@ internal fun PlayerMotionArtwork(
     }
     val dataSource = factory
     Box(modifier) {
-        PlayerArtwork(artwork, Modifier.fillMaxSize(), 0.dp, stroke = stroke)
+        staticArtwork?.invoke()
         if (variant != null && hlsMasterUrl != null && dataSource != null) {
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val player = remember(context, hlsMasterUrl, dataSource) {

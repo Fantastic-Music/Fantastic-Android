@@ -213,6 +213,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var firstVisibleLyric = Int.MAX_VALUE
     private var pendingMovePosition = NO_POSITION
     private var pendingMoveDuration = 0L
+    private var pendingResponse = 0.0
     private var pendingMoveAt = 0L
     private var pendingArrivalAt = 0L
     private var pendingEarliestAt = 0L
@@ -243,6 +244,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     private var fadeBottomSize = 0
     private var controlsInset = 0
     private var controlsVisibility = 1f
+    private var sideBySide = false
     private var bottomFadeFirstClear = 0f
     private var bottomFadeSecondClear = 0f
     private var tapTargetStartY = NO_POSITION
@@ -292,12 +294,13 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
     internal val hasSheetTouch get() = sheetTouchTracker != null && touch
 
     val visibleLyricCount: Int get() = (0 until childCount).count { getChildAt(it).contentDescription?.isNotBlank() == true }
-    internal fun setControlsInset(value: Int, visibility: Float) {
+    internal fun setControlsInset(value: Int, visibility: Float, sideBySide: Boolean) {
         val inset = value.coerceAtLeast(0)
         val fraction = visibility.coerceIn(0f, 1f)
-        val insetChanged = controlsInset != inset
+        val insetChanged = controlsInset != inset || this.sideBySide != sideBySide
         if (!insetChanged && controlsVisibility == fraction) return
         controlsInset = inset
+        this.sideBySide = sideBySide
         controlsVisibility = fraction
         if (insetChanged) {
             updateViewport()
@@ -1309,7 +1312,8 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         }
         val leadingSweep = !previewing && !emphasized && hasPlaybackAnchor && row.lyric != null &&
             row.sweepState.canLead(currentTime) && lineTimeline?.beforeOnset(row.lyricIndex, currentTime) == true
-        val paintChanged = view.position != currentTime || view.reduceMotion != !animate
+        val paintChanged = view.reduceMotion != !animate ||
+            (view.position != currentTime && (sourceEmphasized || leadingSweep || view.paintsPlaybackTime(now)))
         view.setScrubPreview(preview?.mask?.toLong() ?: 0L, previewing)
         view.position = currentTime
         view.reduceMotion = !animate
@@ -1542,6 +1546,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
             pendingResize = false
             pendingMovePosition = position
             pendingMoveDuration = if (returnMovePending) LyricMotion.followReturnMs else selectedDuration
+            pendingResponse = playbackMove?.response ?: 0.0
             val playbackSchedule = playbackMove?.takeUnless { it.moveStartsNaturally || it.overlapMove }
             pendingPlaybackMove = playbackSchedule != null
             pendingStaggerFrom = if (playbackMove == null) NO_POSITION else staggerFrom
@@ -1696,6 +1701,7 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
                 val end = if (scheduledMove) pendingArrivalAt + stagger else start + pendingMoveDuration
                 // Only the incoming row and its followers travel the extra backing height.
                 row.move.retarget(top, visualTop, start, end, now, if (p >= pivot) backingShare else 0.0,
+                    response = if (scheduledMove) pendingResponse else 0.0,
                     keepEarlierStart = scheduledMove && p > pivot, replacePendingTiming = !scheduledMove)
             } else if (row.moveLayout == moveLayout - 1L) {
                 row.move.rebase(top, now)
@@ -1852,7 +1858,10 @@ internal class NativeLyricsView(context: Context) : RecyclerView(context) {
         if (scrollState == SCROLL_STATE_IDLE && !keepVisible) isVerticalScrollBarEnabled = false
     }
 
-    private fun focusOffset() = (.08f * height).roundToInt().minus(dp(2f)).coerceAtLeast(0)
+    private fun focusOffset(): Int {
+        val anchor = if (sideBySide) .30f else .08f
+        return ((anchor * height).roundToInt() - dp(2f)).coerceAtLeast(0)
+    }
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
 
     private fun spanStarts(song: LyricSong?): LongArray {

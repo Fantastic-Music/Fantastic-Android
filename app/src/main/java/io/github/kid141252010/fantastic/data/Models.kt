@@ -46,13 +46,13 @@ data class Track(
     val artistCountry: String? = null,
     val albumCountry: String? = null,
 ) {
-    fun artwork(size: Int): String? {
+    fun artwork(size: Int, preferAlpha: Boolean = false): String? {
         // QQ 封面只有固定几档尺寸，其他尺寸（如 600、120）返回 404；取不小于所需的最小一档
         val px = if (source == Source.QQ) QQ_ARTWORK_SIZES.firstOrNull { it >= size } ?: QQ_ARTWORK_SIZES.last() else size
         return artworkTemplate
             ?.replace("{w}", px.toString())
             ?.replace("{h}", px.toString())
-            ?.replace("{f}", "jpg")
+            ?.replace("{f}", if (preferAlpha && source == Source.Apple) "webp" else "jpg")
     }
 
     fun artistArtwork(size: Int): String? = artistArtworkTemplate

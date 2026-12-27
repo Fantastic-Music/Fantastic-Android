@@ -236,7 +236,8 @@ internal fun NowPlayingContent(
             Modifier.fillMaxSize().panelTouchBoundary()
                 .then(if (panel != null) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
-            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
+            BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().displayCutoutPadding()) {
+                val landscape = maxWidth > maxHeight
                 Box(Modifier.fillMaxWidth().height(32.dp).then(sheetDragModifier))
                 AnimatedContent(
                     targetState = pane,
@@ -247,9 +248,10 @@ internal fun NowPlayingContent(
                     val activePane = target == pane
                     val interactive = fullVisible && activePane && panel == null
                     val paneSettled = transition.currentState == EnterExitState.Visible && !transition.isRunning
-                    BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (target == PlayerPane.Queue) 32.5.dp else 32.dp)
+                    val topInset = if (landscape) 0.dp else if (target == PlayerPane.Queue) 32.5.dp else 32.dp
+                    BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset)
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
-                        val inset = maxHeight * PlayerControlsHeight
+                        val inset = if (landscape) 0.dp else maxHeight * PlayerControlsHeight
                         val scrubLyrics = interactive && target == PlayerPane.Lyrics
                         if (scrubLyrics) {
                             DisposableEffect(lyrics) {
@@ -264,6 +266,7 @@ internal fun NowPlayingContent(
                                 onQuality = { if (interactive) changePanel(PlayerPanel.Quality) },
                                 onRoute = { if (interactive) route() },
                                 seekEnabled = interactive,
+                                landscape = landscape,
                                 onScrubStart = { if (scrubLyrics) lyrics.attachedView?.beginScrubPreview(it) },
                                 onScrubPreview = { if (scrubLyrics) lyrics.attachedView?.updateScrubPreview(it) },
                                 onScrubCommit = { position ->
@@ -275,7 +278,7 @@ internal fun NowPlayingContent(
                             )
                         }
                         val header: @Composable () -> Unit = {
-                            CurrentTrackHeader(
+                            if (!landscape) CurrentTrackHeader(
                                 state = state,
                                 artwork = { modifier -> artworkSlot(target, modifier) },
                                 marquee = interactive,
@@ -287,8 +290,37 @@ internal fun NowPlayingContent(
                                 contentFade = contentFade,
                             )
                         }
-                        when (target) {
-                            PlayerPane.Cover -> CoverPane(
+                        val detail: @Composable () -> Unit = {
+                            if (target == PlayerPane.Lyrics) {
+                                LyricsPlayerPane(
+                                    lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
+                                    translation, pronunciation, agentNames, annotations,
+                                    onTranslationChange, onPronunciationChange, onAgentNamesChange,
+                                    blur = lyricBlur,
+                                    layoutOptions = lyricLayout,
+                                    phraseDictionary = lyricPhraseDictionary,
+                                    onSheetDragBy = onLyricsDragBy,
+                                    onSheetScrollEnd = onLyricsScrollEnd,
+                                    header = header, controls = if (landscape) null else controls,
+                                    contentFade = contentFade,
+                                )
+                            } else {
+                                QueuePane(state, player, inset, Modifier.fillMaxSize(), contentFade,
+                                    onScrollToStartChanged = onQueueAtTopChanged, header = header)
+                                if (!landscape) {
+                                    controls(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).panelTouchBoundary())
+                                }
+                            }
+                        }
+                        when {
+                            landscape -> LandscapePlayer(
+                                state, artwork = { artworkSlot(target, it) }, marquee = interactive,
+                                drag = sheetDragModifier, favorite = favorite, onFavorite = openTrackActions,
+                                onMore = showTrackMenu, onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
+                                onRoute = { if (interactive) route() }, controls = controls, contentFade = contentFade,
+                                detail = if (target == PlayerPane.Cover) null else detail,
+                            )
+                            target == PlayerPane.Cover -> CoverPane(
                                 state = state,
                                 artwork = { modifier -> artworkSlot(target, modifier) },
                                 marquee = interactive,
@@ -300,23 +332,7 @@ internal fun NowPlayingContent(
                                 controls = controls,
                                 contentFade = contentFade,
                             )
-                            PlayerPane.Lyrics -> LyricsPlayerPane(
-                                lyrics, state.mediaId, state.isPlaying, lyricsStatus, lyricsError, inset, interactive,
-                                translation, pronunciation, agentNames, annotations,
-                                onTranslationChange, onPronunciationChange, onAgentNamesChange,
-                                blur = lyricBlur,
-                                layoutOptions = lyricLayout,
-                                phraseDictionary = lyricPhraseDictionary,
-                                onSheetDragBy = onLyricsDragBy,
-                                onSheetScrollEnd = onLyricsScrollEnd,
-                                header = header, controls = controls,
-                                contentFade = contentFade,
-                            )
-                            PlayerPane.Queue -> {
-                                QueuePane(state, player, inset, Modifier.fillMaxSize(), contentFade,
-                                    onScrollToStartChanged = onQueueAtTopChanged, header = header)
-                                controls(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(inset).panelTouchBoundary())
-                            }
+                            else -> detail()
                         }
                     }
                 }

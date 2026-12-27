@@ -1124,7 +1124,7 @@ private fun ArtistDetailHero(
                 Md3MediaArtwork(preview, Modifier.fillMaxSize(), shape = artworkShape, icon = Icons.Rounded.Person)
                 if (motion != null && !motionFailed && motionEnabled && android.animation.ValueAnimator.areAnimatorsEnabled()) {
                     PlayerMotionArtwork(
-                        artwork = preview, variant = motion, videoAspectRatio = aspectRatio,
+                        variant = motion, videoAspectRatio = aspectRatio,
                         videoBaseWidthPx = with(LocalDensity.current) { maxWidth.roundToPx() }.coerceAtLeast(1),
                         playing = true, modifier = Modifier.fillMaxSize(), captureMotionFrame = false,
                         onMotionFrame = {}, onMotionError = { motionFailed = true },

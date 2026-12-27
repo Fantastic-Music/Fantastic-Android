@@ -304,6 +304,7 @@ private fun LayoutCoordinates.artworkSlotIn(root: LayoutCoordinates?): ArtworkSl
 @Composable
 private fun PlayerSheetArtwork(
     artwork: Bitmap?,
+    transparent: Boolean,
     variant: AppleMotionVariant?,
     immersive: Boolean,
     videoAspectRatio: Float,
@@ -416,6 +417,8 @@ private fun PlayerSheetArtwork(
     val left = bounds?.left?.roundToInt() ?: 0
     val top = bounds?.top?.roundToInt() ?: 0
     val showMotion = bounds != null && artworkProgress > 0f && pane == PlayerPane.Cover
+    val staticCover = !immersiveLayer && !(showMotion && variant != null)
+    val preserveOutline = staticCover && transparent
     val click = when {
         bounds == null || !chromeVisible || !unobscured -> Modifier.clearAndSetSemantics {}
         progress == 0f -> Modifier.semantics { contentDescription = AppText.get(R.string.player_open_now_playing) }
@@ -432,20 +435,24 @@ private fun PlayerSheetArtwork(
                 .graphicsLayer {
                     translationX = (bounds?.left ?: 0f) - left
                     translationY = (bounds?.top ?: 0f) - top
-                    shape = artworkShape
-                    clip = true
-                    shadowElevation = elevation.toPx()
-                    compositingStrategy = if (immersiveLayer) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-                }.then(bottomFade),
+                },
             content = {
                 PlayerMotionArtwork(
-                    artwork = artwork,
                     variant = variant,
                     videoAspectRatio = videoAspectRatio,
                     videoBaseWidthPx = videoBaseWidthPx,
                     playing = showMotion && unobscured,
-                    modifier = Modifier.fillMaxSize(),
-                    stroke = artworkProgress == 1f && pane != PlayerPane.Cover,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        shape = artworkShape
+                        clip = !preserveOutline
+                        shadowElevation = if (preserveOutline) 0f else elevation.toPx()
+                        compositingStrategy = if (immersiveLayer) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                    }.then(bottomFade),
+                    staticArtwork = {
+                        PlayerArtwork(artwork, Modifier.fillMaxSize(),
+                            stroke = !preserveOutline && artworkProgress == 1f && pane != PlayerPane.Cover,
+                            immersive = showMotion && videoAspectRatio < 1f)
+                    },
                     showMotion = showMotion,
                     captureMotionFrame = captureMotionFrame,
                     onMotionFrame = onMotionFrame,
@@ -458,8 +465,14 @@ private fun PlayerSheetArtwork(
             } else {
                 val width = bounds.width.roundToInt().coerceAtLeast(1)
                 val height = bounds.height.roundToInt().coerceAtLeast(1)
-                val image = measurables.single().measure(Constraints.fixed(width, height))
-                layout(width, height) { image.place(0, 0) }
+                // Fit the artwork layer, not the gesture target or the animated slot.
+                val imageSize = if (staticCover && artwork != null && artwork.width != artwork.height) {
+                    val scale = minOf(width.toFloat() / artwork.width, height.toFloat() / artwork.height)
+                    Constraints.fixed((artwork.width * scale).roundToInt().coerceAtLeast(1),
+                        (artwork.height * scale).roundToInt().coerceAtLeast(1))
+                } else Constraints.fixed(width, height)
+                val image = measurables.single().measure(imageSize)
+                layout(width, height) { image.place((width - image.width) / 2, (height - image.height) / 2) }
             }
         }
     }
@@ -546,7 +559,7 @@ internal fun PlayerSheetHost(
     var artworkUnobscured by remember(state.mediaId) { mutableStateOf(true) }
     val track = state.currentTrack
     val playerArtworkUri = if (hasTrack) remember(track, state.artworkUri, hostSize.width) {
-        track?.artwork(hostSize.width.coerceAtLeast(1))?.takeIf { it.isNotBlank() } ?: state.artworkUri
+        track?.artwork(hostSize.width.coerceAtLeast(1), preferAlpha = true)?.takeIf { it.isNotBlank() } ?: state.artworkUri
     } else null
     val prewarmedArtwork = rememberPrewarmedArtwork(playerArtworkUri, state.artworkUri, hostSize)
     var motionArtwork by remember(track, apple) { mutableStateOf<AppleMotionArtwork?>(null) }
@@ -1132,6 +1145,7 @@ internal fun PlayerSheetHost(
         }
         if (hasTrack) PlayerSheetArtwork(
             artwork = prewarmedArtwork?.source,
+            transparent = prewarmedArtwork?.transparent == true,
             variant = variant,
             immersive = immersiveCover,
             videoAspectRatio = if (selectedTall) TallArtworkAspectRatio else 1f,

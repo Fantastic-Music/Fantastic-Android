@@ -115,6 +115,9 @@ private val TransportActionSize = 60.dp
 private val TransportActionBottomMargin = 14.dp
 private val TransportDistance = 40.dp
 
+internal fun landscapeTransportHeight(live: Boolean) =
+    (if (live) 27.dp else TransportTopHeight) + TransportActionSize + TransportActionBottomMargin
+
 @Composable
 internal fun TransportControls(
     state: PlayerState,
@@ -126,6 +129,7 @@ internal fun TransportControls(
     onQuality: () -> Unit,
     onRoute: () -> Unit,
     seekEnabled: Boolean,
+    landscape: Boolean,
     onScrubStart: ((Long) -> Unit)? = null,
     onScrubPreview: ((Long) -> Unit)? = null,
     onScrubCommit: ((Long) -> Unit)? = null,
@@ -157,7 +161,7 @@ internal fun TransportControls(
     }
 
     val progress = if (!canSeek) 0f else if (dragging) dragFraction else (position.toDouble() / duration).toFloat().coerceIn(0f, 1f)
-    val routeName = rememberPlatformRouteName()
+    val routeName = if (landscape) null else rememberPlatformRouteName()
     val externalRouteDescription = routeName?.takeIf { it.isNotBlank() }
     val source = state.currentTrack?.source
     val presentation = qualityPresentation(source, state.qualityLabel, state.audioDetails)
@@ -182,6 +186,12 @@ internal fun TransportControls(
         val actionTop = (height - TransportActionBottomMargin - TransportActionSize).coerceAtLeast(0.dp)
         val centerY = ((topRegionHeight + actionTop) / 2f).coerceAtLeast(TransportActionSize / 2f)
         val controlTop = (centerY - TransportActionSize / 2f).coerceAtLeast(0.dp)
+        val button = if (landscape) minOf(TransportActionSize, width / 5f) else TransportActionSize
+        val pitch = if (landscape) maxOf(button, (width - 64.dp - button) / 4f) else TransportActionSize + TransportDistance
+        val skipOffset = if (landscape) pitch else TransportActionSize / 2f + TransportDistance + 31.dp
+        val skipWidth = if (landscape) button else 62.dp
+        val skipHeight = if (landscape) button else 56.dp
+        val playTop = if (landscape) topRegionHeight else controlTop
 
         Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(topRegionHeight)
@@ -269,8 +279,8 @@ internal fun TransportControls(
             description = stringResource(R.string.player_previous),
             enabled = state.hasPrevious,
             onClick = player::previous,
-            modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = -(TransportActionSize / 2f + TransportDistance + 31.dp),
-                y = controlTop + (TransportActionSize - 56.dp) / 2f).size(62.dp, 56.dp),
+            modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = -skipOffset,
+                y = playTop + (button - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
             PlayerGlyph(
                 PlayerSymbol.Previous,
@@ -284,7 +294,7 @@ internal fun TransportControls(
             description = if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause),
             enabled = playbackEnabled,
             onClick = player::togglePlay,
-            modifier = Modifier.align(Alignment.TopCenter).offset(y = controlTop).size(TransportActionSize),
+            modifier = Modifier.align(Alignment.TopCenter).offset(y = playTop).size(button),
         ) {
             PlayerGlyph(playSymbol, null, TransportPrimary, Modifier.size(playSymbol.intrinsicSize))
         }
@@ -292,8 +302,8 @@ internal fun TransportControls(
             description = stringResource(R.string.player_next),
             enabled = state.hasNext,
             onClick = player::next,
-            modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = TransportActionSize / 2f + TransportDistance + 31.dp,
-                y = controlTop + (TransportActionSize - 56.dp) / 2f).size(62.dp, 56.dp),
+            modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = skipOffset,
+                y = playTop + (button - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
             PlayerGlyph(
                 PlayerSymbol.Next,
@@ -303,13 +313,13 @@ internal fun TransportControls(
             )
         }
 
-        val bottomTop = (height - TransportActionBottomMargin - TransportActionSize).coerceAtLeast(0.dp)
+        val bottomTop = if (landscape) playTop else actionTop
+        val outerOffset = if (landscape) pitch * 2 else pitch
         ControlTarget(
             description = stringResource(R.string.player_lyrics),
             selected = lyrics,
             onClick = toggleLyrics,
-            modifier = Modifier.align(Alignment.TopCenter).offset(x = -(TransportActionSize / 2f + TransportDistance + 30.dp), y = bottomTop)
-                .size(TransportActionSize),
+            modifier = Modifier.align(Alignment.TopCenter).offset(x = -outerOffset, y = bottomTop).size(button),
         ) {
             Icon(
                 imageVector = if (lyrics) Icons.Filled.Lyrics else Icons.Outlined.Lyrics,
@@ -319,7 +329,7 @@ internal fun TransportControls(
             )
         }
 
-        Box(Modifier.align(Alignment.TopCenter).offset(y = bottomTop).size(TransportActionSize)) {
+        if (!landscape) Box(Modifier.align(Alignment.TopCenter).offset(y = bottomTop).size(TransportActionSize)) {
             ControlTarget(
                 description = if (externalRouteDescription != null) stringResource(R.string.player_audio_output_named, externalRouteDescription) else stringResource(R.string.player_audio_output),
                 selected = externalRouteDescription != null,
@@ -340,8 +350,7 @@ internal fun TransportControls(
                     .widthIn(max = width), 16, FontWeight.SemiBold)
         }
 
-        Box(Modifier.align(Alignment.TopCenter).offset(x = TransportActionSize / 2f + TransportDistance + 30.dp, y = bottomTop)
-            .size(TransportActionSize)) {
+        Box(Modifier.align(Alignment.TopCenter).offset(x = outerOffset, y = bottomTop).size(button)) {
             ControlTarget(
                 description = stringResource(R.string.player_playing_next),
                 selected = queue,
@@ -501,7 +510,7 @@ private fun TransportText(value: String, color: Color, modifier: Modifier, size:
 }
 
 @Composable
-private fun rememberPlatformRouteName(): String? {
+internal fun rememberPlatformRouteName(): String? {
     val context = LocalContext.current
     var selectedRouteName by remember { mutableStateOf<String?>(null) }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

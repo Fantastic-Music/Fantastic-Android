@@ -1041,6 +1041,10 @@ internal class LyricInkView(context: Context) : View(context) {
     // The word clock can reach a short first token before the paragraph owns any line ink.
     private fun currentSweepAlpha(now: Long): Float = if (leadingSweep) 1f else currentAlpha(now)
 
+    // Translation and blur move a cached display list. Only live ink needs the playback clock in onDraw.
+    internal fun paintsPlaybackTime(now: Long): Boolean = interlude || backingHeightDuration > 0L ||
+        (isWord && (sweepActive || currentSweepAlpha(now) > 0f || wordLiftReturnAt != Long.MIN_VALUE))
+
     internal fun hasActiveTextSweep(now: Long): Boolean {
         val model = line ?: return false
         val state = sweepState

@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.ui.player
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Typeface
 import android.os.Build
@@ -11,6 +12,7 @@ import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,21 +22,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import coil3.compose.AsyncImage
 import io.github.kid141252010.fantastic.data.FontWeights
 import io.github.kid141252010.fantastic.ui.CircularTouchScope
 import io.github.kid141252010.fantastic.ui.theme.LocalAmFonts
@@ -46,21 +46,17 @@ internal val PlayerPrimary = Color(0xF0FFFFFF)
 internal val PlayerSecondary = Color(0x73FFFFFF)
 
 @Composable
-internal fun PlayerArtwork(
-    model: Any?, modifier: Modifier, radius: Dp, elevation: Dp = 0.dp, description: String? = null,
-    stroke: Boolean = true,
-    onClick: (() -> Unit)? = null,
-) {
-    val shape = RoundedCornerShape(radius)
+internal fun PlayerArtwork(bitmap: Bitmap?, modifier: Modifier, stroke: Boolean, immersive: Boolean) {
+    if (bitmap == null) {
+        Box(modifier.background(Color.White.copy(alpha = .12f)))
+        return
+    }
     val strokeColor = if (isSystemInDarkTheme()) Color(0x4DEBEBF5) else Color(0x1A000000)
-    AsyncImage(
-        model = model,
-        contentDescription = description,
-        contentScale = ContentScale.Crop,
-        modifier = modifier.shadow(elevation, shape).clip(shape)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .background(Color.White.copy(alpha = .12f))
-            .then(if (stroke) Modifier.border(.5.dp, strokeColor, shape) else Modifier),
+    Image(
+        bitmap = remember(bitmap) { bitmap.asImageBitmap() },
+        contentDescription = null,
+        contentScale = if (immersive) ContentScale.Crop else ContentScale.Fit,
+        modifier = if (stroke) modifier.border(.5.dp, strokeColor) else modifier,
     )
 }
 

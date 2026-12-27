@@ -10,16 +10,19 @@ import android.widget.ProgressBar
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +74,61 @@ private enum class LyricsControlsMode { Shown, HiddenByScroll, Hidden }
 private const val ControlsFadeMs = 500
 private val ControlsFadeIn = tween<Float>(ControlsFadeMs, easing = Easing { it * it })
 private val ControlsFadeOut = tween<Float>(ControlsFadeMs, easing = Easing { 1f - (1f - it) * (1f - it) })
+
+/** Keep a single measured artwork slot and a single scrubber in both wide layouts. */
+@Composable
+internal fun LandscapePlayer(
+    state: PlayerState,
+    artwork: @Composable (Modifier) -> Unit,
+    marquee: Boolean,
+    drag: Modifier,
+    favorite: Boolean,
+    onFavorite: (() -> Unit)?,
+    onMore: () -> Unit,
+    onOpenEntities: (() -> Unit)?,
+    onRoute: () -> Unit,
+    controls: @Composable (Modifier) -> Unit,
+    contentFade: Modifier,
+    detail: (@Composable () -> Unit)?,
+) {
+    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+        if (detail == null) {
+            Box(Modifier.weight(1f).fillMaxSize().then(drag).padding(24.dp), contentAlignment = Alignment.Center) {
+                artwork(Modifier.aspectRatio(1f))
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
+            val transportHeight = landscapeTransportHeight(state.isLive)
+            val inlineArt = detail != null && maxHeight < transportHeight + 60.dp * 2 + 32.dp
+            Column(
+                Modifier.widthIn(max = 600.dp).fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (detail != null && !inlineArt) {
+                    Box(Modifier.weight(1f, fill = false).fillMaxWidth().then(drag)
+                        .padding(horizontal = 32.dp, vertical = 16.dp), contentAlignment = Alignment.Center) {
+                        artwork(Modifier.aspectRatio(1f))
+                    }
+                }
+                Row(Modifier.fillMaxWidth().then(drag).padding(start = 32.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (inlineArt) artwork(Modifier.padding(end = 8.dp).size(60.dp))
+                    PlayerMetadataText(state.title, state.artist, compact = false, marquee = marquee,
+                        modifier = Modifier.weight(1f).then(contentFade), onOpenEntities = onOpenEntities)
+                    val route = rememberPlatformRouteName()?.takeIf { it.isNotBlank() }
+                    HeaderAction(PlayerSymbol.Route,
+                        if (route == null) stringResource(R.string.player_audio_output)
+                        else stringResource(R.string.player_audio_output_named, route),
+                        PaddingValues(8.dp), modifier = contentFade, checked = route != null, onClick = onRoute)
+                    TrackHeaderActions(favorite, onFavorite, onMore, compact = false, modifier = contentFade)
+                }
+                controls(Modifier.fillMaxWidth().height(transportHeight).panelTouchBoundary())
+            }
+        }
+        if (detail != null) Box(Modifier.weight(1f).fillMaxSize()) { detail() }
+    }
+}
 
 /** The square fits between the 24dp guides and the title's −44dp barrier. */
 @Composable
@@ -200,37 +258,38 @@ internal fun LyricsPlayerPane(
     onSheetDragBy: (Float) -> Boolean,
     onSheetScrollEnd: (Float, Float) -> Boolean,
     header: @Composable () -> Unit,
-    controls: @Composable (Modifier) -> Unit,
+    controls: (@Composable (Modifier) -> Unit)?,
     contentFade: Modifier,
 ) {
     val lyricFontWeight = LocalFontWeights.current.lyrics
     val fontSnapshot = LocalFontSnapshot.current
-    var controlsMode by remember(mediaId) { mutableStateOf(LyricsControlsMode.Shown) }
+    val sideBySide = controls == null
+    var controlsMode by remember(mediaId, sideBySide) { mutableStateOf(LyricsControlsMode.Shown) }
     val showAnnotations = annotations.translation || annotations.pronunciation || annotations.agentNames
     var popupExpanded by remember(mediaId, showAnnotations) { mutableStateOf(false) }
     var pointerDown by remember { mutableStateOf(false) }
     var headerHeight by remember { mutableIntStateOf(0) }
     val touchExploration = touchExplorationActive()
-    val controlsVisible = controlsMode == LyricsControlsMode.Shown || status != LyricsController.Status.Ready || touchExploration
+    val controlsVisible = sideBySide || controlsMode == LyricsControlsMode.Shown || status != LyricsController.Status.Ready || touchExploration
     val controlsProgress by animateFloatAsState(
         targetValue = if (controlsVisible) 1f else 0f,
         animationSpec = if (controlsVisible) ControlsFadeIn else ControlsFadeOut,
         label = "Lyrics controls and bottom fade",
     )
     val controlsHaveOpacity by remember { derivedStateOf { controlsProgress > 0f } }
-    val onLyricsScroll: (() -> Unit)? = remember(interactive, touchExploration, mediaId) {
-        if (interactive && !touchExploration) ({ controlsMode = LyricsControlsMode.HiddenByScroll }) else null
+    val onLyricsScroll: (() -> Unit)? = remember(interactive, touchExploration, mediaId, sideBySide) {
+        if (interactive && !touchExploration && !sideBySide) ({ controlsMode = LyricsControlsMode.HiddenByScroll }) else null
     }
-    val onLyricSeek: (() -> Unit)? = remember(interactive, touchExploration, mediaId) {
-        if (interactive && !touchExploration) ({
+    val onLyricSeek: (() -> Unit)? = remember(interactive, touchExploration, mediaId, sideBySide) {
+        if (interactive && !touchExploration && !sideBySide) ({
             if (controlsMode == LyricsControlsMode.HiddenByScroll) controlsMode = LyricsControlsMode.Hidden
         }) else null
     }
-    val onControlsTap: (() -> Unit)? = remember(interactive, mediaId) {
-        if (interactive) ({ controlsMode = LyricsControlsMode.Shown }) else null
+    val onControlsTap: (() -> Unit)? = remember(interactive, mediaId, sideBySide) {
+        if (interactive && !sideBySide) ({ controlsMode = LyricsControlsMode.Shown }) else null
     }
-    LaunchedEffect(playing, controlsMode, controlsVisible, pointerDown, popupExpanded, interactive, status, mediaId, touchExploration) {
-        if ((playing || controlsMode == LyricsControlsMode.HiddenByScroll) &&
+    LaunchedEffect(playing, controlsMode, controlsVisible, pointerDown, popupExpanded, interactive, status, mediaId, touchExploration, sideBySide) {
+        if (!sideBySide && (playing || controlsMode == LyricsControlsMode.HiddenByScroll) &&
             controlsMode != LyricsControlsMode.Hidden && interactive && !pointerDown && !popupExpanded &&
             status == LyricsController.Status.Ready && !touchExploration) {
             delay(3000)
@@ -272,7 +331,7 @@ internal fun LyricsPlayerPane(
                                 if (!interactive) view.stopNestedScroll(ViewCompat.TYPE_TOUCH)
                                 view.isNestedScrollingEnabled = interactive
                             }
-                            view.setControlsInset(controlInsetPx, controlsProgress)
+                            view.setControlsInset(controlInsetPx, if (sideBySide) 0f else controlsProgress, sideBySide)
                             view.onUserScroll = onLyricsScroll
                             view.onLyricSeek = onLyricSeek
                             view.setControlsTapTarget((tapTargetY - headerHeight).coerceAtLeast(0),
@@ -308,7 +367,7 @@ internal fun LyricsPlayerPane(
             }
         }
         val showControls = controlsVisible || controlsHaveOpacity
-        if (showControls) {
+        if (showControls && controls != null) {
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(controlsHeight)
                 .graphicsLayer { alpha = controlsProgress }) {
                 controls(Modifier.fillMaxSize().panelTouchBoundary())
@@ -317,7 +376,8 @@ internal fun LyricsPlayerPane(
         val showCandidates = status == LyricsController.Status.Ready
         if (showControls && (showAnnotations || showCandidates)) {
             Row(
-                modifier = Modifier.align(Alignment.BottomStart).padding(bottom = controlsHeight + 27.dp)
+                modifier = Modifier.align(if (sideBySide) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(bottom = if (sideBySide) 0.dp else controlsHeight + 27.dp, end = if (sideBySide) 16.dp else 0.dp)
                     .then(contentFade).graphicsLayer { alpha = controlsProgress },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
