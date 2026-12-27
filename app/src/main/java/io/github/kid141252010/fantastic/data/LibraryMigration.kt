@@ -199,7 +199,8 @@ internal class LibraryMigrationCoordinator(
         }
         snapshot.items.forEach { entry ->
             addHit(entry.hit)
-            entry.albumTracks.forEach(::add)
+            // Explicit QQ album saves already include each member as a song. Old references can span the whole catalog album.
+            if (entry.hit.source != Source.QQ) entry.albumTracks.forEach(::add)
         }
         snapshot.playlists.forEach { playlist -> playlist.tracks.forEach { addHit(it.hit) } }
         return tracks.values.toList()

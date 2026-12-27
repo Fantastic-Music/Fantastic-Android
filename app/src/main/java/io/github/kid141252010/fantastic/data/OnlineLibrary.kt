@@ -370,7 +370,9 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
             var next = disk.accounts[index]
             require(next.policy == policy && next.hasCompleteMirror) { "Online library mirror changed or incomplete" }
             for (rule in edits) {
-                require(next.resources.any { it.kind == rule.kind && it.remoteId == rule.remoteId }) {
+                val clearingQqAlbum = policy.account.source == Source.QQ && rule.kind == OnlineResourceKind.Album &&
+                    !rule.enabled && next.blocks.any { it.kind == rule.kind && it.remoteId == rule.remoteId }
+                require(clearingQqAlbum || next.resources.any { it.kind == rule.kind && it.remoteId == rule.remoteId }) {
                     "Online library resource changed"
                 }
                 next = next.withBlock(rule)
@@ -781,7 +783,10 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
         (artistId in blocked[OnlineResourceKind.Artist].orEmpty() || catalogArtistId in blocked[OnlineResourceKind.Artist].orEmpty() ||
             artistIds.any { it in blocked[OnlineResourceKind.Artist].orEmpty() } ||
             albumId in blocked[OnlineResourceKind.Album].orEmpty() || catalogAlbumId in blocked[OnlineResourceKind.Album].orEmpty())
-    val candidates = resources.filter { it.state == OnlineResourceState.Present && !it.blocked() }
+    // Older QQ mirrors also contain album cards inferred from playlist and liked songs.
+    val qq = account.source == Source.QQ
+    val candidates = resources.filter { it.state == OnlineResourceState.Present &&
+        (!qq || it.kind != OnlineResourceKind.Album || it.favorite) && !it.blocked() }
     val scope = if (hasCompleteMirror) OnlineSyncScope() else policy.scope
     val selected = scope.ids.toHashSet()
     val playlists = candidates.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.filter {
@@ -795,9 +800,14 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
     val selectedAlbums = candidates.asSequence().filter { it.kind == OnlineResourceKind.Album &&
         (scope.type == OnlineSyncScopeType.Albums && it.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && it.favorite) }
         .flatMap { sequenceOf(it.remoteId, it.catalogId).filterNotNull() }.toHashSet()
+    val collectedAlbums = if (qq) candidates.asSequence().filter { it.kind == OnlineResourceKind.Album }
+        .mapTo(hashSetOf()) { it.remoteId } else emptySet()
+    fun OnlineLibraryResource.independentSong(): Boolean = if (qq) {
+        favorite || libraryMember && albumId in collectedAlbums
+    } else libraryMember || favorite || remoteId !in allPlaylistSongs
     val songs = candidates.filter { resource -> resource.kind == OnlineResourceKind.Song &&
-        (resource.libraryMember || resource.favorite || resource.remoteId !in allPlaylistSongs || resource.remoteId in unblockedSongs) && when (scope.type) {
-        OnlineSyncScopeType.All -> resource.libraryMember || resource.favorite || resource.remoteId in playlistSongs || resource.remoteId !in allPlaylistSongs
+        (resource.independentSong() || resource.remoteId in unblockedSongs) && when (scope.type) {
+        OnlineSyncScopeType.All -> resource.independentSong() || resource.remoteId in playlistSongs
         OnlineSyncScopeType.Playlists -> resource.remoteId in playlistSongs
         OnlineSyncScopeType.Artists -> resource.artistId in selected || resource.catalogArtistId in selected || resource.artistIds.any { it in selected }
         OnlineSyncScopeType.Albums -> resource.albumId in selected || resource.catalogAlbumId in selected || resource.albumId in selectedAlbums
@@ -806,22 +816,24 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
             resource.albumId in selectedAlbums || resource.catalogAlbumId in selectedAlbums
     } }
     // Playlist relationships retain their songs without making those songs top-level library members.
-    val librarySongs = if (addPlaylistSongs) songs else songs.filter {
-        it.libraryMember || it.favorite || it.remoteId !in allPlaylistSongs
-    }
-    val likedArtistsOnly = account.source == Source.QQ
+    val librarySongs = if (addPlaylistSongs) songs else songs.filter { it.independentSong() }
     val artistIds = hashSetOf<String>()
     for (song in librarySongs) {
-        if (likedArtistsOnly && !song.favorite) continue
+        if (qq && !song.favorite) continue
         artistIds.addAll(song.artistIds)
         artistIds.add(song.artistId)
         artistIds.add(song.catalogArtistId)
     }
-    val albumIds = librarySongs.flatMapTo(hashSetOf()) { listOf(it.albumId, it.catalogAlbumId) }
+    val albumIds = buildSet {
+        for (song in librarySongs) {
+            if (song.albumId.isNotEmpty()) add(song.albumId)
+            if (song.catalogAlbumId.isNotEmpty()) add(song.catalogAlbumId)
+        }
+    }
     val visible = candidates.filter { resource -> when (resource.kind) {
         OnlineResourceKind.Song -> false
         OnlineResourceKind.Playlist -> resource.remoteId in playlists
-        OnlineResourceKind.Artist -> if (likedArtistsOnly) {
+        OnlineResourceKind.Artist -> if (qq) {
             // Older mirrors may also contain followed artists unrelated to any visible liked song.
             resource.matches(artistIds)
         } else {

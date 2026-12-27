@@ -15,7 +15,9 @@ internal class QqPlaylistSnapshot(
         require(old.account.source == Source.QQ)
         val now = System.currentTimeMillis()
         val id = playlist.remoteId
-        val resources = old.resources.associateByTo(linkedMapOf()) { it.key }
+        val resources = old.resources.asSequence()
+            .filterNot { it.kind == OnlineResourceKind.Album && !it.favorite }
+            .associateByTo(linkedMapOf()) { it.key }
         val occurrences = ArrayList<OnlinePlaylistOccurrence>(old.occurrences.size)
         val removed = hashSetOf<String>()
         for (entry in old.occurrences) {
@@ -24,7 +26,6 @@ internal class QqPlaylistSnapshot(
         }
         val unreferenced = removed.toMutableSet()
         if (removed.isNotEmpty()) occurrences.forEach { unreferenced.remove(it.songId) }
-        val orphanAlbums = hashSetOf<String>()
         val orphanArtists = hashSetOf<String>()
         for (mid in removed) {
             val song = resources["Song:$mid"] ?: continue
@@ -34,7 +35,6 @@ internal class QqPlaylistSnapshot(
             if (liked) orphanArtists.addAll(song.artistIds)
             if (mid in unreferenced && !member && !favorite) {
                 resources.remove(song.key)
-                if (song.albumId.isNotEmpty()) orphanAlbums += song.albumId
             } else if (liked) {
                 resources[song.key] = song.copy(favorite = false, libraryMember = member)
             }
@@ -47,17 +47,11 @@ internal class QqPlaylistSnapshot(
             val existing = resources[song.key]
             if (!liked && existing != null) continue
             resources[song.key] = song.copy(observedAtMs = existing?.observedAtMs ?: now)
-            resources.addQqSongCredits(song, now)
+            resources.addQqLikedArtists(song, now)
         }
-        // Only prune derived credits of removed rows, never unrelated cards or collected albums.
-        if (orphanAlbums.isNotEmpty() || orphanArtists.isNotEmpty()) {
+        if (orphanArtists.isNotEmpty()) {
             for (resource in resources.values) if (resource.kind == OnlineResourceKind.Song) {
-                orphanAlbums.remove(resource.albumId)
                 if (resource.favorite) resource.artistIds.forEach { orphanArtists.remove(it) }
-            }
-            for (album in orphanAlbums) {
-                val card = resources["Album:$album"] ?: continue
-                if (!card.favorite && !card.libraryMember) resources.remove(card.key)
             }
             for (artist in orphanArtists) resources.remove("Artist:$artist")
         }
@@ -65,18 +59,11 @@ internal class QqPlaylistSnapshot(
     }
 }
 
-internal fun MutableMap<String, OnlineLibraryResource>.addQqSongCredits(song: OnlineLibraryResource, observedAtMs: Long = 0) {
-    if (song.favorite) {
-        for ((index, id) in song.artistIds.withIndex()) {
-            val artist = OnlineLibraryResource(OnlineResourceKind.Artist, id, title = song.artistNames[index],
-                artwork = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$id.jpg", observedAtMs = observedAtMs)
-            putIfAbsent(artist.key, artist)
-        }
-    }
-    if (song.albumId.isNotEmpty() && song.album.isNotBlank()) {
-        val album = OnlineLibraryResource(OnlineResourceKind.Album, song.albumId, title = song.album,
-            artist = song.artist, artistId = song.artistId, artwork = song.artwork,
-            artistIds = song.artistIds, artistNames = song.artistNames, observedAtMs = observedAtMs)
-        putIfAbsent(album.key, album)
+internal fun MutableMap<String, OnlineLibraryResource>.addQqLikedArtists(song: OnlineLibraryResource, observedAtMs: Long = 0) {
+    if (!song.favorite) return
+    for ((index, id) in song.artistIds.withIndex()) {
+        val artist = OnlineLibraryResource(OnlineResourceKind.Artist, id, title = song.artistNames[index],
+            artwork = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$id.jpg", observedAtMs = observedAtMs)
+        putIfAbsent(artist.key, artist)
     }
 }

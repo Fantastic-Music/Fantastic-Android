@@ -39,8 +39,7 @@ internal class LibraryDisplay(app: FantasticApp) {
             val songsByRemoteId = projection.songs.asSequence()
                 .associateBy { it.remoteId }
 
-            // QQ songs and the albums derived from them share templates. CatalogHit needs a URL;
-            // leave the mirror and Track templates intact for playback at other sizes.
+            // Resolve QQ templates for display without changing the mirror or playback artwork.
             val qqCovers = if (source == Source.QQ) HashMap<String, String>() else null
             fun OnlineLibraryResource.displayArtwork(): String? {
                 val url = artwork ?: return null

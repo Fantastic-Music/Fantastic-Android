@@ -304,7 +304,8 @@ internal suspend fun FantasticApp.librarySongHit(hit: CatalogHit, albumMetadata:
         country = details?.country ?: track.country,
     ).let { merged -> details?.let(merged::fillRelationCountriesFrom) ?: merged }
     val metadata = albumMetadata?.takeIf { it.source == track.source && it.albumId == albumId }
-        ?: if (albumId.isNotBlank() && (track.albumArtist.isBlank() || (track.source == Source.Netease && track.trackNumber <= 0))) {
+        ?: if (track.source != Source.QQ && albumId.isNotBlank() &&
+            (track.albumArtist.isBlank() || (track.source == Source.Netease && track.trackNumber <= 0))) {
             lookupLibraryMetadata(track) { libraryAlbumMetadata(track.source, albumId, track.country) }
         } else null
     applyAlbum(metadata)

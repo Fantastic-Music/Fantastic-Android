@@ -1073,7 +1073,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 // Keep the liked version's full credits when another playlist or album repeats the song.
                 val key = song.key
                 if (favorite || resources[key]?.favorite != true) resources[key] = song
-                resources.addQqSongCredits(song)
+                resources.addQqLikedArtists(song)
                 if (resources.size > LIBRARY_LIMIT) incompleteLibrary()
             }
             return song

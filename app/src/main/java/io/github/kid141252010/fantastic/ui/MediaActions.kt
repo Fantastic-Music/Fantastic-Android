@@ -177,7 +177,8 @@ internal fun MediaActionContent(
     }
     val snapshot by library.snapshot.collectAsStateWithLifecycle()
     val saved = snapshot.items.firstOrNull { it.key.source == hit.source && it.key.kind == hit.kind && it.key.id == hit.id }
-    val inLibrary = saved != null || (hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
+    val inLibrary = saved != null || (hit.kind == "album" && hit.source != Source.QQ &&
+        snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
     var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id, localActions) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"

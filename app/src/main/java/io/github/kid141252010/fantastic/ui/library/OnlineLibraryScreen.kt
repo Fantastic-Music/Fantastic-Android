@@ -156,8 +156,29 @@ private fun OnlineScopeEditor(app: FantasticApp, source: Source, account: Online
         edits.values.forEach { rule -> next = next?.withBlock(rule) }
         next?.blockedIds().orEmpty()
     }
-    val options = remember(stored?.resources, type, query) {
-        stored?.resources.orEmpty().asSequence().filter {
+    // Keep previously blocked QQ albums removable even after their inferred cards disappear.
+    val blockedAlbums = remember(source, stored?.blocks, stored?.resources) {
+        if (source != Source.QQ) return@remember emptyList<OnlineLibraryResource>()
+        val missing = stored?.blocks.orEmpty().asSequence().filter { it.enabled && it.kind == OnlineResourceKind.Album }
+            .mapTo(hashSetOf()) { it.remoteId }
+        if (missing.isEmpty()) return@remember emptyList()
+        val resources = stored?.resources.orEmpty()
+        for (item in resources) if (item.kind == OnlineResourceKind.Album && item.favorite) missing.remove(item.remoteId)
+        buildList {
+            for (song in resources) {
+                if (missing.isEmpty()) break
+                if (song.kind == OnlineResourceKind.Song && missing.remove(song.albumId)) {
+                    add(OnlineLibraryResource(OnlineResourceKind.Album, song.albumId,
+                        title = song.album.ifBlank { song.albumId }, artist = song.artist))
+                }
+            }
+        }
+    }
+    val options = remember(source, stored?.resources, blockedAlbums, type, query) {
+        val resources = stored?.resources.orEmpty().asSequence().filterNot {
+            source == Source.QQ && it.kind == OnlineResourceKind.Album && !it.favorite
+        }
+        (resources + blockedAlbums.asSequence()).filter {
             it.state == OnlineResourceState.Present && when (type) {
                 OnlineSyncScopeType.All -> true
                 OnlineSyncScopeType.Favorites -> it.favorite

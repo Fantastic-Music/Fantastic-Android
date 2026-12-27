@@ -93,7 +93,7 @@ internal enum class LibraryCategory(@StringRes val titleRes: Int, val kind: Stri
     val title: String get() = AppText.get(titleRes)
 }
 
-/** Album entries include saved songs with a known album ID. The projection never alters the snapshot. */
+/** QQ albums require an explicit album entry; other sources also group saved songs by album. */
 internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
     val albums = LinkedHashMap<LibraryKey, LibraryEntry>()
     for (entry in entries) if (entry.hit.kind == "album") albums[entry.key] = entry
@@ -105,6 +105,7 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
     for (entry in entries) {
         if (entry.hit.kind != "song") continue
         val track = entry.hit.track ?: continue
+        if (track.source == Source.QQ) continue
         if (!entry.isSongInAlbum(track.source, track.albumId) || track.album.isBlank()) continue
         val key = LibraryKey(track.source, "album", track.albumId)
         val album = albums[key]

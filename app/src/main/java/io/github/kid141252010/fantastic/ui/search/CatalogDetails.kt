@@ -1009,7 +1009,7 @@ private fun DetailBody(
                 onQuality = if (interactive) quality?.let { song -> { closeMore(); onQualityOpen(song) } } else null,
                 resolveTracks = if (interactive) resolverSection?.let { section -> { resolveCollectionRequest(section) } } else null,
                 saveParentAlbum = if (interactive) sectionForSong?.takeIf {
-                    target.kind == "album" && it.key == entityTracksKey && entry.track?.albumId == target.id
+                    target.source != Source.QQ && target.kind == "album" && it.key == entityTracksKey && entry.track?.albumId == target.id
                 }?.let { section ->
                     {
                         val album = CatalogHit(target.source, "album", target.id, loaded.title, loaded.subtitle, loaded.artwork,
