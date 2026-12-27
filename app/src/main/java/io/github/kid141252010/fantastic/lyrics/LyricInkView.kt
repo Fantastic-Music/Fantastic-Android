@@ -671,7 +671,7 @@ internal class LyricInkView(context: Context) : View(context) {
             alphaDuration = 0L
         }
         val lit = emphasized && !exiting
-        // Both placements share the lead's preview clock. Ink still follows the source.
+        // Independent backing previews change scale, not lyric brightness.
         val preview = when {
             scrubPreview || !canAnimateBacking || entering || snap -> 0f
             // Onset can skip the last preview frame. Finish both scales together.
@@ -787,6 +787,12 @@ internal class LyricInkView(context: Context) : View(context) {
             }
             val travel = if (preview > 0f) preview else progress
             scaleTarget = maxOf(scaleTarget, scaleFrom + (1f - scaleFrom) * travel)
+            // Only actual playback travel lights a line early. A stationary intro also has ENTER focus.
+            if (entering && !isWord && !isStatic) {
+                alphaTarget = maxOf(currentAlpha(now), progress)
+                alphaDuration = 0L
+                return
+            }
         } else if ((!entering || progress > 0f) && scaleTarget != scale) {
             scaleFrom = currentScale(now)
             scaleTarget = scale
@@ -2077,7 +2083,8 @@ internal class LyricInkView(context: Context) : View(context) {
                     block.pronunciation -> when {
                         isStatic -> 204
                         isWord -> LyricMotion.waiting
-                        else -> if (emphasized) 255 else LyricMotion.waiting
+                        emphasized || (followingEnter && lineInk == 1f) -> 255
+                        else -> LyricMotion.waiting
                     }
                     block.translation -> if (isStatic) LyricMotion.legacyTranslationAlpha else LyricMotion.waiting
                     block.agentName -> when {
