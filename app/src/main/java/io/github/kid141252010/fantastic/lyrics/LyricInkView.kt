@@ -299,7 +299,9 @@ internal class LyricInkView(context: Context) : View(context) {
     private val rowBottomPaddingPx = dp(10f)
     private var nextRowDistance = Float.POSITIVE_INFINITY
     private val rowPressInsetPx = dp(KARAOKE_ROW_MARGIN_DP).roundToInt()
-    private var rowPressBackground: Drawable? = null
+    private var rowPressLeft = 0
+    private var rowPressRight = 0
+    private var rowPressBackground: DrawableWrapper? = null
     private var touchActivationAllowed = true
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
@@ -525,22 +527,23 @@ internal class LyricInkView(context: Context) : View(context) {
         }
     } else null
 
-    private fun pressInsetFor(width: Int): Int = if (width > 2 * rowPressInsetPx) rowPressInsetPx else 0
+    private fun DrawableWrapper.updatePressBounds() {
+        val rect = bounds
+        drawable?.setBounds(rect.left + rowPressLeft, rect.top, rect.left + rowPressRight, rect.bottom)
+    }
 
     private fun pressBackground(): Drawable {
         rowPressBackground?.let { return it }
         return object : DrawableWrapper(checkNotNull(context.getDrawable(R.drawable.bg_lyrics_row_press))) {
             override fun onBoundsChange(bounds: Rect) {
-                val inset = pressInsetFor(bounds.width())
-                drawable?.setBounds(bounds.left + inset, bounds.top, bounds.right - inset, bounds.bottom)
+                updatePressBounds()
             }
         }.also { rowPressBackground = it }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val inset = pressInsetFor(width)
-            touchActivationAllowed = event.x >= inset && event.x < width - inset &&
+            touchActivationAllowed = event.x >= rowPressLeft && event.x < rowPressRight &&
                 (!fixedBackingSlot || withinBackingBounds(event.y, SystemClock.uptimeMillis()))
         }
         if (event.actionMasked == MotionEvent.ACTION_UP &&
@@ -1558,6 +1561,11 @@ internal class LyricInkView(context: Context) : View(context) {
         val padding = edge - dp(KARAOKE_ROW_MARGIN_DP)
         val frameLeft = x - padding
         val frameRight = x + available + padding
+        val inset = if (width > 2 * rowPressInsetPx) rowPressInsetPx else 0
+        rowPressLeft = if (duetRightAligned == true) maxOf(inset, frameLeft.roundToInt()) else inset
+        rowPressRight = if (duetRightAligned == false) minOf(width - inset, frameRight.roundToInt()) else width - inset
+        // Rebinding to the opposite side can leave the View's outer bounds unchanged.
+        rowPressBackground?.updatePressBounds()
         val topPadding = if (isStatic && model != null) 0f else dp(2f)
         var y = topPadding
         var collapsedNameHeight = 0f
