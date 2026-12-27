@@ -4,6 +4,7 @@ import android.os.SystemClock
 import io.github.kid141252010.fantastic.data.NeteaseAudio
 import io.github.kid141252010.fantastic.data.PlaybackDebugDiagnostics
 import io.github.kid141252010.fantastic.data.ProviderAudioAddress
+import java.io.EOFException
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.TreeMap
@@ -247,7 +248,7 @@ internal class NativeSharedAudioSource private constructor(
                         var offset = 0
                         while (offset < bytes.size) {
                             val count = input.readAudio(bytes, offset, bytes.size - offset, body.address.stage)
-                            if (count <= 0) throw IOException("Audio ended before its declared length")
+                            if (count <= 0) throw EOFException("Audio ended before its declared length")
                             offset += count
                             if (position == 0L) break
                         }

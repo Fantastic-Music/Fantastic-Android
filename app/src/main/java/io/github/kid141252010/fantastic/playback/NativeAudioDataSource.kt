@@ -108,6 +108,7 @@ internal class NativeAudioDataSource(
         } catch (error: Exception) {
             logOpenFailure(next.song, error)
             close()
+            if (error is IOException) retryFailedCdn(error)
             throw error
         }
         // Never expose a signed CDN URI to Media3 diagnostics.
@@ -156,6 +157,8 @@ internal class NativeAudioDataSource(
             "route", if (direct == null) "fantastic" else "provider")
         val audio = reusable?.audio ?: if (direct == null && song.source == Source.Netease) netease.resolveAudio(song) else null
         val address = reusable?.address ?: direct?.cdnAddress(song.source) ?: audio?.cdnAddress() ?: song.route(AudioStage.Play)
+        suspend fun openStream(endpoint: AudioAddress, bytes: AudioRange? = null) =
+            wire.open(endpoint, bytes, serverPlayback = direct == null && song.source == Source.QQ)
         if (!request.grant.current()) throw IOException("Playback authorization changed")
         if (position == Long.MAX_VALUE) throw outOfRange()
         val end = position + minOf(spec.length.takeIf { it >= 0 } ?: Long.MAX_VALUE, Long.MAX_VALUE - position)
@@ -164,7 +167,7 @@ internal class NativeAudioDataSource(
             AudioRange(position, (end - 1).takeIf { spec.length >= 0 })
         } else null
         val received = try {
-            wire.open(address, range)
+            openStream(address, range)
         } catch (error: AudioHttpFailure) {
             when {
                 error.status == 416 && error.total != null && range != null -> {
@@ -176,7 +179,7 @@ internal class NativeAudioDataSource(
                 }
                 range != null && error.rangeUnsupported -> {
                     sequentialOnly = true
-                    openSequential(wire.open(address), null, position, end, audio, direct)
+                    openSequential(openStream(address), null, position, end, audio, direct)
                     return
                 }
                 else -> throw error
@@ -225,10 +228,10 @@ internal class NativeAudioDataSource(
         }
         val rest = if (position == 0L && spec.length < 0) null else AudioRange(position, (end - 1).takeIf { spec.length >= 0 })
         val full = try {
-            wire.open(received.address, rest)
+            openStream(received.address, rest)
         } catch (error: AudioHttpFailure) {
             if (rest == null || !error.rangeUnsupported) throw error
-            openSequential(wire.open(received.address), null, position, end, audio, direct)
+            openSequential(openStream(received.address), null, position, end, audio, direct)
             request.audio.set(audio)
             return
         }
@@ -322,12 +325,14 @@ internal class NativeAudioDataSource(
                 if (error is AudioHttpFailure && error.shouldResolveAgain && !refreshed) refreshNext = true
                 if (error is AudioRangeRejected) sequentialOnly = true
                 logReadFailure(error)
+                retryFailedCdn(error)
                 throw error
             }
             if (result == null) {
                 if (remaining > 0) {
                     val error = EOFException(BackendText.audioEndedEarly)
                     logReadFailure(error)
+                    retryFailedCdn(error)
                     throw error
                 }
                 return C.RESULT_END_OF_INPUT
@@ -344,6 +349,14 @@ internal class NativeAudioDataSource(
         if (remaining >= 0) remaining -= count
         bytesTransferred(count)
         return count
+    }
+
+    private fun retryFailedCdn(error: IOException) {
+        val active = version ?: return
+        if (active.providerAudio != null || !http.qqCdn.failedStream(active.address, error)) return
+        // A host change invalidates the extractor and cached ranges, even for matching ETags.
+        request?.sharedSource?.invalidate()
+        throw AudioChanged()
     }
 
     override fun getUri(): Uri? = uri

@@ -165,6 +165,7 @@ internal class NativeAudioHttp(client: OkHttpClient) {
     // Playback never has to wait for the foreground service or cache worker to free an HTTP slot.
     private val playback = mediaClient(client)
     private val bulk = mediaClient(client)
+    val qqCdn = QqPlaybackCdn()
 
     fun transfer(song: NativeSong, downloading: Boolean): Transfer =
         Transfer(song.source, song.id, song.quality, if (BuildConfig.DEBUG) ids.incrementAndGet() else 0, downloading)
@@ -178,11 +179,33 @@ internal class NativeAudioHttp(client: OkHttpClient) {
     ) {
         suspend fun <T> background(block: suspend () -> T): T = bulkSlots.withPermit { block() }
 
-        suspend fun open(initial: AudioAddress, range: AudioRange? = null, etag: String? = null): AudioBody {
+        suspend fun open(
+            initial: AudioAddress, range: AudioRange? = null, etag: String? = null, serverPlayback: Boolean = false,
+        ): AudioBody = follow(initial, range, etag, 5, selectCdn = serverPlayback && !downloading && etag == null)
+
+        private suspend fun follow(
+            initial: AudioAddress, range: AudioRange?, etag: String?, attempts: Int, selectCdn: Boolean,
+        ): AudioBody {
             var address = initial
-            repeat(5) {
+            repeat(attempts) { hop ->
                 address.validate()
                 val current = address
+                if (selectCdn && qqCdn.supports(current)) {
+                    return qqCdn.open { host ->
+                        val target = if (current.url.host == host) current else {
+                            current.copy(url = current.url.newBuilder().host(host).build())
+                        }
+                        val audio = follow(target, range, null, attempts - hop, selectCdn = false)
+                        try {
+                            audio.requirePlayable(range)
+                            audio
+                        } catch (error: Exception) {
+                            audio.cancel()
+                            audio.close()
+                            throw error
+                        }
+                    }
+                }
                 val request = Request.Builder().url(current.url)
                     .header("User-Agent", "Fantastic-Android").header("Accept-Encoding", "identity")
                     .apply {
@@ -278,6 +301,20 @@ internal class AudioBody(private val call: Call, private val response: Response,
     val length = body.contentLength()
     val mime get() = response.header("Content-Type")
     val etag = response.header("ETag")?.takeIf { strongTag.matches(it) }
+
+    /** Peek into OkHttp's own buffer; the playback reader still consumes the original response. */
+    suspend fun requirePlayable(range: AudioRange?) {
+        val count = if (status == 206) {
+            val bytes = range ?: throw AudioRangeRejected()
+            val total = totalFor(bytes)
+            minOf(bytes.last ?: Long.MAX_VALUE, total - 1) - bytes.first + 1
+        } else length
+        if (count == 0L) throw IOException(BackendText.audioResponseEmpty)
+        val needed = if (status == 206 && etag != null && count <= NativeSharedAudioSource.FIRST_BYTES) count else 1L
+        read { _, _ ->
+            if (!body.source().request(needed)) throw AudioReadFailure(address.stage, EOFException(BackendText.audioSegmentEndedEarly))
+        }
+    }
 
     fun totalFor(range: AudioRange): Long {
         val fields = contentRange.matchEntire(response.header("Content-Range").orEmpty())?.groupValues
