@@ -914,16 +914,16 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         return entries
     }
 
-    private suspend fun mobileAlbumPage(account: OnlineAccountKey, mid: String, offset: Int): JsonObject {
-        val page = libraryRequest(account, "music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
-            buildJsonObject {
-                put("albumMid", mid)
-                put("order", 2)
-                put("begin", offset)
-                put("num", LIBRARY_PAGE)
-            }, GatewayContext.Mobile)
+    private suspend fun libraryAlbumPage(account: OnlineAccountKey, mid: String, offset: Int): JsonObject {
+        currentCoroutineContext().ensureActive()
+        librarySession(account)
+        // The collection is account-specific, but its track lists are public catalog metadata.
+        val response = exchange(albumTracksRequest(mid, offset, LIBRARY_PAGE), http, MAX_JSON_BYTES)
+        librarySession(account)
+        val page = musicuData(response)
         if ("code" in page) checkBusinessCode(page, layer = QqCodeLayer.Data)
         if ("subcode" in page) checkBusinessCode(page, layer = QqCodeLayer.Subcode, field = "subcode")
+        if (page.text("albumMid").let { it.isNotEmpty() && it != mid }) incompleteLibrary()
         return page
     }
 
@@ -1129,7 +1129,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             var included = false
             forEachLibraryPage("songList", "totalNum", request = { offset ->
                 onAlbumPage(index + 1, offset)
-                mobileAlbumPage(account, mid, offset)
+                libraryAlbumPage(account, mid, offset)
             }) { entry ->
                 val song = addSong(librarySongObject(entry), favorite = false, member = true)
                 if (song.albumId != mid) incompleteLibrary()
@@ -1792,7 +1792,6 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     ): JsonObject {
         if (session != null) ensureSession(session)
         if (challenge != null) ensureLogin(challenge)
-        val requestKey = "req_0"
         val key = session?.credentials?.get("musickey")
         val loginType = session?.credentials?.get("login_type") ?: if (context == GatewayContext.Phone) "0" else "2"
         val body = buildJsonObject {
@@ -1840,7 +1839,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     }
                 }
             })
-            put(requestKey, buildJsonObject {
+            put(REQUEST_KEY, buildJsonObject {
                 put("module", module)
                 put("method", method)
                 put("param", param)
@@ -1859,6 +1858,13 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         val response = exchange(request.build(), challenge?.http ?: if (mutation) mutationHttp else http,
             MAX_JSON_BYTES, challenge)
         if (expectedAccount != null) librarySession(expectedAccount)
+        val data = musicuData(response, challenge)
+        if (session != null) ensureSession(session)
+        if (challenge != null) ensureLogin(challenge)
+        return data
+    }
+
+    private fun musicuData(response: Reply, challenge: PendingLogin? = null): JsonObject {
         if (challenge != null) requireLoginSuccess(response, challenge) else requireSuccess(response)
         val root = try {
             json.parseToJsonElement(response.bytes.toString(Charsets.UTF_8)) as? JsonObject ?: throw protocolError()
@@ -1866,18 +1872,23 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             throw protocolError()
         }
         checkBusinessCode(root, challenge)
-        val result = root[requestKey] as? JsonObject ?: throw protocolError()
+        val result = root[REQUEST_KEY] as? JsonObject ?: throw protocolError()
         checkBusinessCode(result, challenge, QqCodeLayer.Request)
-        val data = result["data"] as? JsonObject ?: throw protocolError()
-        if (session != null) ensureSession(session)
-        if (challenge != null) ensureLogin(challenge)
-        return data
+        return result["data"] as? JsonObject ?: throw protocolError()
     }
 
     private fun musicuPost(body: JsonObject, mobile: Boolean): Request.Builder = Request.Builder().url(MUSICU)
         .header("User-Agent", if (mobile) "QQMusic $MOBILE_VERSION(android ${android.os.Build.VERSION.RELEASE})" else USER_AGENT)
         .header("Accept", "application/json")
         .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+
+    internal fun albumTracksRequest(mid: String, offset: Int, count: Int): Request =
+        catalogRequest("music.musichallAlbum.AlbumSongList", "GetAlbumSongList", buildJsonObject {
+            put("albumMid", mid)
+            put("order", 2)
+            put("begin", offset)
+            put("num", count)
+        })
 
     /** Public metadata never needs account credentials in the body. */
     internal fun catalogRequest(module: String, method: String, param: JsonObject): Request {
@@ -1892,7 +1903,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                     put("ct", 19); put("cv", 1873); put("uin", "0")
                 }
             })
-            put("req_0", buildJsonObject { put("module", module); put("method", method); put("param", param) })
+            put(REQUEST_KEY, buildJsonObject { put("module", module); put("method", method); put("param", param) })
         }
         return musicuPost(body, mobile = !singerHeader).build()
     }
@@ -2255,6 +2266,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         const val AUTHORIZE = "https://graph.qq.com/oauth2.0/authorize"
         const val MUSIC_REDIRECT = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
         const val MUSICU = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+        const val REQUEST_KEY = "req_0"
         val CATALOG_PATHS = setOf("/soso/fcgi-bin/client_search_cp", "/splcloud/fcgi-bin/smartbox_new.fcg",
             "/splcloud/fcgi-bin/gethotkey.fcg")
         const val PROFILE_HOME = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg"

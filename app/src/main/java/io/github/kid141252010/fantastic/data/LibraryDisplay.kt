@@ -39,6 +39,15 @@ internal class LibraryDisplay(app: FantasticApp) {
             val songsByRemoteId = projection.songs.asSequence()
                 .associateBy { it.remoteId }
 
+            // QQ songs and the albums derived from them share templates. CatalogHit needs a URL;
+            // leave the mirror and Track templates intact for playback at other sizes.
+            val qqCovers = if (source == Source.QQ) HashMap<String, String>() else null
+            fun OnlineLibraryResource.displayArtwork(): String? {
+                val url = artwork ?: return null
+                if (qqCovers == null || '{' !in url) return url
+                return qqCovers.getOrPut(url) { url.replace("{w}", "500").replace("{h}", "500") }
+            }
+
             for (resource in projection.resources) {
                 val kind = when (resource.kind) {
                     OnlineResourceKind.Song -> "song"
@@ -53,7 +62,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                 val key = LibraryKey(source, kind, id)
                 // A playlist and a library entry can carry different Apple IDs for the same catalog song.
                 entries[key] = LibraryEntry(
-                    CatalogHit(source, kind, id, resource.title, resource.artist, resource.artwork, track = track,
+                    CatalogHit(source, kind, id, resource.title, resource.artist, resource.displayArtwork(), track = track,
                         country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
                     resource.observedAtMs,
                     favoriteAt = when {
@@ -72,7 +81,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                         val playable = song.toTrack(account)
                         val id = playable?.id ?: (if (source == Source.Apple) song.catalogId else song.catalogId ?: song.remoteId)
                         if (id == null || !validCatalogId(source, "song", id)) return@mapNotNull null
-                        val hit = CatalogHit(source, "song", id, song.title, song.artist, song.artwork,
+                        val hit = CatalogHit(source, "song", id, song.title, song.artist, song.displayArtwork(),
                             track = playable, country = song.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry())
                         LibraryPlaylistTrack(
                             uid = "${source.mediaPrefix}:${account.accountId}:${playlist.remoteId}:${occurrence.occurrenceId}",

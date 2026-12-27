@@ -308,10 +308,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     }
 
     private suspend fun albumTrackRows(albumMid: String, start: Int): Pair<List<JsonObject>, Long> {
-        val response = official("music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
-            buildJsonObject {
-                put("albumMid", albumMid); put("order", 2); put("begin", start); put("num", 100)
-            }).objectAt("data")
+        val response = official(account.albumTracksRequest(albumMid, start, 100)).objectAt("data")
         val rows = response.arrayAt("songList")
         val total = response.totalAt("totalNum")
         if (rows.size > 100 || start.toLong() + rows.size > total || rows.isEmpty() && start < total) {
@@ -486,8 +483,11 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
     fun playUrl(id: String, quality: String): String = api.qqPlayUrl(mid(id), quality)
     fun downloadUrl(id: String, quality: String): String = api.url("/qq/song/${mid(id)}/download?quality=${enc(quality)}")
 
-    private suspend fun official(module: String, method: String, param: JsonObject): JsonObject {
-        val root = getJson(account.catalogRequest(module, method, param))
+    private suspend fun official(module: String, method: String, param: JsonObject): JsonObject =
+        official(account.catalogRequest(module, method, param))
+
+    private suspend fun official(request: Request): JsonObject {
+        val root = getJson(request)
         root.requireSuccessCode()
         val result = root.objectAt("req_0")
         result.requireSuccessCode()
