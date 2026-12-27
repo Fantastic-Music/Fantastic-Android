@@ -353,10 +353,10 @@ internal fun NowPlayingContent(
                         label = "player-pane",
                     ) { page(it) }
                 }
-                if (landscape && pane == PlayerPane.Lyrics) {
-                    Box(Modifier.align(Alignment.TopCenter).then(contentFade).padding(top = 8.dp)
-                        .size(56.dp, 4.dp).background(Color.White.copy(alpha = .45f), CircleShape))
-                }
+            }
+            if (landscape) {
+                Box(Modifier.align(Alignment.TopCenter).then(contentFade).padding(top = 8.dp)
+                    .size(56.dp, 4.dp).background(Color.White.copy(alpha = .45f), CircleShape))
             }
         }
         PlayerPanels(

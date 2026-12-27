@@ -9,8 +9,10 @@ import android.content.res.ColorStateList
 import android.view.View
 import android.widget.SeekBar
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -131,8 +133,8 @@ internal fun LandscapePlayerActions(
     val lyrics = selectedPane == PlayerPane.Lyrics
     val queue = selectedPane == PlayerPane.Queue
     Box(modifier.padding(horizontal = LandscapeActionPadding).padding(bottom = TransportActionBottomMargin)) {
-        ControlTarget(stringResource(R.string.player_lyrics), Modifier.align(Alignment.CenterStart).size(TransportActionSize),
-            selected = lyrics, onClick = toggleLyrics) {
+        LandscapeAction(stringResource(R.string.player_lyrics), Modifier.align(Alignment.CenterStart),
+            selected = lyrics, showRipple = false, onClick = toggleLyrics) {
             if (lyrics) {
                 Icon(Icons.Filled.Lyrics, null, Modifier.size(36.dp).background(TransportPrimary, CircleShape).padding(6.dp),
                     tint = Color.Black.copy(alpha = .65f))
@@ -140,17 +142,42 @@ internal fun LandscapePlayerActions(
                 Icon(Icons.Outlined.Lyrics, null, Modifier.size(28.dp), tint = PlayerSecondary)
             }
         }
-        ControlTarget(if (route == null) stringResource(R.string.player_audio_output)
+        LandscapeAction(if (route == null) stringResource(R.string.player_audio_output)
             else stringResource(R.string.player_audio_output_named, route),
-            Modifier.align(Alignment.Center).size(TransportActionSize), selected = route != null, onClick = onRoute) {
+            Modifier.align(Alignment.Center), selected = route != null, onClick = onRoute) {
             PlayerGlyph(PlayerSymbol.Route, null, if (route == null) PlayerSecondary else TransportPrimary,
                 Modifier.size(PlayerSymbol.Route.intrinsicSize))
         }
-        ControlTarget(stringResource(R.string.player_playing_next), Modifier.align(Alignment.CenterEnd).size(TransportActionSize),
+        LandscapeAction(stringResource(R.string.player_playing_next), Modifier.align(Alignment.CenterEnd),
             selected = queue, onClick = toggleQueue) {
             Icon(if (queue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.QueueMusic,
                 null, Modifier.size(28.dp), tint = if (queue) TransportPrimary else PlayerSecondary)
         }
+    }
+}
+
+@Composable
+private fun LandscapeAction(
+    description: String,
+    modifier: Modifier,
+    selected: Boolean,
+    showRipple: Boolean = true,
+    onClick: () -> Unit,
+    glyph: @Composable () -> Unit,
+) {
+    val interactions = if (showRipple) remember { MutableInteractionSource() } else null
+    Box(
+        modifier.size(TransportActionSize).semantics {
+            contentDescription = description
+            this.selected = selected
+        }.clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Clip only the indication, not the button's touch target.
+        if (interactions != null) {
+            Box(Modifier.matchParentSize().clip(CircleShape).indication(interactions, LocalIndication.current))
+        }
+        glyph()
     }
 }
 

@@ -45,12 +45,14 @@ import androidx.compose.runtime.withFrameNanos
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+internal fun artworkDownscale(densityDpi: Int) = if (densityDpi >= 420) 24f else 16f
+
 @Composable
 internal fun rememberPrewarmedArtwork(artwork: String?, fallback: String?, playerSize: IntSize): PrewarmedArtwork? {
     val context = LocalContext.current
     val imageLoader = remember(context) { SingletonImageLoader.get(context) }
     val densityDpi = context.resources.configuration.densityDpi
-    val downscale = if (densityDpi >= 420) 24f else 16f
+    val downscale = artworkDownscale(densityDpi)
     val saturation = 2.5f
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val blackScrim = if (dark) .50f else .30f
@@ -173,7 +175,7 @@ internal fun AppleArtworkBackdrop(
     val blackScrim = if (dark) .50f else .30f
     val whiteScrim = if (dark) .05f else .10f
     val densityDpi = context.resources.configuration.densityDpi
-    val downscale = if (reducedEffects) 72f else if (densityDpi >= 420) 24f else 16f
+    val downscale = if (reducedEffects) 72f else artworkDownscale(densityDpi)
     val saturation = if (reducedEffects) 3.5f else 2.5f
 
     Canvas(modifier) {
@@ -214,7 +216,7 @@ private class ArtworkBuffers {
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val outputPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val outputNodes = arrayOfNulls<RenderNode>(2)
-    private val matrices = arrayOf(Matrix(), Matrix(), Matrix())
+    private val transforms = ArtworkTransforms()
     private val destination = RectF()
     private val colorMatrix = ColorMatrix()
     private var lastSaturation = Float.NaN
@@ -246,27 +248,9 @@ private class ArtworkBuffers {
         }
         val canvas = rawCanvas!!
         canvas.drawColor(Color.Transparent.toArgb(), android.graphics.PorterDuff.Mode.CLEAR)
-        val maxSide = max(targetWidth, targetHeight).toFloat()
-        val renderedSide = (maxSide * 1.3f).roundToInt().toFloat()
-        val scale = renderedSide / source.height.coerceAtLeast(1)
-        val cx = renderedSide * .5f
-        val baseX = -(renderedSide - targetWidth) * .5f
-        val baseY = -(renderedSide - targetHeight) * .5f
-        val widthF = targetWidth.toFloat()
-        val heightF = targetHeight.toFloat()
-        val t = elapsedNanos.toDouble()
-        val angle1 = (-(t % 120_000_000_000L) / 120_000_000_000.0 * 360.0).toFloat()
-        val angle2 = ((t % 90_000_000_000L) / 90_000_000_000.0 * 360.0).toFloat()
-        val angle3 = ((t % 70_000_000_000L) / 70_000_000_000.0 * 360.0).toFloat()
-
-        transform(matrices[0], scale, angle1, cx, baseX, baseY)
-        canvas.drawBitmap(source, matrices[0], imagePaint)
-        transform(matrices[1], scale, angle2, cx, baseX - .95f * widthF, baseY - .7f * heightF)
-        canvas.drawBitmap(source, matrices[1], imagePaint)
-        val third = matrices[2]
-        transform(third, scale, angle3, cx, baseX - .5f * widthF, baseY + .7f * heightF)
-        third.postRotate(angle3, widthF * .5f, heightF * .5f)
-        canvas.drawBitmap(source, third, imagePaint)
+        for (matrix in transforms.update(targetWidth, targetHeight, source.height.toFloat(), elapsedNanos)) {
+            canvas.drawBitmap(source, matrix, imagePaint)
+        }
 
         // Apply the light/dark black scrim first, then the white scrim.
         canvas.drawColor(Color.Black.copy(alpha = blackScrim).toArgb())
@@ -316,6 +300,33 @@ private class ArtworkBuffers {
             blurred = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             gaussianBlur = ArtworkGaussianBlur(width, height)
         }
+    }
+}
+
+/** Shared by the prewarmed bitmap and the live, GPU-only landscape edge. */
+internal class ArtworkTransforms {
+    private val matrices = arrayOf(Matrix(), Matrix(), Matrix())
+
+    fun update(targetWidth: Int, targetHeight: Int, sourceHeight: Float, elapsedNanos: Long): Array<Matrix> {
+        val maxSide = max(targetWidth, targetHeight).toFloat()
+        val renderedSide = (maxSide * 1.3f).roundToInt().toFloat()
+        val scale = renderedSide / sourceHeight
+        val cx = renderedSide * .5f
+        val baseX = -(renderedSide - targetWidth) * .5f
+        val baseY = -(renderedSide - targetHeight) * .5f
+        val widthF = targetWidth.toFloat()
+        val heightF = targetHeight.toFloat()
+        val t = elapsedNanos.toDouble()
+        val angle1 = (-(t % 120_000_000_000L) / 120_000_000_000.0 * 360.0).toFloat()
+        val angle2 = ((t % 90_000_000_000L) / 90_000_000_000.0 * 360.0).toFloat()
+        val angle3 = ((t % 70_000_000_000L) / 70_000_000_000.0 * 360.0).toFloat()
+
+        transform(matrices[0], scale, angle1, cx, baseX, baseY)
+        transform(matrices[1], scale, angle2, cx, baseX - .95f * widthF, baseY - .7f * heightF)
+        val third = matrices[2]
+        transform(third, scale, angle3, cx, baseX - .5f * widthF, baseY + .7f * heightF)
+        third.postRotate(angle3, widthF * .5f, heightF * .5f)
+        return matrices
     }
 
     private fun transform(matrix: Matrix, scale: Float, angle: Float, center: Float, x: Float, y: Float) {

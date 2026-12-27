@@ -3,6 +3,7 @@ package io.github.kid141252010.fantastic.ui.player
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.ComposeShader
 import android.graphics.LinearGradient
@@ -50,6 +51,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,8 +59,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -66,11 +70,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -100,7 +107,10 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleMotionArtwork
@@ -119,6 +129,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
@@ -336,9 +347,91 @@ private fun landscapeArtworkEffect(video: Rect, weight: Float): androidx.compose
         .asComposeRenderEffect()
 }
 
-private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, extension: Float, weight: Float) = drawWithCache {
-    if (size.isEmpty()) return@drawWithCache onDrawWithContent { drawContent() }
+@Composable
+private fun rememberLandscapeClock(visible: Boolean): () -> Long {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val elapsed = remember { mutableLongStateOf(0L) }
+    LaunchedEffect(lifecycle, visible) {
+        if (!visible || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = 0L
+            while (isActive) {
+                withFrameNanos { now ->
+                    if (last != 0L) elapsed.longValue += now - last
+                    last = now
+                }
+            }
+        }
+    }
+    return remember { { elapsed.longValue } }
+}
+
+private fun CacheDrawScope.landscapeFlow(
+    field: GraphicsLayer,
+    fieldSize: IntSize,
+    side: Float,
+    extension: Float,
+    downscale: Float,
+    elapsed: () -> Long,
+): DrawScope.() -> Unit {
     val rtl = layoutDirection == LayoutDirection.Rtl
+    val width = fieldSize.width.toFloat()
+    val height = fieldSize.height.toFloat()
+    val start = if (rtl) -extension else width
+    // Use the video edge, not the stretched padding of a 3:4 cover.
+    val band = (width - 2f * side) / 8f
+    val sampleLeft = if (rtl) side else width - side - band
+    val transforms = ArtworkTransforms()
+    val target = IntSize((extension * 1.3f / downscale).roundToInt().coerceAtLeast(1),
+        (height * 1.3f / downscale).roundToInt().coerceAtLeast(1))
+    val radius = ArtworkGaussianBlur.Radius.toFloat()
+    val flow = obtainGraphicsLayer().apply {
+        renderEffect = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR).asComposeRenderEffect()
+    }
+    // Only the seam follows the original rows; fade it into the rotating field.
+    val seamWidth = minOf(extension, radius * 2f).roundToInt().coerceAtLeast(1)
+    val seam = obtainGraphicsLayer().apply {
+        compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
+    }
+    val fade = if (rtl) Brush.horizontalGradient(listOf(Color.Transparent, Color.White))
+        else Brush.horizontalGradient(listOf(Color.White, Color.Transparent))
+    return {
+        val layers = transforms.update(target.width, target.height, height, elapsed())
+        flow.record(size = target) {
+            val canvas = drawContext.canvas.nativeCanvas
+            for (index in layers.indices) {
+                val save = canvas.save()
+                canvas.concat(layers[index])
+                // Stagger the directions so the first frame isn't three parallel stripes.
+                canvas.rotate((index + 1) * 360f / layers.size, height * .5f, height * .5f)
+                canvas.clipRect(0f, 0f, height, height)
+                canvas.scale(height / band, 1f)
+                canvas.translate(-sampleLeft, 0f)
+                drawLayer(field)
+                canvas.restoreToCount(save)
+            }
+        }
+        seam.record(size = IntSize(seamWidth, fieldSize.height)) {
+            val pivot = if (rtl) 2f else width - 2f
+            translate(left = if (rtl) seamWidth.toFloat() else -width) {
+                scale(1f + seamWidth, 1f, Offset(pivot, 0f)) { drawLayer(field) }
+            }
+            drawRect(fade, blendMode = BlendMode.DstIn)
+        }
+        clipRect(start, 0f, start + extension, height) {
+            translate(start + (extension - target.width * downscale) * .5f, (height - target.height * downscale) * .5f) {
+                scale(downscale, Offset.Zero) { drawLayer(flow) }
+            }
+            translate(left = if (rtl) -seamWidth.toFloat() else width) { drawLayer(seam) }
+        }
+    }
+}
+
+private fun Modifier.landscapeMotionEdges(
+    videoRatio: Float, gapY: Int, extension: Float, weight: Float, downscale: Float, elapsed: () -> Long,
+) = drawWithCache {
+    if (size.isEmpty()) return@drawWithCache onDrawWithContent { drawContent() }
+    if (extension <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
     val y = (gapY / 2).toFloat()
     val bottomGap = gapY - y
     val width = size.width
@@ -348,6 +441,7 @@ private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, extensio
     val field = obtainGraphicsLayer().apply {
         renderEffect = landscapeArtworkEffect(Rect(side, y, width - side, y + height), weight)
     }
+    val drawFlow = landscapeFlow(field, fieldSize, side, extension, downscale, elapsed)
     // Extend each edge of the fitted 3:4 frame before blurring, including the corners in narrow windows.
     val source = if (side > 0f) obtainGraphicsLayer() else null
     // Only narrow windows need extra space above and below the square.
@@ -385,12 +479,7 @@ private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, extensio
         }
         translate(top = -y) {
             drawLayer(field)
-            // Reuse the already blurred column of this frame, without reading back the texture.
-            val pivot = if (rtl) 2f else width - 2f
-            val start = if (rtl) -extension else width
-            clipRect(start, 0f, start + extension, fieldSize.height.toFloat()) {
-                scale(1f + extension, 1f, Offset(pivot, 0f)) { drawLayer(field) }
-            }
+            drawFlow()
         }
     }
 }
@@ -492,6 +581,8 @@ private fun PlayerSheetArtwork(
             ((hostSize.height - fullTarget.height) * immersiveWeight).roundToInt().coerceAtLeast(0),
             (hostSize.width - fullTarget.width) * immersiveWeight,
             immersiveWeight,
+            artworkDownscale(LocalContext.current.resources.configuration.densityDpi),
+            rememberLandscapeClock(unobscured && progress == 1f),
         )
     } else Modifier
     val artworkFade = if (immersiveLayer && !landscape) Modifier.drawWithCache {
