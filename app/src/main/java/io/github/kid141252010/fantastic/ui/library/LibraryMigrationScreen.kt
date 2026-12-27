@@ -300,7 +300,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             writeIntent = null; writePolicy = null
             report = result
             if (intent == LibraryWriteIntent.WriteOnly) {
-                app.onlineLibrarySync.refresh(expected)
+                app.onlineLibrarySync.refreshAfterWrite(expected)
             } else {
                 val sourceIds = submittedTracks.mapTo(hashSetOf()) { it.source to it.id }
                 val selectedAll = result.items.mapTo(hashSetOf()) { it.source to it.id } == sourceIds
@@ -393,7 +393,7 @@ internal fun LibraryMigrationScreen(app: FantasticApp, onBack: () -> Unit) {
             resume = false
             command {
                 report = app.libraryMigration.resume(app.onlineLibraryAdapter(expected.source), expected)
-                app.onlineLibrarySync.refresh(expected)
+                app.onlineLibrarySync.refreshAfterWrite(expected)
             }
         }) { Text(AppText.get(R.string.online_library_screen_migration_resume)) } })
     if (abandon && account != null) AlertDialog(onDismissRequest = { abandon = false },
@@ -529,6 +529,14 @@ internal fun OnlineWriteDialog(
 internal fun OnlineWriteReportDialog(report: OnlineMigrationWriteReport, onDismiss: () -> Unit) {
     AlertDialog(onDismissRequest = onDismiss, title = { Text(AppText.get(R.string.online_library_screen_migration_done)) }, text = {
         LazyColumn(Modifier.heightIn(max = 400.dp)) {
+            report.refreshDiagnostic?.let { diagnostic ->
+                item {
+                    val message = if (report.items.any { it.status == OnlineMigrationItemStatus.Unconfirmed }) {
+                        onlineLibraryDiagnosticText(diagnostic)
+                    } else AppText.get(R.string.online_manage_refresh_failed, diagnostic)
+                    Text(message, color = MaterialTheme.colorScheme.error)
+                }
+            }
             items(onlineMigrationDiagnosticLines(report.diagnostics), key = { "diagnostic:$it" }) { diagnostic ->
                 Text(diagnostic, color = MaterialTheme.colorScheme.error)
             }

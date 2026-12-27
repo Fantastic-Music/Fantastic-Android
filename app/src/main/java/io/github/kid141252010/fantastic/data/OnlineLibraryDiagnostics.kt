@@ -66,16 +66,24 @@ internal enum class OnlineLibraryFailureReason(val code: String) {
     InvalidInput("invalid_input"),
 }
 
+internal enum class QqCodeLayer(val code: String) { Root("root"), Request("req"), Data("data"), Subcode("sub") }
+
+/** Only the position in this sync, never the album title, account or response body. */
+internal data class QqAlbumPageDiagnostic(val number: Int, val offset: Int, val layer: QqCodeLayer?) {
+    val suffix: String get() = "@$number+$offset" + (layer?.let { "/${it.code}" } ?: "")
+}
+
 /** Never retain an upstream exception: its message/cause may contain account data or a URL. */
 internal class OnlineLibraryException(
     val stage: OnlineLibraryStage,
     val reason: OnlineLibraryFailureReason,
     val numericCode: Long? = null,
     val createdPlaylistId: String? = null,
+    albumPage: QqAlbumPageDiagnostic? = null,
 ) : IOException("${stage.code}:${reason.code}${numericCode?.takeIf {
     reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business ||
         reason == OnlineLibraryFailureReason.VerificationRequired
-}?.let { ":$it" }.orEmpty()}") {
+}?.let { ":$it" }.orEmpty()}${albumPage?.suffix.orEmpty()}") {
     val diagnostic: String get() = message!!
 }
 
@@ -86,11 +94,24 @@ internal fun onlineLibraryDiagnostic(error: Exception, stage: OnlineLibraryStage
 /** Ignore legacy exception class names; never render unvalidated persisted error text. */
 internal fun savedOnlineLibraryDiagnostic(value: String?): String? {
     if (value == null || value.length > 64) return null
-    val fields = value.split(':')
+    val position = value.indexOf('@')
+    val fields = (if (position < 0) value else value.substring(0, position)).split(':')
     if (fields.size !in 2..3 || OnlineLibraryStage.entries.none { it.code == fields[0] } ||
         OnlineLibraryFailureReason.entries.none { it.code == fields[1] }) return null
     if (fields.size == 3 && (fields[1] !in listOf("http", "business", "verification_required") ||
         fields[2].toLongOrNull() == null)) return null
+    if (position >= 0) {
+        if (fields[0] != OnlineLibraryStage.AlbumSongs.code) return null
+        val suffix = value.substring(position + 1)
+        val number = suffix.substringBefore('+').toIntOrNull() ?: return null
+        val offset = suffix.substringAfter('+').substringBefore('/').toIntOrNull() ?: return null
+        if (number !in 1..100_000 || offset !in 0 until 100_000) return null
+        val layer = if (fields[1] == OnlineLibraryFailureReason.Business.code) {
+            if (fields.size != 3) return null
+            QqCodeLayer.entries.firstOrNull { it.code == suffix.substringAfter('/') } ?: return null
+        } else null
+        if (value.substring(position) != QqAlbumPageDiagnostic(number, offset, layer).suffix) return null
+    }
     return value
 }
 

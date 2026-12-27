@@ -383,7 +383,7 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
 
     suspend fun saveDiscovery(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult, isCurrent: () -> Boolean) {
         require(result.complete) { "Incomplete online library read cannot replace mirror" }
-        validateRead(result)
+        validateRead(result.resources, result.occurrences)
         mutate { disk ->
             require(isCurrent()) { "Online library account changed" }
             val index = disk.accounts.indexOfFirst { it.account == policy.account }
@@ -406,7 +406,7 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
 
     suspend fun replaceComplete(policy: OnlineSyncPolicy, result: OnlineLibraryReadResult) {
         require(result.complete) { "Incomplete online library read cannot replace mirror" }
-        validateRead(result)
+        validateRead(result.resources, result.occurrences)
         mutate { disk ->
             val index = disk.accounts.indexOfFirst { it.account == policy.account }
             require(index >= 0) { "Online library account is not active" }
@@ -428,6 +428,19 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
                     remoteSnapshotHash = result.snapshotHash,
                 ),
             )
+            disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = next })
+        }
+    }
+
+    suspend fun replaceQqPlaylist(policy: OnlineSyncPolicy, playlist: QqPlaylistSnapshot, isCurrent: () -> Boolean) {
+        mutate { disk ->
+            val index = disk.accounts.indexOfFirst { it.account == policy.account }
+            val old = disk.accounts.getOrNull(index)
+            if (old == null || old.policy != policy || !policy.enabled) throw OnlineLibraryException(
+                OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
+            val next = playlist.mergeInto(old)
+            validateRead(next.resources, next.occurrences)
+            if (!isCurrent()) throw OnlineLibraryException(OnlineLibraryStage.Account, OnlineLibraryFailureReason.AccountChanged)
             disk.copy(accounts = disk.accounts.toMutableList().also { it[index] = next })
         }
     }
@@ -479,14 +492,14 @@ internal class OnlineLibraryStore(context: Context, private val database: Librar
         })
     }
 
-    private fun validateRead(result: OnlineLibraryReadResult) {
-        require(result.resources.size <= MAX_RESOURCES)
-        require(result.occurrences.size <= MAX_OCCURRENCES)
-        require(result.resources.all { it.state != OnlineResourceState.Incomplete })
-        val songs = result.resources.asSequence().filter { it.kind == OnlineResourceKind.Song }.mapTo(hashSetOf()) { it.remoteId }
-        val playlists = result.resources.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.mapTo(hashSetOf()) { it.remoteId }
-        require(result.occurrences.all { it.songId in songs && it.playlistId in playlists })
-        require(result.occurrences.distinctBy { it.playlistId to it.occurrenceId }.size == result.occurrences.size)
+    private fun validateRead(resources: List<OnlineLibraryResource>, occurrences: List<OnlinePlaylistOccurrence>) {
+        require(resources.size <= MAX_RESOURCES)
+        require(occurrences.size <= MAX_OCCURRENCES)
+        require(resources.none { it.state == OnlineResourceState.Incomplete })
+        val songs = resources.asSequence().filter { it.kind == OnlineResourceKind.Song }.mapTo(hashSetOf()) { it.remoteId }
+        val playlists = resources.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.mapTo(hashSetOf()) { it.remoteId }
+        require(occurrences.all { it.songId in songs && it.playlistId in playlists })
+        require(occurrences.distinctBy { it.playlistId to it.occurrenceId }.size == occurrences.size)
     }
 
     private suspend fun mutate(transform: (OnlineLibraryDiskSnapshot) -> OnlineLibraryDiskSnapshot) = mutex.withLock {
@@ -570,7 +583,19 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         requireAccount()
         adapter.mutateResource(account, kind, id, mutation)
         requireAccount()
-        refreshAfterWrite(adapter, account)
+        val target = when {
+            adapter !is QqAccountClient -> null
+            kind == OnlineResourceKind.Song -> OnlineWriteTarget(OnlineWriteTargetKind.Favorites)
+            mutation.action == OnlineLibraryAction.RemoveTracks -> OnlineWriteTarget(OnlineWriteTargetKind.Playlist, id)
+            else -> null
+        }
+        refreshAfterWrite(adapter, account, target) { playlist ->
+            when (mutation.action) {
+                OnlineLibraryAction.RemoveTracks -> mutation.tracks.none { it.id in playlist.mids }
+                OnlineLibraryAction.Unfavorite -> !playlist.containsSong(id)
+                else -> playlist.containsSong(id)
+            }
+        }
     } }
 
     suspend fun createPlaylist(
@@ -587,9 +612,27 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         OnlinePlaylistCreationResult(playlist, refresh.refreshDiagnostic)
     } }
 
+    suspend fun discover(adapter: ProviderOnlineLibraryAdapter, policy: OnlineSyncPolicy, isCurrent: () -> Boolean) {
+        locks.getValue(adapter.source).withLock {
+            require(isCurrent()) { "Online library account changed" }
+            val result = adapter.read(policy.copy(scope = OnlineSyncScope(), enabled = true))
+            store.saveDiscovery(policy, result, isCurrent)
+        }
+    }
+
+    suspend fun refreshQqTracks(
+        adapter: QqAccountClient, account: OnlineAccountKey, target: OnlineWriteTarget, items: List<OnlineMigrationItem>,
+    ): OnlineLibraryMutationResult = locks.getValue(adapter.source).withLock {
+        refreshAfterWrite(adapter, account, target) { playlist ->
+            items.all { it.status != OnlineMigrationItemStatus.Confirmed || it.id in playlist.mids }
+        }
+    }
+
     private suspend fun refreshAfterWrite(
         adapter: ProviderOnlineLibraryAdapter,
         account: OnlineAccountKey,
+        target: OnlineWriteTarget? = null,
+        matches: (QqPlaylistSnapshot) -> Boolean = { true },
     ): OnlineLibraryMutationResult {
         fun requireAccount() {
             if (adapter.currentAccount() != account) throw OnlineLibraryException(
@@ -597,13 +640,25 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         }
         requireAccount()
         return try {
+            if (target != null) store.activateDefault(account) { adapter.currentAccount() == account }
             val disk = store.loadedSnapshot()
+            if (disk.storageError) throw OnlineLibraryException(OnlineLibraryStage.Storage, OnlineLibraryFailureReason.Storage)
             val previous = disk.accounts.firstOrNull { it.account.sameAccount(account) }
             if (previous == null || !previous.policy.enabled) return OnlineLibraryMutationResult()
             requireAccount()
-            if (previous.account != account) store.activate(account, previous.policy.copy(account = account))
+            if (previous.account != account) store.activate(account, previous.policy.copy(account = account)) {
+                adapter.currentAccount() == account
+            }
             val stored = store.account(account) ?: throw OnlineLibraryException(
                 OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.SyncRequired)
+            if (target != null && adapter is QqAccountClient) {
+                val playlist = adapter.readWritePlaylist(account, target)
+                requireAccount()
+                if (!matches(playlist)) throw OnlineLibraryException(
+                    OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
+                store.replaceQqPlaylist(stored.policy, playlist) { adapter.currentAccount() == account }
+                return OnlineLibraryMutationResult()
+            }
             val result = adapter.read(stored.policy)
             requireAccount()
             if (!result.complete) throw OnlineLibraryException(OnlineLibraryStage.Refresh, OnlineLibraryFailureReason.Incomplete)
@@ -619,7 +674,9 @@ internal class LibrarySyncCoordinator(private val store: OnlineLibraryStore) {
         } catch (error: Exception) {
             requireAccount()
             val diagnostic = onlineLibraryDiagnostic(error, OnlineLibraryStage.Refresh)
-            store.markFailed(account, OnlineSyncStatus.Failed, diagnostic)
+            if ((error as? OnlineLibraryException)?.reason != OnlineLibraryFailureReason.SyncRequired) {
+                store.markFailed(account, OnlineSyncStatus.Failed, diagnostic)
+            }
             OnlineLibraryMutationResult(diagnostic)
         }
     }

@@ -71,6 +71,7 @@ internal data class OnlineMigrationWriteReport(
     val playlistId: String?,
     val items: List<OnlineMigrationItem>,
     val diagnostics: List<String> = emptyList(),
+    val refreshDiagnostic: String? = null,
 )
 
 @Serializable
@@ -331,7 +332,7 @@ internal class LibraryMigrationCoordinator(
             mutex.withLock {
                 ensureLoaded(); requireJournal(); requireAccount(adapter, account)
                 val operation = pendingForRecovery(account).copy(account = account)
-                report(recheckOperation(adapter, operation))
+                finishWrite(adapter, recheckOperation(adapter, operation))
             }
         }
 
@@ -349,7 +350,7 @@ internal class LibraryMigrationCoordinator(
                 }
                 operation = recheckOperation(adapter, operation)
                 if (operation.diagnostics.isNotEmpty() || operation.stage == OnlineMigrationStage.Complete) {
-                    return@withLock report(operation)
+                    return@withLock finishWrite(adapter, operation)
                 }
                 backupLocked(clear = false)
                 requireAccount(adapter, account)
@@ -381,7 +382,7 @@ internal class LibraryMigrationCoordinator(
             }
             val checked = verifiedOperation(resolved, receipt)
             put(checked)
-            report(checked)
+            finishWrite(adapter, checked)
         }
     }
     suspend fun abandon(adapter: ProviderOnlineLibraryAdapter, account: OnlineAccountKey) = withContext(Dispatchers.IO) {
@@ -497,7 +498,7 @@ internal class LibraryMigrationCoordinator(
                 diagnostics = savedOnlineWriteDiagnostics(operation.diagnostics + diagnostics),
                 stage = if (needsReview) OnlineMigrationStage.NeedsReview else OnlineMigrationStage.Writing)
             put(operation)
-            if (needsReview) return report(operation)
+            if (needsReview) return finishWrite(adapter, operation)
         }
         val allConfirmed = operation.items.isNotEmpty() && operation.items.all { it.status == OnlineMigrationItemStatus.Confirmed }
         val diagnostics = if (allConfirmed) emptyList() else operation.diagnostics
@@ -509,7 +510,7 @@ internal class LibraryMigrationCoordinator(
             diagnostics = diagnostics,
         )
         put(operation)
-        return report(operation)
+        return finishWrite(adapter, operation)
     }
 
     private fun skipReason(
@@ -550,6 +551,19 @@ internal class LibraryMigrationCoordinator(
         }
     }
 
+
+    /** The journal is already durable. A mirror failure must never re-open a confirmed write. */
+    private suspend fun finishWrite(
+        adapter: ProviderOnlineLibraryAdapter, operation: OnlineMigrationOperation,
+    ): OnlineMigrationWriteReport {
+        val result = report(operation)
+        if (adapter !is QqAccountClient || operation.items.none { it.status == OnlineMigrationItemStatus.Confirmed }) {
+            return result
+        }
+        val target = OnlineWriteTarget(OnlineWriteTargetKind.valueOf(operation.targetKind), operation.playlistId.orEmpty())
+        val refresh = syncCoordinator.refreshQqTracks(adapter, operation.account, target, operation.items)
+        return if (refresh.refreshDiagnostic == null) result else result.copy(refreshDiagnostic = refresh.refreshDiagnostic)
+    }
 
     private fun report(operation: OnlineMigrationOperation) =
         OnlineMigrationWriteReport(operation.account, operation.playlistId, operation.items,

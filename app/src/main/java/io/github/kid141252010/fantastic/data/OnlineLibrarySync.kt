@@ -111,6 +111,11 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
         scope.launch { launchRefresh(account.source, force = true, expected = account) }
     }
 
+    fun refreshAfterWrite(account: OnlineAccountKey) {
+        // QQ already refreshed its exact destination before returning the write report.
+        if (account.source != Source.QQ) refresh(account)
+    }
+
     suspend fun setEnabled(policy: OnlineSyncPolicy, enabled: Boolean) {
         update(policy) { isCurrent -> app.onlineLibraryStore.setEnabled(policy, enabled, isCurrent) }
         if (enabled) launchRefresh(policy.account.source, force = true, expected = policy.account)
@@ -122,10 +127,7 @@ internal class OnlineLibrarySync(private val app: FantasticApp) {
 
     suspend fun discover(policy: OnlineSyncPolicy) {
         update(policy) { isCurrent ->
-            require(isCurrent()) { "Online library account changed" }
-            val result = app.onlineLibraryAdapter(policy.account.source).read(
-                policy.copy(scope = OnlineSyncScope(), enabled = true))
-            app.onlineLibraryStore.saveDiscovery(policy, result, isCurrent)
+            app.librarySyncCoordinator.discover(app.onlineLibraryAdapter(policy.account.source), policy, isCurrent)
         }
     }
 

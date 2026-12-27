@@ -98,7 +98,7 @@ internal fun OnlineLibrarySongActions(
                 if (target == null) playlistTracks = songs
                 else {
                     report = app.libraryMigration.write(adapter, account, songs, target)
-                    app.onlineLibrarySync.refresh(account)
+                    app.onlineLibrarySync.refreshAfterWrite(account)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = onlineMigrationErrorText(failure, OnlineLibraryStage.WritePreflight) }
@@ -126,7 +126,7 @@ internal fun OnlineLibrarySongActions(
         OnlineWriteDialog(app, account, songs, playlistOnly = true, onDismiss = { playlistTracks = null }, onReport = { result ->
             playlistTracks = null
             report = result
-            app.onlineLibrarySync.refresh(account)
+            app.onlineLibrarySync.refreshAfterWrite(account)
         })
     } }
     report?.let { OnlineWriteReportDialog(it) { report = null } }

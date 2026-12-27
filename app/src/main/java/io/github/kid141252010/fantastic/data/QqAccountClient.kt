@@ -903,16 +903,39 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     }
 
     private suspend fun libraryPages(
-        account: OnlineAccountKey, module: String, method: String, itemsField: String,
-        totalField: String = "total", moreField: String = "hasmore", offsetField: String = "offset",
-        sizeField: String = "size", base: JsonObject,
+        account: OnlineAccountKey, module: String, method: String, base: JsonObject,
     ): List<JsonObject> {
         val entries = ArrayList<JsonObject>()
+        forEachLibraryPage("v_list", "total", moreField = "hasmore", request = { offset ->
+            libraryRequest(account, module, method, JsonObject(base + mapOf(
+                "offset" to JsonPrimitive(offset), "size" to JsonPrimitive(LIBRARY_PAGE),
+            )))
+        }) { entries.add(it) }
+        return entries
+    }
+
+    private suspend fun mobileAlbumPage(account: OnlineAccountKey, mid: String, offset: Int): JsonObject {
+        val page = libraryRequest(account, "music.musichallAlbum.AlbumSongList", "GetAlbumSongList",
+            buildJsonObject {
+                put("albumMid", mid)
+                put("order", 2)
+                put("begin", offset)
+                put("num", LIBRARY_PAGE)
+            }, GatewayContext.Mobile)
+        if ("code" in page) checkBusinessCode(page, layer = QqCodeLayer.Data)
+        if ("subcode" in page) checkBusinessCode(page, layer = QqCodeLayer.Subcode, field = "subcode")
+        return page
+    }
+
+    // Consume each page before advancing so even a malformed row is attributed to its actual offset.
+    private suspend inline fun forEachLibraryPage(
+        itemsField: String, totalField: String, moreField: String? = null,
+        request: (Int) -> JsonObject, consume: (JsonObject) -> Unit,
+    ) {
+        var offset = 0
         var total: Int? = null
         do {
-            val page = libraryRequest(account, module, method, JsonObject(base + mapOf(
-                offsetField to JsonPrimitive(entries.size), sizeField to JsonPrimitive(LIBRARY_PAGE),
-            )))
+            val page = request(offset)
             if ((page.containsKey("hide") && page.libraryFlag("hide")) ||
                 (page.number("LockFlag") ?: 0L) != 0L) incompleteLibrary()
             for (field in listOf("v_failTids", "v_failAlbumId")) {
@@ -922,12 +945,13 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             if (total != null && total != count) incompleteLibrary()
             total = count
             val batch = page.array(itemsField)
-            if (batch.size > LIBRARY_PAGE || entries.size + batch.size > count) incompleteLibrary()
-            entries.addAll(batch.map { it.objectValue() })
-            val more = if (moreField.isEmpty()) entries.size < count else page.libraryFlag(moreField)
-            if (more != (entries.size < count) || (more && batch.isEmpty())) incompleteLibrary()
-        } while (entries.size < total!!)
-        return entries
+            val next = offset + batch.size
+            if (batch.size > LIBRARY_PAGE || next > count) incompleteLibrary()
+            if (next < count && batch.isEmpty()) incompleteLibrary()
+            if (moreField != null && page.libraryFlag(moreField) != (next < count)) incompleteLibrary()
+            for (entry in batch) consume(entry.objectValue())
+            offset = next
+        } while (offset < count)
     }
 
     private fun librarySongObject(value: JsonObject): JsonObject {
@@ -967,10 +991,33 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         )
     }
 
+    /** Re-read under the mirror lock: an earlier full refresh may have been in flight during the write. */
+    suspend fun readWritePlaylist(account: OnlineAccountKey, target: OnlineWriteTarget): QqPlaylistSnapshot {
+        var stage = OnlineLibraryStage.ResolveTarget
+        try {
+            val (playlist, euin) = writeTarget(account, target)
+            val liked = target.kind == OnlineWriteTargetKind.Favorites
+            val rows = libraryPlaylistSongs(account, playlist, euin, { stage = it }, restartOnTotalChange = true)
+            stage = OnlineLibraryStage.PlaylistTrack
+            val songs = rows.map { librarySong(it, account, favorite = liked, member = liked) }
+            librarySession(account)
+            return QqPlaylistSnapshot(playlist.resource(), songs, liked)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw writeFailure(account, stage, error)
+        }
+    }
+
     override suspend fun read(policy: OnlineSyncPolicy): OnlineLibraryReadResult {
         var stage = OnlineLibraryStage.Account
+        var albumNumber = 0
+        var albumOffset = 0
         try {
-            return readLibrary(policy) { stage = it }
+            return readLibrary(policy, onAlbumPage = { number, offset ->
+                albumNumber = number
+                albumOffset = offset
+            }) { stage = it }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -980,13 +1027,19 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 error is IllegalArgumentException || error is ClassCastException -> OnlineLibraryFailureReason.Malformed
                 else -> OnlineLibraryFailureReason.Unexpected
             }
-            throw OnlineLibraryException(stage, reason, (error as? RequestFailure)?.numericCode
-                ?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business })
+            val failure = error as? RequestFailure
+            val page = if (stage == OnlineLibraryStage.AlbumSongs && albumNumber > 0 &&
+                reason != OnlineLibraryFailureReason.AccountChanged) {
+                QqAlbumPageDiagnostic(albumNumber, albumOffset, failure?.layer)
+            } else null
+            throw OnlineLibraryException(stage, reason, failure?.numericCode
+                ?.takeIf { reason == OnlineLibraryFailureReason.Http || reason == OnlineLibraryFailureReason.Business },
+                albumPage = page)
         }
     }
 
     private suspend fun readLibrary(
-        policy: OnlineSyncPolicy, stage: (OnlineLibraryStage) -> Unit,
+        policy: OnlineSyncPolicy, onAlbumPage: (Int, Int) -> Unit, stage: (OnlineLibraryStage) -> Unit,
     ): OnlineLibraryReadResult {
         val account = policy.account
         librarySession(account)
@@ -996,11 +1049,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         stage(OnlineLibraryStage.FavoriteIdentity)
         val (liked, euin) = favoriteIdentity(account)
         stage(OnlineLibraryStage.CollectedPlaylists)
-        val collected = libraryPages(account, "music.musicasset.PlaylistFavRead", "CgiGetPlaylistFavInfo", "v_list",
+        val collected = libraryPages(account, "music.musicasset.PlaylistFavRead", "CgiGetPlaylistFavInfo",
             base = buildJsonObject { put("uin", euin) }).map { playlistSummary(it, account, owned = false) }
         if (collected.map { it.tid }.distinct().size != collected.size) incompleteLibrary()
         stage(OnlineLibraryStage.Albums)
-        val albums = libraryPages(account, "music.musicasset.AlbumFavRead", "CgiGetAlbumFavInfo", "v_list",
+        val albums = libraryPages(account, "music.musicasset.AlbumFavRead", "CgiGetAlbumFavInfo",
             base = buildJsonObject { put("euin", euin) })
         if (albums.map { it.text("mid").ifEmpty { it.text("albumMid") } }.distinct().size != albums.size) incompleteLibrary()
         val resources = linkedMapOf<String, OnlineLibraryResource>()
@@ -1020,19 +1073,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 // Keep the liked version's full credits when another playlist or album repeats the song.
                 val key = song.key
                 if (favorite || resources[key]?.favorite != true) resources[key] = song
-                if (favorite) {
-                    for ((index, id) in song.artistIds.withIndex()) {
-                        val artist = OnlineLibraryResource(OnlineResourceKind.Artist, id,
-                            title = song.artistNames[index], artwork = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$id.jpg")
-                        resources.putIfAbsent(artist.key, artist)
-                    }
-                }
-                if (song.albumId.isNotEmpty() && song.album.isNotBlank()) {
-                    val album = OnlineLibraryResource(OnlineResourceKind.Album, song.albumId, title = song.album,
-                        artist = song.artist, artistId = song.artistId, artwork = song.artwork,
-                        artistIds = song.artistIds, artistNames = song.artistNames)
-                    resources.putIfAbsent(album.key, album)
-                }
+                resources.addQqSongCredits(song)
                 if (resources.size > LIBRARY_LIMIT) incompleteLibrary()
             }
             return song
@@ -1073,7 +1114,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             if (occurrences.size > LIBRARY_OCCURRENCE_LIMIT) incompleteLibrary()
         }
         stage(OnlineLibraryStage.Albums)
-        if (scope.type != OnlineSyncScopeType.Playlists) for (album in albums) {
+        if (scope.type != OnlineSyncScopeType.Playlists) for ((index, album) in albums.withIndex()) {
             val mid = album.text("mid").ifEmpty { album.text("albumMid") }.takeIf(::songMid) ?: throw protocolError()
             val singers = album.array("v_singer").map { it.objectValue() }
             val artistIds = singers.map { it.text("mid").takeIf(::songMid) ?: throw protocolError() }
@@ -1085,10 +1126,11 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 artwork = "https://y.gtimg.cn/music/photo_new/T002R300x300M000$mid.jpg",
                 artistIds = artistIds, artistNames = singers.map { it.libraryText("name") })
             stage(OnlineLibraryStage.AlbumSongs)
-            val songs = libraryPages(account, "music.musichallAlbum.AlbumSongList", "GetAlbumSongList", "songList",
-                "totalNum", "", "begin", "num", buildJsonObject { put("albumMid", mid); put("order", 2) })
             var included = false
-            for (entry in songs) {
+            forEachLibraryPage("songList", "totalNum", request = { offset ->
+                onAlbumPage(index + 1, offset)
+                mobileAlbumPage(account, mid, offset)
+            }) { entry ->
                 val song = addSong(librarySongObject(entry), favorite = false, member = true)
                 if (song.albumId != mid) incompleteLibrary()
                 included = included || keepSong(song)
@@ -1825,7 +1867,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
         checkBusinessCode(root, challenge)
         val result = root[requestKey] as? JsonObject ?: throw protocolError()
-        checkBusinessCode(result, challenge)
+        checkBusinessCode(result, challenge, QqCodeLayer.Request)
         val data = result["data"] as? JsonObject ?: throw protocolError()
         if (session != null) ensureSession(session)
         if (challenge != null) ensureLogin(challenge)
@@ -1911,8 +1953,10 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         }
     }
 
-    private fun checkBusinessCode(value: JsonObject, challenge: PendingLogin? = null) {
-        val code = value.number("code") ?: throw protocolError()
+    private fun checkBusinessCode(
+        value: JsonObject, challenge: PendingLogin? = null, layer: QqCodeLayer = QqCodeLayer.Root, field: String = "code",
+    ) {
+        val code = value.number(field) ?: throw protocolError()
         if (code == 0L) return
         if (challenge != null) {
             val numericCode = code.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
@@ -1929,7 +1973,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val failure = if (numericCode == 1000) ProviderLoginFailure.Expired else ProviderLoginFailure.Rejected
             throw loginError(challenge.step, failure, businessCode = numericCode)
         }
-        throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试", code)
+        throw RequestFailure(OnlineLibraryFailureReason.Business, "QQ 音乐拒绝请求（业务码 $code），请检查登录状态或稍后重试", code, layer)
     }
 
     private fun smsVerification(challenge: PendingLogin, url: HttpUrl): ProviderWebLoginChallenge? {
@@ -2092,6 +2136,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
     private fun kotlinx.serialization.json.JsonElement.objectValue(): JsonObject = this as? JsonObject ?: throw protocolError()
     private class RequestFailure(
         val reason: OnlineLibraryFailureReason, message: String, val numericCode: Long? = null,
+        val layer: QqCodeLayer? = null,
     ) : IOException(message)
 
     private fun protocolError() = RequestFailure(
