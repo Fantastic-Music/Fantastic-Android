@@ -444,63 +444,76 @@ private fun LandscapeAccentBackdrop(staticAccent: Color?, motionAccent: State<Co
     })
 }
 
-private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, weight: Float) = drawWithCache {
-    if (size.isEmpty() || weight <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
-    val y = (gapY / 2).toFloat()
-    val bottomGap = gapY - y
-    val width = size.width
-    val height = size.height
-    // Fit by the shorter axis so wide assets letterbox instead of cropping their edges.
-    val videoWidth = minOf(width, height * videoRatio)
-    val videoHeight = minOf(width / videoRatio, height)
-    val left = (width - videoWidth) * .5f
-    val top = (height - videoHeight) * .5f
-    val fieldSize = IntSize(width.toInt(), height.toInt() + gapY)
-    val field = obtainGraphicsLayer().apply {
-        renderEffect = landscapeArtworkEffect(
-            Rect(0f, 0f, width, fieldSize.height.toFloat()),
-            Rect(left, y + top, left + videoWidth, y + top + videoHeight),
-            weight,
-        )
-    }
-    val source = obtainGraphicsLayer()
-    // Only narrow windows need extra space above and below the square.
-    val frame = if (gapY > 0) obtainGraphicsLayer() else null
-    onDrawWithContent {
-        source.record { this@onDrawWithContent.drawContent() }
-        val square = frame ?: field
-        square.record {
-            drawLayer(source)
-            // Mirror every uncovered margin around the fitted frame before blurring.
-            if (left > 0f) {
-                clipRect(0f, 0f, left, height) { scale(-1f, 1f, Offset(left, 0f)) { drawLayer(source) } }
-                clipRect(width - left, 0f, width, height) {
-                    scale(-1f, 1f, Offset(width - left, 0f)) { drawLayer(source) }
-                }
-            }
-            if (top > 0f) {
-                clipRect(0f, 0f, width, top) { scale(1f, -1f, Offset(0f, top)) { drawLayer(source) } }
-                clipRect(0f, height - top, width, height) {
-                    scale(1f, -1f, Offset(0f, height - top)) { drawLayer(source) }
-                }
-            }
+private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, extension: Float, weight: Float) =
+    drawWithCache {
+        if (size.isEmpty() || weight <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val y = (gapY / 2).toFloat()
+        val bottomGap = gapY - y
+        val width = size.width
+        val height = size.height
+        // Fit by the shorter axis so wide assets letterbox instead of cropping their edges.
+        val videoWidth = minOf(width, height * videoRatio)
+        val videoHeight = minOf(width / videoRatio, height)
+        val left = (width - videoWidth) * .5f
+        val top = (height - videoHeight) * .5f
+        // The field also reaches past the cover towards the content column, so the edge can
+        // bleed into the backdrop instead of stopping at the cover's own border.
+        val offsetX = if (rtl) extension else 0f
+        val fieldWidth = width + extension
+        val fieldSize = IntSize(fieldWidth.toInt(), height.toInt() + gapY)
+        val field = obtainGraphicsLayer().apply {
+            renderEffect = landscapeArtworkEffect(
+                Rect(0f, 0f, fieldWidth, fieldSize.height.toFloat()),
+                Rect(offsetX + left, y + top, offsetX + left + videoWidth, y + top + videoHeight),
+                weight,
+            )
         }
-        if (frame != null) {
+        val source = obtainGraphicsLayer()
+        val square = obtainGraphicsLayer()
+        onDrawWithContent {
+            source.record { this@onDrawWithContent.drawContent() }
+            square.record {
+                drawLayer(source)
+                // Mirror every uncovered margin around the fitted frame before blurring.
+                if (left > 0f) {
+                    clipRect(0f, 0f, left, height) { scale(-1f, 1f, Offset(left, 0f)) { drawLayer(source) } }
+                    clipRect(width - left, 0f, width, height) {
+                        scale(-1f, 1f, Offset(width - left, 0f)) { drawLayer(source) }
+                    }
+                }
+                if (top > 0f) {
+                    clipRect(0f, 0f, width, top) { scale(1f, -1f, Offset(0f, top)) { drawLayer(source) } }
+                    clipRect(0f, height - top, width, height) {
+                        scale(1f, -1f, Offset(0f, height - top)) { drawLayer(source) }
+                    }
+                }
+            }
             field.record(size = fieldSize) {
-                translate(top = y) {
-                    drawLayer(frame)
-                    clipRect(0f, -y, width, 0f) {
-                        scale(1f, -1f, Offset(0f, 0f)) { drawLayer(frame) }
+                translate(left = offsetX, top = y) {
+                    drawLayer(square)
+                    if (y > 0f) {
+                        clipRect(0f, -y, width, 0f) { scale(1f, -1f, Offset(0f, 0f)) { drawLayer(square) } }
                     }
-                    clipRect(0f, height, width, height + bottomGap) {
-                        scale(1f, -1f, Offset(0f, height)) { drawLayer(frame) }
+                    if (bottomGap > 0f) {
+                        clipRect(0f, height, width, height + bottomGap) {
+                            scale(1f, -1f, Offset(0f, height)) { drawLayer(square) }
+                        }
+                    }
+                }
+                // Mirror the cover border into the column strip so the blur has pixels to spread.
+                if (extension > 0f) {
+                    val pivot = if (rtl) offsetX else offsetX + width
+                    clipRect(if (rtl) 0f else pivot, 0f, if (rtl) pivot else fieldWidth, fieldSize.height.toFloat()) {
+                        scale(-1f, 1f, Offset(pivot, 0f)) {
+                            translate(left = offsetX, top = y) { drawLayer(square) }
+                        }
                     }
                 }
             }
+            translate(left = -offsetX, top = -y) { drawLayer(field) }
         }
-        translate(top = -y) { drawLayer(field) }
     }
-}
 
 @Composable
 private fun PlayerSheetArtwork(
@@ -593,10 +606,13 @@ private fun PlayerSheetArtwork(
         },
     )
     val artworkDragModifier = remember { createDragModifier { originState.value } }
-    val motionEdges = if (landscape && immersiveLayer && immersive && fullTarget != null) {
+    // The blurred edge spills past the cover, so the artwork layer must not clip itself.
+    val spillEdges = landscape && immersiveLayer && immersive && fullTarget != null
+    val motionEdges = if (spillEdges) {
         Modifier.landscapeMotionEdges(
             videoAspectRatio,
             ((hostSize.height - fullTarget.height) * immersiveWeight).roundToInt().coerceAtLeast(0),
+            (hostSize.width - fullTarget.width) * immersiveWeight,
             immersiveWeight,
         )
     } else Modifier
@@ -652,9 +668,11 @@ private fun PlayerSheetArtwork(
                     playing = showMotion && unobscured,
                     modifier = Modifier.fillMaxSize().then(motionEdges).graphicsLayer {
                         shape = artworkShape
-                        clip = !preserveOutline
+                        clip = !preserveOutline && !spillEdges
                         shadowElevation = if (preserveOutline) 0f else elevation.toPx()
-                        compositingStrategy = if (immersiveLayer) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                        // An offscreen layer would cut the edge off at the cover's own bounds.
+                        compositingStrategy = if (immersiveLayer && !spillEdges) CompositingStrategy.Offscreen
+                        else CompositingStrategy.Auto
                     }.then(artworkFade),
                     staticArtwork = {
                         PlayerArtwork(artwork, Modifier.fillMaxSize(),
