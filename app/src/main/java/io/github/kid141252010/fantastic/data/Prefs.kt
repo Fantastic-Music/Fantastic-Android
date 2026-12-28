@@ -13,6 +13,12 @@ data class QualityOption(val id: String, @StringRes val labelRes: Int) {
     val label: String get() = AppText.get(labelRes)
 }
 
+internal enum class DownloadSort(@StringRes val labelRes: Int) {
+    Title(R.string.library_sort_title),
+    Artist(R.string.library_sort_artist),
+    Added(R.string.library_sort_added),
+}
+
 internal enum class PlaybackCacheLimit(val id: String, @StringRes val labelRes: Int, val bytes: Long) {
     Mb200("200mb", R.string.settings_cache_200mb, 200_000_000L),
     Mb500("500mb", R.string.settings_cache_500mb, 500_000_000L),
@@ -265,6 +271,15 @@ class Prefs(context: Context) {
     internal var libraryArtistsNewestFirst: Boolean
         get() = sp.getBoolean("libraryArtistsNewestFirst", false)
         set(value) = sp.edit { putBoolean("libraryArtistsNewestFirst", value) }
+
+    internal fun downloadSort(page: String): DownloadSort {
+        val saved = sp.getString("downloadSort.$page", null)
+        return DownloadSort.entries.firstOrNull { it.name == saved } ?: DownloadSort.Added
+    }
+
+    internal fun setDownloadSort(page: String, sort: DownloadSort) {
+        sp.edit { putString("downloadSort.$page", sort.name) }
+    }
 
     internal var showLibrarySources: Boolean
         get() = sp.getBoolean("showLibrarySources", true)

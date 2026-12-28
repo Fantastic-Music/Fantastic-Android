@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.ui.player
+import io.github.kid141252010.fantastic.ui.RatedTitle
 
 import io.github.kid141252010.fantastic.R
 import androidx.compose.ui.res.stringResource
@@ -71,9 +72,8 @@ internal fun MiniPlayer(
             artworkSlot(Modifier.size(30.dp))
             CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.5f))) {
                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                    Text(state.title, color = primary,
-                        style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium).withUserFontWeight(FontWeightRole.Title),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    RatedTitle(state.title, state.currentTrack?.contentRating, color = primary,
+                        style = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium).withUserFontWeight(FontWeightRole.Title))
                     if (state.error != null) {
                         Text(stringResource(R.string.player_playback_failed, state.error.orEmpty()), fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)

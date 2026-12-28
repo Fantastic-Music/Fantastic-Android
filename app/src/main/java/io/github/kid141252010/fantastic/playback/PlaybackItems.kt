@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
+import io.github.kid141252010.fantastic.data.ContentRating
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.Track
@@ -21,6 +22,8 @@ internal const val KEY_ARTIST_ARTWORK_TEMPLATE = "fantastic.artistArtworkTemplat
 internal const val KEY_ALBUM_ARTIST = "fantastic.albumArtist"
 internal const val KEY_DISC_NUMBER = "fantastic.discNumber"
 internal const val KEY_TRACK_NUMBER = "fantastic.trackNumber"
+private const val KEY_CONTENT_RATING = "fantastic.contentRating"
+private const val KEY_ALBUM_CONTENT_RATING = "fantastic.albumContentRating"
 internal const val KEY_QUALITY = "fantastic.quality"
 internal const val KEY_PLAYBACK_MESSAGE = "fantastic.playbackMessage"
 internal const val KEY_SHUFFLE_START = "fantastic.shuffleStart"
@@ -55,6 +58,8 @@ internal fun Track.toQueueItem(
         putString(KEY_ALBUM_ARTIST, albumArtist)
         putInt(KEY_DISC_NUMBER, discNumber)
         putInt(KEY_TRACK_NUMBER, trackNumber)
+        contentRating?.let { putString(KEY_CONTENT_RATING, it.name) }
+        albumContentRating?.let { putString(KEY_ALBUM_CONTENT_RATING, it.name) }
         if (source == Source.Apple) country.normalizedAppleCountry()?.let { putString(KEY_COUNTRY, it) }
         if (source == Source.Apple && artistId != "0" && validCatalogId(source, "artist", artistId))
             artistCountry.normalizedAppleCountry()?.let { putString(KEY_ARTIST_COUNTRY, it) }
@@ -91,6 +96,8 @@ internal fun MediaItem.toTrack(): Track? {
         albumArtist = extras?.getString(KEY_ALBUM_ARTIST).orEmpty(),
         discNumber = extras?.getInt(KEY_DISC_NUMBER, 0) ?: 0,
         trackNumber = extras?.getInt(KEY_TRACK_NUMBER, 0) ?: 0,
+        contentRating = ContentRating.parse(extras?.getString(KEY_CONTENT_RATING)),
+        albumContentRating = ContentRating.parse(extras?.getString(KEY_ALBUM_CONTENT_RATING)),
         country = if (source == Source.Apple) extras?.getString(KEY_COUNTRY).normalizedAppleCountry() else null,
         artistCountry = if (source == Source.Apple && artistId != "0" && validCatalogId(source, "artist", artistId))
             extras?.getString(KEY_ARTIST_COUNTRY).normalizedAppleCountry() else null,

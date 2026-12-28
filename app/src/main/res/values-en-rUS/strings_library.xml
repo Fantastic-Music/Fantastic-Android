@@ -95,6 +95,9 @@
     <string name="library_loading">Loading Library…</string>
     <string name="library_sort_filter">Sort and Filter</string>
     <string name="library_sort_title">Sort by Title</string>
+    <string name="library_sort_artist">Sort by Artist</string>
+    <string name="library_sort_added">Sort by Date Added</string>
+    <string name="library_alphabet_index">Alphabetical index</string>
     <string name="library_sort_recent">Sort by Recently Added</string>
     <string name="library_filter_favorites">Show Favorites Only</string>
     <string name="library_empty_favorites_for_category">No favorites in %1$s</string>

@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.ui
+import io.github.kid141252010.fantastic.data.ContentRating
 
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
@@ -140,9 +141,10 @@ internal fun Md3MediaRow(
     trailing: (@Composable () -> Unit)? = null,
     queueSwipeActions: List<QueueInsertion> = emptyList(),
     onQueueSwipe: ((QueueInsertion) -> Unit)? = null,
+    contentRating: ContentRating? = null,
 ) {
     MediaRowInteraction(modifier, playing, onClick, queueSwipeActions, onQueueSwipe) { rowModifier ->
-        Md3MediaRowContent(title, subtitle, playing, leading, trailing,
+        Md3MediaRowContent(title, contentRating, subtitle, playing, leading, trailing,
             rowModifier.clip(MaterialTheme.shapes.medium))
     }
 }
@@ -188,6 +190,7 @@ private fun mediaRowModifier(
 @Composable
 private fun Md3MediaRowContent(
     title: String,
+    contentRating: ContentRating?,
     subtitle: String,
     playing: Boolean,
     leading: (@Composable () -> Unit)?,
@@ -196,7 +199,7 @@ private fun Md3MediaRowContent(
 ) {
     val colors = MaterialTheme.colorScheme
     ListItem(
-        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { RatedTitle(title, contentRating) },
         supportingContent = if (subtitle.isNotBlank()) {
             { Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         } else null,

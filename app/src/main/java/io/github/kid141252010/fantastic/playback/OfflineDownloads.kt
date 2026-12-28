@@ -32,9 +32,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -111,6 +114,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private val lifetimeLock = Any()
     private val lifetimes = mutableMapOf<String, FileLifetime>()
     private val active = mutableMapOf<String, Job>()
+    private val metadataSlots = Semaphore(2)
     private var workerRunning = false
     private val app get() = context.applicationContext as FantasticApp
     private val runtime get() = app.appleRuntime
@@ -237,15 +241,55 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         }
     }
 
+    /** Existing files use only the supplied, local metadata; never start an audio or catalog request. */
+    suspend fun fillReadyMetadata(tracks: Iterable<Track>) {
+        val patches = withContext(Dispatchers.Default) {
+            val ready = HashMap<String, OfflineDownload>()
+            for (entry in state.value) {
+                if (entry.status == DownloadStatus.Ready) ready.putIfAbsent(entry.track.mediaId, entry)
+            }
+            if (ready.isEmpty()) return@withContext emptyMap<String, Track>()
+            val changed = HashMap<String, Track>()
+            for (reference in tracks) {
+                ensureActive()
+                val entry = ready[reference.mediaId] ?: continue
+                val previous = changed[entry.fileId] ?: entry.track
+                val next = previous.fillDownloadMetadata(reference)
+                if (next !== previous) changed[entry.fileId] = next
+            }
+            changed
+        }
+        if (patches.isEmpty()) return
+        withContext(Dispatchers.Main.immediate) {
+            val latest = state.value
+            var updated: MutableList<OfflineDownload>? = null
+            latest.forEachIndexed { index, entry ->
+                if (entry.status != DownloadStatus.Ready) return@forEachIndexed
+                val reference = patches[entry.fileId] ?: return@forEachIndexed
+                val next = entry.track.fillDownloadMetadata(reference)
+                if (next !== entry.track) {
+                    val list = updated ?: latest.toMutableList().also { updated = it }
+                    list[index] = entry.copy(track = next)
+                }
+            }
+            updated?.let { publish(it) }
+        }
+    }
+
     fun enqueue(tracks: List<Track>, quality: String? = null) {
+        var hasReady = false
         val new = tracks.distinctBy { it.mediaId }.mapNotNull { track ->
-            if (!canDownload(track)) return@mapNotNull null
             val old = preferred(state.value, track)
-            if (old?.status in setOf(DownloadStatus.Queued, DownloadStatus.Downloading, DownloadStatus.Ready)) return@mapNotNull null
+            if (old?.status == DownloadStatus.Ready) {
+                hasReady = true
+                return@mapNotNull null
+            }
+            if (old?.status == DownloadStatus.Queued || old?.status == DownloadStatus.Downloading || !canDownload(track)) return@mapNotNull null
             val requested = quality?.takeIf { q -> track.source.qualities.any { it.id == q } }
                 ?: prefs.preferredQuality(track.source)
             OfflineDownload(track, UUID.randomUUID().toString(), requested)
         }
+        if (hasReady) scope.launch { fillReadyMetadata(tracks) }
         if (new.isEmpty()) return
         // 同一首歌只保留一条记录，重新下载时先清掉旧记录，避免出现第二份文件。
         val mediaIds = new.mapTo(hashSetOf()) { it.track.mediaId }
@@ -301,6 +345,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         }
         if (!started) return@coroutineScope
         val workers = linkedMapOf<String, Pair<OfflineDownload, Job>>()
+        val metadata = DownloadMetadata(app)
         try {
             while (true) {
                 val activeApple = workers.values.any { it.first.track.source == Source.Apple }
@@ -311,7 +356,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                     workers.size == 1 && activeApple && next.track.source == Source.Apple)
                 if (mayStart) {
                     val job = checkNotNull(next)
-                    val worker = launch { transfer(job) }
+                    val worker = launch { transfer(job, metadata) }
                     workers[job.fileId] = job to worker
                     synchronized(lifetimeLock) { active[job.fileId] = worker }
                     continue
@@ -331,7 +376,31 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         }
     }
 
-    private suspend fun transfer(job: OfflineDownload) {
+    private fun fillActiveMetadata(job: OfflineDownload, metadata: DownloadMetadata, selection: OfflineDownloadSelection): Job? {
+        if (!job.track.needsDownloadMetadata) return null
+        // Metadata must never gate audio transfer, readiness, or the next queued download.
+        return scope.launch {
+            val resolved = metadataSlots.withPermit {
+                val current = find(job.fileId) ?: return@launch
+                if (current.status != DownloadStatus.Downloading && current.status != DownloadStatus.Ready) return@launch
+                try {
+                    withContext(Dispatchers.IO) { metadata.resolve(job.track, selection) }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (failure: Exception) {
+                    Log.w("FantasticDownloads", "Optional metadata unavailable: ${failure.javaClass.simpleName}")
+                    return@launch
+                }
+            }
+            if (resolved === job.track) return@launch
+            val current = find(job.fileId) ?: return@launch
+            if (current.status != DownloadStatus.Downloading && current.status != DownloadStatus.Ready) return@launch
+            val track = current.track.fillDownloadMetadata(resolved)
+            if (track !== current.track) update(current.copy(track = track), durable = current.status == DownloadStatus.Ready)
+        }
+    }
+
+    private suspend fun transfer(job: OfflineDownload, metadata: DownloadMetadata) {
         val attempt = kotlinx.coroutines.currentCoroutineContext()[Job]
         if (find(job.key)?.status != DownloadStatus.Queued) return
         // 取流来源按当前状态解析，不写进记录。
@@ -340,6 +409,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         val lease = "download:${job.fileId}"
         var leased = false
         var authorization: ApplePlaybackAuthorization? = null
+        var metadataJob: Job? = null
         update(job.copy(status = DownloadStatus.Downloading), durable = false)
         try {
             val apple = job.track.source == Source.Apple
@@ -371,6 +441,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
                     }
                 }
             }
+            metadataJob = fillActiveMetadata(job, metadata, selected)
             val info = transfer.transfer(
                 FullAudioRequest(job.track, selected.server.baseUrl, appleKey?.storefront ?: selected.storefront,
                     job.quality, MAX_AUDIO_BYTES,
@@ -394,6 +465,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
             updateActive(job.copy(status = DownloadStatus.Failed, error = error.localizedMessage?.take(200) ?: BackendText.downloadFailed))
         } finally {
             val saved = find(job.key)?.let { it.fileId == job.fileId && it.status == DownloadStatus.Ready } == true
+            if (!saved) metadataJob?.cancel()
             try {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                     val current = find(job.key)
@@ -419,7 +491,9 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
     private fun find(key: String) = state.value.firstOrNull { it.key == key }
     private fun updateActive(job: OfflineDownload) {
         val existing = find(job.key)
-        if (existing?.fileId == job.fileId && existing.status == DownloadStatus.Downloading) update(job)
+        if (existing?.fileId == job.fileId && existing.status == DownloadStatus.Downloading) {
+            update(if (job.track === existing.track) job else job.copy(track = existing.track))
+        }
     }
     private fun update(job: OfflineDownload, durable: Boolean = true, progressOnly: Boolean = false) =
         publish(state.value.map { if (it.fileId == job.fileId) job else it }, durable, progressOnly)

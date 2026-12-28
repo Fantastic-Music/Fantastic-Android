@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.kid141252010.fantastic.data.ContentRating
 import io.github.kid141252010.fantastic.playback.QueueInsertion
 import io.github.kid141252010.fantastic.ui.theme.FontWeightRole
 import io.github.kid141252010.fantastic.ui.theme.withUserFontWeight
@@ -129,6 +130,7 @@ internal fun AmSongRow(
     onQueueSwipe: ((QueueInsertion) -> Unit)? = null,
     showDivider: Boolean = true,
     reserveFavoriteSlot: Boolean = true,
+    contentRating: ContentRating? = null,
 ) {
     val numbered = style == AmSongRowStyle.AlbumNumbered
     val search = style == AmSongRowStyle.Search
@@ -187,8 +189,7 @@ internal fun AmSongRow(
                 Spacer(Modifier.width(gap))
                 Column(Modifier.weight(1f).padding(end = 16.dp)
                     .then(if (chart) Modifier.padding(top = 10.dp, bottom = 8.dp) else Modifier)) {
-                    Text(title, color = label,
-                        style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    RatedTitle(title, contentRating, color = label, style = titleStyle)
                     if (!numbered && subtitle.isNotBlank()) {
                         Text(subtitle, Modifier.padding(top = if (chart) 4.dp else if (search) 2.dp else 0.dp,
                             bottom = if (collection) 3.dp else 0.dp), color = secondary,
@@ -244,6 +245,7 @@ internal fun AmCollectionHeader(
     actionReady: Boolean = false,
     onActionReady: (() -> Unit)? = null,
     readyActionLabel: String? = null,
+    contentRating: ContentRating? = null,
 ) {
     var expanded by rememberSaveable(title, description) { mutableStateOf(false) }
     val label = amLabelColor()
@@ -257,8 +259,8 @@ internal fun AmCollectionHeader(
     Column(Modifier.fillMaxWidth().background(amPageBackground()), horizontalAlignment = Alignment.CenterHorizontally) {
         Md3MediaArtwork(artworkUrl, Modifier.fillMaxWidth().padding(start = 72.dp, end = 72.dp, top = 10.dp)
             .aspectRatio(1f), shape = RoundedCornerShape(10.dp))
-        Text(title, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 15.dp),
-            style = headingStyle, color = label, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        RatedTitle(title, contentRating, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 15.dp),
+            style = headingStyle, color = label, textAlign = TextAlign.Center, maxLines = 2)
         if (subtitle.isNotBlank() || subtitleSource.isNotBlank()) {
             val subtitleText = remember(subtitle, subtitleSource, busy, onSubtitle) {
                 buildAnnotatedString {

@@ -148,6 +148,7 @@ internal fun CoverPane(
         val wideArtwork = if (wide) {
             val labels = subcompose(CoverSlot.MetadataProbe) {
                 PlayerMetadataText(state.title, state.artist, compact = false, marquee = false,
+                    contentRating = state.currentTrack?.contentRating,
                     modifier = Modifier.clearAndSetSemantics {})
             }.single().measure(Constraints(maxWidth = artworkMaxWidth, maxHeight = metadataBottom))
             minOf(artworkMaxWidth, (metadataBottom - labels.height - barrier).coerceAtLeast(0))
@@ -156,6 +157,7 @@ internal fun CoverPane(
         val metadata = subcompose(CoverSlot.Metadata) {
             Row(Modifier.fillMaxWidth().then(drag).then(contentFade).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlayerMetadataText(state.title, state.artist, compact = false, marquee = marquee,
+                    contentRating = state.currentTrack?.contentRating,
                     modifier = Modifier.weight(1f), onOpenEntities = onOpenEntities)
                 TrackHeaderActions(favorite, onFavorite, onMore, compact = false)
             }
@@ -196,6 +198,7 @@ internal fun CurrentTrackHeader(
     ) {
         artwork?.invoke(Modifier.size(60.dp))
         PlayerMetadataText(state.title, state.artist, compact = artwork != null, marquee = marquee,
+            contentRating = state.currentTrack?.contentRating,
             modifier = Modifier.weight(1f).padding(start = if (artwork == null) 0.dp else 8.dp).then(contentFade),
             onOpenEntities = onOpenEntities)
         TrackHeaderActions(favorite, onFavorite, onMore, compact = artwork != null, modifier = contentFade)

@@ -536,6 +536,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                         } else {
                             Md3MediaRow(
                                 title = suggestion.title,
+                                contentRating = hit?.contentRating,
                                 subtitle = hit?.let {
                                     listOf(stringResource(searchKindLabelRes(it.kind)), it.subtitle).filter(String::isNotBlank).distinct().joinToString(" · ")
                                 }.orEmpty(),
@@ -658,6 +659,7 @@ private fun SearchHitRow(
         }
         AmSongRow(
             title = hit.title,
+            contentRating = hit.contentRating ?: track.contentRating,
             subtitle = subtitle,
             style = AmSongRowStyle.Search,
             artworkUrl = hit.artwork ?: track.artwork(120),
@@ -691,6 +693,7 @@ private fun SearchHitRow(
     } else {
         Md3MediaRow(
             title = hit.title,
+            contentRating = hit.contentRating,
             subtitle = subtitle,
             modifier = rowModifier,
             onClick = {

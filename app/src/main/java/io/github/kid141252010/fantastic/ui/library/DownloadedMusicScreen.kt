@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.material.icons.Icons
@@ -51,18 +51,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.kid141252010.fantastic.FantasticApp
 import io.github.kid141252010.fantastic.data.CatalogHit
-import io.github.kid141252010.fantastic.data.LibraryEntry
+import io.github.kid141252010.fantastic.data.DownloadSort
 import io.github.kid141252010.fantastic.data.LibraryPlaylist
-import io.github.kid141252010.fantastic.data.LibraryPlaylistTrack
 import io.github.kid141252010.fantastic.data.SearchCatalog
 import io.github.kid141252010.fantastic.data.Source
 import io.github.kid141252010.fantastic.data.validCatalogId
 import io.github.kid141252010.fantastic.data.Track
-import io.github.kid141252010.fantastic.data.compatibleLibraryCountries
 import io.github.kid141252010.fantastic.data.normalizedAppleCountry
 import io.github.kid141252010.fantastic.playback.DownloadStatus
 import io.github.kid141252010.fantastic.playback.OfflineDownload
 import io.github.kid141252010.fantastic.playback.mediaId
+import io.github.kid141252010.fantastic.ui.RatedTitle
 import io.github.kid141252010.fantastic.ui.AmCollectionHeader
 import io.github.kid141252010.fantastic.ui.AmSongMoreButton
 import io.github.kid141252010.fantastic.ui.AmSongRow
@@ -95,6 +94,22 @@ internal fun DownloadedMusicScreen(
     val ready = remember(completed) { completed.sortedByDescending { it.completedAt } }
     val tasks = remember(records) { records.filter { it.status != DownloadStatus.Ready } }
     val snapshot by app.library.snapshot.collectAsStateWithLifecycle()
+    val localLibrary = snapshot
+    LaunchedEffect(localLibrary, ready.isNotEmpty()) {
+        if (localLibrary.loading || ready.isEmpty()) return@LaunchedEffect
+        app.downloads.fillReadyMetadata(sequence {
+            for (entry in localLibrary.items) {
+                when (entry.hit.kind) {
+                    "song" -> entry.hit.track?.let { yield(it) }
+                    "album" -> yieldAll(entry.albumTracks)
+                }
+            }
+            for (album in localLibrary.albumMetadata) yieldAll(album.tracks)
+            for (playlist in localLibrary.playlists) {
+                for (member in playlist.tracks) member.hit.track?.let { yield(it) }
+            }
+        }.asIterable())
+    }
     val player by app.player.state.collectAsStateWithLifecycle()
     val favoriteMediaIds = remember(snapshot.items) {
         snapshot.items.asSequence().filter { it.hit.kind == "song" && it.isFavorite }
@@ -112,8 +127,9 @@ internal fun DownloadedMusicScreen(
         }
         groups.map { (key, members) ->
             val first = members.first().track
-            DownloadedAlbum(key.source, key.id, key.country, first.album.ifBlank { key.id }, first.albumArtist.ifBlank { first.artist },
-                first.artwork(500), members.toList())
+            val albumArtist = members.firstNotNullOfOrNull { it.track.albumArtist.takeIf(String::isNotBlank) }
+            DownloadedAlbum(key.source, key.id, key.country, first.album.ifBlank { key.id }, albumArtist ?: first.artist,
+                first.artwork(500), members)
         }
     }
     val artists = remember(ready) {
@@ -152,6 +168,9 @@ internal fun DownloadedMusicScreen(
         }.sortedByDescending { it.latestDownloadAt }
     }
     var page by rememberSaveable { mutableStateOf(DownloadPage.Home.name) }
+    val sortable = page == DownloadPage.Songs.name || page == DownloadPage.Albums.name ||
+        page == DownloadPage.Artists.name || page == DownloadPage.Artist.name
+    var sort by remember(page) { mutableStateOf(if (sortable) app.prefs.downloadSort(page) else DownloadSort.Added) }
     var selectedSource by rememberSaveable { mutableStateOf("") }
     var selectedId by rememberSaveable { mutableStateOf("") }
     var selectedCountry by rememberSaveable { mutableStateOf("") }
@@ -228,7 +247,15 @@ internal fun DownloadedMusicScreen(
         containerColor = amPageBackground(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(title = { Text(pageTitle, maxLines = 1) }, navigationIcon = { Md3BackButton(::handleBack) },
+            TopAppBar(title = {
+                RatedTitle(pageTitle, if (page == DownloadPage.Album.name) selectedAlbum?.contentRating else null, maxLines = 1)
+            }, navigationIcon = { Md3BackButton(::handleBack) },
+                actions = {
+                    if (sortable) DownloadSortMenu(sort) {
+                        sort = it
+                        app.prefs.setDownloadSort(page, it)
+                    }
+                },
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = amPageBackground()))
         },
@@ -266,6 +293,7 @@ internal fun DownloadedMusicScreen(
                     items(albums, key = { it.stableKey }) { album ->
                         LibraryCoverCard(
                             title = album.title,
+                            contentRating = album.contentRating,
                             subtitle = album.source.librarySubtitle(album.artist, showLibrarySources),
                             artwork = album.artwork,
                             icon = LibraryCategory.Albums.icon,
@@ -278,25 +306,38 @@ internal fun DownloadedMusicScreen(
                         )
                     }
                 }
-                DownloadPage.Albums.name -> LibraryCoverGrid(body) {
-                    if (albums.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                        Md3EmptyState(stringResource(R.string.library_empty_downloaded_albums), stringResource(R.string.library_empty_downloaded_albums_detail), icon = LibraryCategory.Albums.icon)
-                    }
-                    items(albums, key = { it.stableKey }) { album ->
-                        LibraryCoverCard(album.title, album.source.librarySubtitle(album.artist, showLibrarySources),
-                            album.artwork, LibraryCategory.Albums.icon, onClick = {
-                                selectedSource = album.source.name
-                                selectedId = album.id
-                                selectedCountry = album.country.orEmpty()
-                                page = DownloadPage.Album.name
-                            })
+                DownloadPage.Albums.name -> {
+                    val grid = key(sort) { rememberLazyGridState() }
+                    DownloadBrowser(body, albums, sort, DownloadedAlbum::title, DownloadedAlbum::artist,
+                        { grid.requestScrollToItem(it) }) { modifier, order ->
+                        LibraryCoverGrid(modifier, state = grid) {
+                            if (albums.isEmpty()) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                                Md3EmptyState(stringResource(R.string.library_empty_downloaded_albums),
+                                    stringResource(R.string.library_empty_downloaded_albums_detail), icon = LibraryCategory.Albums.icon)
+                            }
+                            fun covers(start: Int, count: Int) {
+                                items(count, key = { order.items[start + it].stableKey }) { offset ->
+                                    val album = order.items[start + offset]
+                                    LibraryCoverCard(album.title, album.source.librarySubtitle(album.artist, showLibrarySources),
+                                        album.artwork, LibraryCategory.Albums.icon, contentRating = album.contentRating) {
+                                        selectedSource = album.source.name
+                                        selectedId = album.id
+                                        selectedCountry = album.country.orEmpty()
+                                        page = DownloadPage.Album.name
+                                    }
+                                }
+                            }
+                            if (order.sections.isEmpty()) covers(0, order.items.size)
+                            for (section in order.sections) {
+                                item("section:${section.label}", span = { GridItemSpan(maxLineSpan) }) { DownloadHeading(section.label) }
+                                covers(section.start, section.count)
+                            }
+                        }
                     }
                 }
-                DownloadPage.Artists.name -> LazyColumn(body, contentPadding = PaddingValues(
-                    bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp,
-                )) {
+                DownloadPage.Artists.name -> DownloadList(body, artists, sort, DownloadedArtist::title, DownloadedArtist::title) { order ->
                     if (artists.isEmpty()) item(key = "empty") { Md3EmptyState(stringResource(R.string.library_empty_downloaded_artists), stringResource(R.string.library_empty_downloaded_artists_detail), icon = LibraryCategory.Artists.icon) }
-                    items(artists, key = { it.stableKey }) { artist ->
+                    downloadRows(order, { _, artist -> artist.stableKey }) { _, artist ->
                         Md3MediaRow(
                             title = artist.title,
                             subtitle = artist.source.librarySubtitle(pluralStringResource(R.plurals.library_count_downloaded_songs, artist.records.size, artist.records.size), showLibrarySources),
@@ -341,6 +382,7 @@ internal fun DownloadedMusicScreen(
                         }
                         Md3MediaRow(
                             title = record.track.title,
+                            contentRating = record.track.contentRating,
                             subtitle = listOf(source, record.track.artist, state).filter { it.isNotBlank() }.joinToString(" · "),
                             leading = { Md3MediaArtwork(record.track.artwork(120), Modifier.size(48.dp)) },
                             trailing = {
@@ -364,26 +406,24 @@ internal fun DownloadedMusicScreen(
                     }
                 }
                 else -> {
+                    val playlistMembers = if (page == DownloadPage.Playlist.name) selectedPlaylist?.members else null
                     val collectionRecords = when (page) {
                         DownloadPage.Album.name -> selectedAlbum?.records.orEmpty()
                         DownloadPage.Artist.name -> selectedArtist?.records.orEmpty()
-                        DownloadPage.Playlist.name -> selectedPlaylist?.members?.map { it.record }.orEmpty()
+                        DownloadPage.Playlist.name -> remember(playlistMembers) { playlistMembers?.map { it.record }.orEmpty() }
                         else -> ready
                     }
-                    val orderedRecords = remember(page, collectionRecords) {
+                    val recordsForPage = remember(page, collectionRecords) {
                         if (page == DownloadPage.Album.name) {
                             val order = orderLibraryAlbumTracks(collectionRecords.map { it.track }, emptyList())
                                 .mapIndexed { index, track -> track.mediaId to index }.toMap()
                             collectionRecords.sortedBy { order[it.track.mediaId] ?: Int.MAX_VALUE }
                         } else collectionRecords
                     }
-                    val collectionTracks = remember(orderedRecords) { orderedRecords.map { it.track } }
-                    val collectionEntries = remember(page, selectedPlaylist, orderedRecords) {
-                        if (page == DownloadPage.Playlist.name) selectedPlaylist?.members?.map { it.uid to it.record }.orEmpty()
-                        else orderedRecords.map { it.fileId to it }
-                    }
-                    val hasMultipleDiscs = remember(collectionTracks) { collectionTracks.any { it.discNumber > 1 } }
-                    LazyColumn(body, contentPadding = PaddingValues(bottom = LocalBarsPadding.current.calculateBottomPadding() + 16.dp)) {
+                    val hasMultipleDiscs = remember(recordsForPage) { recordsForPage.any { it.track.discNumber > 1 } }
+                    DownloadList(body, recordsForPage, sort, { it.track.title }, { it.track.artist },
+                        headerCount = if (page == DownloadPage.Artist.name) 1 else 0) { order ->
+                        val orderedRecords = order.items
                         when (page) {
                             DownloadPage.Songs.name -> if (ready.isEmpty()) item(key = "empty") {
                                 Md3EmptyState(stringResource(R.string.library_empty_no_downloaded_songs), stringResource(R.string.library_empty_no_downloaded_songs_detail), icon = LibraryCategory.Songs.icon)
@@ -393,6 +433,7 @@ internal fun DownloadedMusicScreen(
                                 if (album != null) AmCollectionHeader(
                                     artworkUrl = album.artwork,
                                     title = album.title,
+                                    contentRating = album.contentRating,
                                     subtitle = album.artist,
                                     subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
                                     caption = pluralStringResource(R.plurals.library_count_downloaded_songs, album.records.size, album.records.size),
@@ -431,11 +472,12 @@ internal fun DownloadedMusicScreen(
                                 )
                             }
                         }
-                        if (collectionTracks.isEmpty() && page != DownloadPage.Songs.name) item(key = "empty") {
+                        if (orderedRecords.isEmpty() && page != DownloadPage.Songs.name) item(key = "empty") {
                             Md3EmptyState(stringResource(R.string.library_empty_downloaded_songs), stringResource(R.string.library_empty_downloaded_songs_detail))
                         }
-                        itemsIndexed(collectionEntries, key = { _, entry -> entry.first }) { index, entry ->
-                            val record = entry.second
+                        downloadRows(order, { index, record ->
+                            playlistMembers?.get(index)?.uid ?: record.fileId
+                        }) { index, record ->
                             val number = record.track.trackNumber.takeIf { it > 0 }?.let {
                                 if (hasMultipleDiscs && record.track.discNumber > 0) "${record.track.discNumber}-$it" else it.toString()
                             }
@@ -499,6 +541,7 @@ private fun DownloadedTrackRow(
     val numbered = style == AmSongRowStyle.AlbumNumbered
     AmSongRow(
         title = track.title,
+        contentRating = track.contentRating,
         subtitle = track.source.librarySubtitle(track.artist, showLibrarySources),
         style = style,
         artworkUrl = if (numbered) null else track.artwork(120),
@@ -532,6 +575,7 @@ private data class DownloadedAlbum(
     val artwork: String?,
     val records: List<OfflineDownload>,
 ) {
+    val contentRating = records.firstNotNullOfOrNull { it.track.albumContentRating }
     val stableKey: String get() = "${source.name}:$id:${country.orEmpty()}"
 }
 
@@ -559,5 +603,5 @@ private data class DownloadedPlaylist(
 private fun trackFromLibraryHit(hit: CatalogHit): Track {
     val track = hit.track?.takeIf { it.source == hit.source && it.id == hit.id }
     return if (track != null) track.copy(country = track.country ?: hit.country)
-    else Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country)
+    else Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0, country = hit.country, contentRating = hit.contentRating)
 }

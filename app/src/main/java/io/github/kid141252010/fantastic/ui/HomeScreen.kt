@@ -405,6 +405,7 @@ private fun RecommendationPlaylistCard(playlist: PersonalizedPlaylist, onClick: 
 @Composable
 private fun RecommendationSongRow(track: Track, showDivider: Boolean = true, onPlay: () -> Unit) {
     AmSongRow(title = track.title, subtitle = track.artist, style = AmSongRowStyle.Shelf,
+        contentRating = track.contentRating,
         artworkUrl = track.artwork(300), onClick = onPlay, showDivider = showDivider,
         reserveFavoriteSlot = false)
 }
@@ -502,6 +503,7 @@ private fun RecommendationPlaylist(
             itemsIndexed(tracks, key = { index, _ -> index }) { index, track ->
                 AmSongRow(
                     title = track.title,
+                    contentRating = track.contentRating,
                     subtitle = track.artist,
                     style = AmSongRowStyle.Collection,
                     artworkUrl = track.artwork(120),

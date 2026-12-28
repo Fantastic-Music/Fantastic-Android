@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.ui.browse
+import io.github.kid141252010.fantastic.ui.RatedTitle
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -796,6 +797,7 @@ private fun DiscoverySongRow(
     val canPlay = track != null
     AmSongRow(
         title = entry.title,
+        contentRating = entry.resource?.contentRating,
         subtitle = entry.subtitle,
         style = style,
         artworkUrl = entry.artwork,
@@ -858,7 +860,7 @@ private fun DiscoveryCard(entry: DiscoveryEntry, index: Int, onClick: () -> Unit
                 )
             }
         }
-        Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        RatedTitle(entry.title, entry.resource?.contentRating, maxLines = 2,
             style = LocalTextStyle.current.copy(fontWeight = FontWeight.Medium).withUserFontWeight(FontWeightRole.Title))
         if (entry.subtitle.isNotBlank()) {
             Text(entry.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,

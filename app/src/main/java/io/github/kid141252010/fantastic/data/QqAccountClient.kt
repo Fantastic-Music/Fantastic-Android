@@ -986,6 +986,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             artist = track.artist.take(300), album = track.album.take(300), artwork = track.artworkTemplate,
             durationMs = track.durationMs.takeIf { it <= 86_400_000L } ?: throw protocolError(),
             artistId = track.artistId, albumId = track.albumId, favorite = favorite, providerType = type.toString(),
+            albumArtist = track.albumArtist.take(300), discNumber = track.discNumber, trackNumber = track.trackNumber,
             libraryMember = member, artistIds = artistIds, artistNames = artistNames,
             writeId = (positiveId(song.text("id")) ?: throw protocolError()).toString(),
         )
@@ -1067,16 +1068,19 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             OnlineSyncScopeType.Songs -> scope.ids.isEmpty() || song.remoteId in scope.ids
             else -> true
         }
-        fun addSong(value: JsonObject, favorite: Boolean, member: Boolean): OnlineLibraryResource {
+        fun addSong(value: JsonObject, favorite: Boolean, member: Boolean, album: OnlineLibraryResource? = null): OnlineLibraryResource {
             val song = librarySong(value, account, favorite, member)
             if (keepSong(song)) {
-                val previous = resources[song.key]
-                val current = when {
-                    previous == null -> song
-                    member && previous.favorite -> previous.copy(libraryMember = true, albumId = song.albumId,
-                        album = song.album.ifBlank { previous.album }, artwork = song.artwork ?: previous.artwork)
-                    previous.favorite || previous.libraryMember -> previous
-                    else -> song
+                val preferred = resources[song.key]?.takeIf { it.favorite || it.libraryMember } ?: song
+                val current = if (album == null || song.albumId != album.remoteId) preferred else {
+                    val sameAlbum = preferred.albumId == song.albumId
+                    preferred.copy(
+                        libraryMember = true, albumId = song.albumId,
+                        album = song.album.ifBlank { preferred.album.takeIf { sameAlbum && it.isNotBlank() } ?: album.title },
+                        artwork = song.artwork ?: preferred.artwork, albumArtist = album.artist,
+                        discNumber = preferred.discNumber.takeIf { sameAlbum && it > 0 } ?: song.discNumber,
+                        trackNumber = preferred.trackNumber.takeIf { sameAlbum && it > 0 } ?: song.trackNumber,
+                    )
                 }
                 resources[song.key] = current
                 resources.addQqSongCredits(current)
@@ -1137,7 +1141,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
                 onAlbumPage(index + 1, offset)
                 libraryAlbumPage(account, mid, offset)
             }) { entry ->
-                val song = addSong(librarySongObject(entry), favorite = false, member = true)
+                val song = addSong(librarySongObject(entry), favorite = false, member = true, album = card)
                 if (song.albumId != mid) incompleteLibrary()
                 included = included || keepSong(song)
             }
@@ -1781,6 +1785,8 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             providerAccountId = accountId,
             artistId = artistMid,
             albumId = albumMid,
+            discNumber = song.positiveIndex("index_cd"),
+            trackNumber = song.positiveIndex("index_album"),
             artistArtworkTemplate = artistMid.takeIf(String::isNotEmpty)?.let {
                 "https://y.gtimg.cn/music/photo_new/T001R{w}x{h}M000$it.jpg"
             },

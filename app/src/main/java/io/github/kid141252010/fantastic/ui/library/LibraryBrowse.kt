@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import io.github.kid141252010.fantastic.data.CatalogHit
+import io.github.kid141252010.fantastic.data.ContentRating
+import io.github.kid141252010.fantastic.ui.RatedTitle
 import io.github.kid141252010.fantastic.data.LibraryEntry
 import io.github.kid141252010.fantastic.data.LibraryKey
 import io.github.kid141252010.fantastic.data.LibraryPlaylist
@@ -112,7 +114,8 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
         val artist = if (track.albumArtist.isNotBlank() && authoritativeArtists.add(key)) track.albumArtist
             else album?.hit?.subtitle?.ifBlank { track.artist } ?: track.artist
         albums[key] = if (album == null) {
-            LibraryEntry(CatalogHit(track.source, "album", track.albumId, track.album, artist, artwork, country = memberCountries[key]),
+            LibraryEntry(CatalogHit(track.source, "album", track.albumId, track.album, artist, artwork,
+                country = memberCountries[key], contentRating = track.albumContentRating),
                 entry.addedAt, playlistOnly = entry.playlistOnly)
         } else {
             val addedAt = when {
@@ -120,7 +123,8 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
                 entry.playlistOnly && !album.playlistOnly -> album.addedAt
                 else -> maxOf(album.addedAt, entry.addedAt)
             }
-            album.copy(hit = album.hit.copy(subtitle = artist, artwork = artwork), addedAt = addedAt,
+            album.copy(hit = album.hit.copy(subtitle = artist, artwork = artwork,
+                contentRating = album.hit.contentRating ?: track.albumContentRating), addedAt = addedAt,
                 playlistOnly = album.playlistOnly && entry.playlistOnly)
         }
     }
@@ -131,7 +135,15 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
 }
 
 internal fun libraryAlbumTracks(album: LibraryEntry, entries: List<LibraryEntry>): List<Track> {
-    val saved = entries.asSequence().filter { it.isSongInAlbum(album.hit.source, album.hit.id) }.mapNotNull { it.hit.track }.toList()
+    val saved = entries.asSequence().filter { it.isSongInAlbum(album.hit.source, album.hit.id) }.mapNotNull { entry ->
+        val track = entry.hit.track ?: return@mapNotNull null
+        val rating = track.contentRating ?: entry.hit.contentRating
+        val albumRating = track.albumContentRating ?: album.hit.contentRating?.takeIf {
+            compatibleLibraryCountries(track.country, album.hit.country)
+        }
+        if (rating == track.contentRating && albumRating == track.albumContentRating) track
+        else track.copy(contentRating = rating, albumContentRating = albumRating)
+    }.toList()
     return orderLibraryAlbumTracks(saved, album.albumTracks)
 }
 
@@ -146,6 +158,8 @@ internal fun orderLibraryAlbumTracks(savedTracks: List<Track>, referenceTracks: 
             albumArtist = track.albumArtist.ifBlank { reference.albumArtist },
             discNumber = track.discNumber.takeIf { it > 0 } ?: reference.discNumber,
             trackNumber = track.trackNumber.takeIf { it > 0 } ?: reference.trackNumber,
+            contentRating = track.contentRating ?: reference.contentRating,
+            albumContentRating = track.albumContentRating ?: reference.albumContentRating,
             country = track.country ?: reference.country,
         ).fillRelationCountriesFrom(reference)
     }
@@ -330,7 +344,8 @@ private fun CatalogCoverCard(
     val hit = entry.hit
     val icon = if (hit.kind == "album") Icons.Rounded.Album else Icons.AutoMirrored.Rounded.QueueMusic
     val subtitle = hit.source.librarySubtitle(hit.subtitle, showLibrarySources)
-    LibraryCoverCard(hit.title, subtitle, hit.artwork, icon, onOptions = { onOptions(entry) }) { onCatalog(hit) }
+    LibraryCoverCard(hit.title, subtitle, hit.artwork, icon, onOptions = { onOptions(entry) },
+        contentRating = hit.contentRating) { onCatalog(hit) }
 }
 
 @Composable
@@ -341,6 +356,7 @@ internal fun LibraryCoverCard(
     icon: ImageVector,
     onOptions: (() -> Unit)? = null,
     artworkShape: Shape = RoundedCornerShape(5.dp),
+    contentRating: ContentRating? = null,
     onClick: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
@@ -350,7 +366,7 @@ internal fun LibraryCoverCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = amLabelColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RatedTitle(title, contentRating, style = MaterialTheme.typography.titleSmall, color = amLabelColor(), maxLines = 1)
                 if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor(),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -247,6 +247,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                         kind = kind, remoteId = id, catalogId = id, title = track.title,
                         artist = track.artist, album = track.album, artwork = track.artworkTemplate,
                         durationMs = track.durationMs, artistId = track.artistId, albumId = track.albumId,
+                        albumArtist = track.albumArtist, discNumber = track.discNumber, trackNumber = track.trackNumber,
                         artistIds = artists.mapNotNull { it.optionalId("id") },
                         artistNames = artists.map { it.requiredName("name") },
                         favorite = favorite, libraryMember = favorite, writeId = id, observedAtMs = now,
@@ -428,6 +429,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                 title = track.title, artist = track.artist, album = track.album,
                 artwork = track.artworkTemplate, durationMs = track.durationMs,
                 artistId = track.artistId, albumId = track.albumId,
+                albumArtist = track.albumArtist, discNumber = track.discNumber, trackNumber = track.trackNumber,
                 artistIds = artistIds, artistNames = artists.map { it.requiredName("name") },
                 favorite = favorite, libraryMember = libraryMember, writeId = track.id, observedAtMs = now,
             ))
@@ -1295,6 +1297,8 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             providerAccountId = accountId,
             artistId = artists.firstOrNull()?.optionalId("id").orEmpty(),
             albumId = album.optionalId("id").orEmpty(),
+            albumArtist = album.neteaseAlbumArtist().take(300),
+            discNumber = neteaseDiscNumber(), trackNumber = positiveIndex("no"),
         )
     }
 

@@ -1,4 +1,6 @@
 package io.github.kid141252010.fantastic.ui.search
+import io.github.kid141252010.fantastic.data.ContentRating
+import io.github.kid141252010.fantastic.ui.RatedTitle
 
 import android.text.Html
 import android.util.Log
@@ -356,6 +358,7 @@ private data class DetailEntry(
     val durationMs: Long = track?.durationMs ?: 0L,
     val releaseDate: String? = null,
     val trackCount: Int? = null,
+    val contentRating: ContentRating? = track?.contentRating,
 )
 private sealed interface DetailCursor {
     data class Apple(val next: String, val tracks: Boolean, val visited: Set<String> = emptySet()) : DetailCursor
@@ -382,6 +385,7 @@ private data class DetailPage(
     val country: String? = null,
     val artistArtwork: AppleArtistArtwork? = null,
     val artistProfilePending: Boolean = false,
+    val contentRating: ContentRating? = song?.contentRating,
 )
 private class DetailUnavailable(message: String) : IOException(message)
 
@@ -452,7 +456,7 @@ private fun DetailBody(
         onMoreActionChange(loaded?.takeUnless { it.artistProfilePending }?.let { model -> {
             moreSection = null
             moreIndex = -1
-            moreEntry = DetailEntry(target, model.title, model.subtitle, model.artwork, model.song)
+            moreEntry = DetailEntry(target, model.title, model.subtitle, model.artwork, model.song, contentRating = model.contentRating)
         } })
         onDispose { onMoreActionChange(null) }
     }
@@ -739,6 +743,7 @@ private fun DetailBody(
                         AmCollectionHeader(
                             artworkUrl = loaded.artwork,
                             title = loaded.title,
+                            contentRating = loaded.contentRating,
                             subtitle = loaded.subtitle,
                             subtitleSource = target.source.libraryName(),
                             caption = caption,
@@ -900,6 +905,7 @@ private fun DetailBody(
                         }
                         AmSongRow(
                             title = entry.title,
+                            contentRating = entry.contentRating,
                             subtitle = if (numberedAlbumSection) "" else track.source.librarySubtitle(track.artist, showSource = true),
                             style = rowStyle,
                             artworkUrl = entry.artwork ?: track.artwork(120),
@@ -977,6 +983,7 @@ private fun DetailBody(
     }
     moreEntry?.let { entry ->
         val hit = CatalogHit(entry.target.source, entry.target.kind, entry.target.id, entry.title, entry.subtitle, entry.artwork, entry.track,
+            contentRating = entry.contentRating,
             country = if (entry.target == target) loaded.country else entry.track?.country ?: entry.target.country)
         val queue = if (entry.target == target) playable else listOfNotNull(entry.track)
         val resolverSection = (if (collectionPage) entityTracksSection?.takeIf {
@@ -1013,6 +1020,7 @@ private fun DetailBody(
                 }?.let { section ->
                     {
                         val album = CatalogHit(target.source, "album", target.id, loaded.title, loaded.subtitle, loaded.artwork,
+                            contentRating = loaded.contentRating,
                             country = loaded.country)
                         resolveCollectionRequest(section) { tracks -> app.library.add(album, tracks) }
                     }
@@ -1031,7 +1039,7 @@ private fun DetailBody(
 
 private fun heroFactNames(): Set<String> = setOf(
     AppText.get(R.string.catalog_fact_genre), AppText.get(R.string.catalog_fact_release_date),
-    AppText.get(R.string.catalog_fact_audio_specs), AppText.get(R.string.catalog_fact_content_rating),
+    AppText.get(R.string.catalog_fact_audio_specs),
 )
 
 @Composable
@@ -1082,6 +1090,7 @@ private fun AlbumDetailHeader(
             AmCollectionHeader(
                 artworkUrl = page.artwork,
                 title = page.title,
+                contentRating = page.contentRating,
                 subtitle = page.subtitle,
                 subtitleSource = source.libraryName(),
                 caption = caption,
@@ -1188,8 +1197,8 @@ private fun ArtistLatestReleaseCard(section: DetailSection, interactive: Boolean
             Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Md3MediaArtwork(entry.artwork, Modifier.size(96.dp), shape = RoundedCornerShape(8.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(entry.title, style = MaterialTheme.typography.titleMedium, color = amLabelColor(),
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    RatedTitle(entry.title, entry.contentRating, style = MaterialTheme.typography.titleMedium,
+                        color = amLabelColor(), maxLines = 3)
                     entry.releaseDate?.takeIf(String::isNotBlank)?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = amSecondaryLabelColor())
                     }
@@ -1232,7 +1241,7 @@ private fun DetailHero(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(page.title, style = MaterialTheme.typography.headlineMedium,
+                    RatedTitle(page.title, page.contentRating, style = MaterialTheme.typography.headlineMedium, maxLines = Int.MAX_VALUE,
                         color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center)
                     val subtitleLinkStyles = TextLinkStyles(
                         style = SpanStyle(
@@ -1303,8 +1312,7 @@ private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Mod
             shape = shape,
             icon = if (artist) Icons.Rounded.Person else Icons.Rounded.MusicNote,
         )
-        Text(entry.title, color = amLabelColor(), style = MaterialTheme.typography.bodyLarge,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        RatedTitle(entry.title, entry.contentRating, color = amLabelColor(), style = MaterialTheme.typography.bodyLarge, maxLines = 2)
         Text(entry.target.source.librarySubtitle(entry.subtitle.ifBlank { kindLabel(entry.target.kind) }, showSource = true), color = amSecondaryLabelColor(),
             style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -1314,6 +1322,7 @@ private fun DetailCard(entry: DetailEntry, onClick: (() -> Unit)?, modifier: Mod
 private fun DetailRelationRow(entry: DetailEntry, modifier: Modifier, onClick: () -> Unit) {
     Md3MediaRow(
         title = entry.title,
+        contentRating = entry.contentRating,
         subtitle = entry.target.source.librarySubtitle(
             listOf(kindLabel(entry.target.kind), entry.subtitle).filter { it.isNotBlank() }.distinct().joinToString(" · "), showSource = true),
         modifier = modifier,
@@ -1561,7 +1570,6 @@ private class DetailRepository(private val app: FantasticApp, private val target
                 ?.joinToString(" · ")?.takeIf { it.isNotBlank() }?.let { add(AppText.get(R.string.catalog_fact_audio_specs) to it) }
             attrs.detailString("trackCount").takeIf { it.isNotBlank() }?.let { add(AppText.get(R.string.catalog_fact_track_count) to it) }
             if (resource.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(resource.durationMs))
-            if (resource.explicit) add(AppText.get(R.string.catalog_fact_content_rating) to AppText.get(R.string.catalog_explicit))
         }
         val viewOrder = ((resource.meta["views"] as? JsonObject)?.get("order") as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -1580,10 +1588,10 @@ private class DetailRepository(private val app: FantasticApp, private val target
         }
         val description = listOf("description", "plainEditorialNotes", "editorialNotes", "artistBio")
             .firstNotNullOfOrNull { key -> detailPlainText(resource.attributes[key]).takeIf { it.isNotBlank() } }.orEmpty()
-        return DetailPage(resource.displayName, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+        return DetailPage(resource.name, listOf(resource.artist, resource.album).filter { it.isNotBlank() }.distinct().joinToString(" · "),
             resource.artworkUrl(600), description, facts, resource.toTrack(resourceCountry).takeIf { target.kind == "song" }, sections,
             if (target.kind == "music-video") AppText.get(R.string.catalog_music_video_notice) else null,
-            country = resourceCountry, artistArtwork = resource.artistArtwork())
+            country = resourceCountry, artistArtwork = resource.artistArtwork(), contentRating = resource.contentRating)
     }
 
     private fun appleSection(key: String, name: String, page: AppleCatalogPage, parent: AppleCatalogResource): DetailSection? {
@@ -1607,9 +1615,11 @@ private class DetailRepository(private val app: FantasticApp, private val target
             albumCountry = if (song.albumId == album.id && song.albumId != "0") song.albumCountry ?: album.catalogCountry(null)
                 else album.catalogCountry(null),
             albumArtist = song.albumArtist.ifBlank { album.artist },
+            albumContentRating = album.contentRating ?: song.albumContentRating?.takeIf { song.albumId == album.id },
         ) }
         return DetailEntry(DetailTarget(Source.Apple, normalizedKind(resource.type), resource.id, entryCountry),
-            resource.displayName, resource.artist, resource.artworkUrl(600) ?: track?.artwork(600), track, resource.durationMs,
+            resource.name, resource.artist, resource.artworkUrl(600) ?: track?.artwork(600), track, resource.durationMs,
+            contentRating = resource.contentRating,
             releaseDate = resource.attributes.detailString("releaseDate").takeIf(String::isNotBlank),
             trackCount = resource.attributes.detailString("trackCount").toIntOrNull()?.takeIf { it >= 0 })
     }

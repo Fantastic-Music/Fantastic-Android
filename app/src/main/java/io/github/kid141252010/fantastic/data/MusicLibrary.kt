@@ -327,10 +327,13 @@ class MusicLibrary internal constructor(
     private fun mergeSongMetadata(incoming: CatalogHit, existing: CatalogHit?): CatalogHit {
         if (existing == null || incoming.source != existing.source || incoming.kind != existing.kind || incoming.id != existing.id) return incoming
         val country = if (incoming.source == Source.Apple) incoming.country.normalizedAppleCountry() ?: existing.country.normalizedAppleCountry() else null
-        val result = incoming.copy(country = country, track = incoming.track?.copy(country = country))
-        if (incoming.kind != "song" || !compatibleLibraryCountries(incoming.country, existing.country)) return result
+        val compatible = compatibleLibraryCountries(incoming.country, existing.country)
+        val rating = incoming.contentRating ?: existing.contentRating.takeIf { compatible }
+        val result = incoming.copy(country = country, contentRating = rating,
+            track = incoming.track?.copy(country = country, contentRating = rating))
+        if (incoming.kind != "song" || !compatible) return result
         val old = existing.track ?: return result
-        val track = incoming.track ?: return result.copy(track = old.copy(country = country))
+        val track = incoming.track ?: return result.copy(track = old.copy(country = country, contentRating = rating))
         val albumChanged = track.albumId.isNotBlank() && track.albumId != "0" && old.albumId.isNotBlank() && old.albumId != "0" && track.albumId != old.albumId
         val artistId = track.artistId.takeUnless { it.isBlank() || it == "0" } ?: old.artistId
         val albumId = track.albumId.takeUnless { it.isBlank() || it == "0" } ?: old.albumId
@@ -349,6 +352,8 @@ class MusicLibrary internal constructor(
             albumArtist = track.albumArtist.ifBlank { if (albumChanged) "" else old.albumArtist },
             discNumber = track.discNumber.takeIf { it > 0 } ?: if (albumChanged) 0 else old.discNumber,
             trackNumber = track.trackNumber.takeIf { it > 0 } ?: if (albumChanged) 0 else old.trackNumber,
+            contentRating = rating,
+            albumContentRating = track.albumContentRating ?: old.albumContentRating.takeUnless { albumChanged },
             country = country,
         ).fillRelationCountriesFrom(old).fillRelationCountriesFrom(track)
         return result.copy(
@@ -366,6 +371,10 @@ class MusicLibrary internal constructor(
             val old = references[Triple(track.source, track.albumId, track.id)] ?: return@map track
             if (!compatibleLibraryCountries(track.country, old.country)) return@map track
             track.copy(
+                album = track.album.ifBlank { old.album },
+                albumArtist = track.albumArtist.ifBlank { old.albumArtist },
+                contentRating = track.contentRating ?: old.contentRating,
+                albumContentRating = track.albumContentRating ?: old.albumContentRating,
                 discNumber = track.discNumber.takeIf { it > 0 } ?: old.discNumber,
                 trackNumber = track.trackNumber.takeIf { it > 0 } ?: old.trackNumber,
                 country = track.country ?: old.country,
@@ -1094,13 +1103,27 @@ class MusicLibrary internal constructor(
         val source = if (sourceText.isNullOrBlank()) Source.Apple else
             Source.entries.firstOrNull { it.mediaPrefix == sourceText || it.name == sourceText } ?: return null
         if (!validCatalogId(source, kind, id)) return null
-        val title = (extension?.string("title") ?: raw.string("name") ?: raw.string("title") ?: id).clean(300).ifBlank { id }
+        val savedTitle = (extension?.string("title") ?: raw.string("name") ?: raw.string("title") ?: id).clean(300).ifBlank { id }
         val subtitle = (extension?.string("subtitle") ?: raw.string("artist") ?: raw.string("curator")).clean(300)
         val art = cleanArtwork(extension?.string("artwork") ?: raw.artworkString())
-        val explicit = extension?.boolean("explicit") ?: raw.boolean("explicit") ?: false
+        val explicit = extension?.boolean("explicit") ?: raw.boolean("explicit")
         val attributes = extension?.get("attributes") ?: raw["attributes"]
         val boundedAttributes = attributes?.takeIf { it.toString().length <= MAX_ATTRIBUTES_CHARS }
-        val track = (extension?.get("track") ?: raw["track"])?.objectOrNull()?.let { parseTrack(it, source, id, title, subtitle, art) }
+        val savedTrack = (extension?.get("track") ?: raw["track"])?.objectOrNull()
+        val storedRating = extension?.string("contentRating") ?: raw.string("contentRating")
+        // Legacy Apple hits decorated the title, but kept the original song or resource name separately.
+        val original = if (source == Source.Apple && storedRating == null) {
+            (attributes as? JsonObject)?.string("name") ?: savedTrack?.string("title")
+                ?: if (kind == "album") raw.array("albumTracks").firstOrNull()?.objectOrNull()?.string("album") else null
+        } else null
+        val legacyRating = when {
+            original.isNullOrBlank() || savedTitle.length != original.length + 4 || !savedTitle.startsWith(original) -> null
+            savedTitle.endsWith(" [E]") -> ContentRating.Explicit
+            savedTitle.endsWith(" [C]") -> ContentRating.Clean
+            else -> null
+        }
+        val title = if (legacyRating != null && original != null) original else savedTitle
+        val track = savedTrack?.let { parseTrack(it, source, id, title, subtitle, art) }
             ?: if (kind == "song") fallbackTrack(source, id, title, subtitle, raw.string("album").clean(300), art,
                 (extension?.long("durationMs") ?: raw.long("duration"))?.takeIf { it in 1..MAX_DURATION_MS } ?: 0).copy(
                     albumId = (extension?.string("albumId") ?: raw.string("albumId")).clean(128)
@@ -1117,7 +1140,10 @@ class MusicLibrary internal constructor(
             track?.country?.takeIf { kind == "song" } ?: supplied.takeIf { marked } ?: appleResourceCountry(type, id, href, url, null)
                 ?: supplied.takeUnless { it == "us" }
         } else null
-        return CatalogHit(source, kind, id, title, subtitle, art, track?.copy(country = country), explicit,
+        val rating = ContentRating.parse(storedRating) ?: track?.contentRating
+            ?: ContentRating.parse((attributes as? JsonObject)?.string("contentRating"))
+            ?: legacyRating ?: ContentRating.Explicit.takeIf { explicit == true }
+        return CatalogHit(source, kind, id, title, subtitle, art, track?.copy(country = country, contentRating = rating), rating,
             extension?.boolean("detailOnly") ?: raw.boolean("detailOnly") ?: true, boundedAttributes, country)
     }
 
@@ -1138,6 +1164,8 @@ class MusicLibrary internal constructor(
             albumArtist = raw.string("albumArtist").clean(300),
             discNumber = raw.int("discNumber")?.coerceAtLeast(0) ?: 0,
             trackNumber = raw.int("trackNumber")?.coerceAtLeast(0) ?: 0,
+            contentRating = ContentRating.parse(raw.string("contentRating")),
+            albumContentRating = ContentRating.parse(raw.string("albumContentRating")),
             country = if (source == Source.Apple) raw.string("country").normalizedAppleCountry() else null,
             artistCountry = if (source == Source.Apple && artistId != "0" && validCatalogId(source, "artist", artistId)) raw.string("artistCountry").normalizedAppleCountry() else null,
             albumCountry = if (source == Source.Apple && albumId != "0" && validCatalogId(source, "album", albumId)) raw.string("albumCountry").normalizedAppleCountry() else null,
@@ -1160,6 +1188,7 @@ class MusicLibrary internal constructor(
                 albumId = albumId,
                 artistArtworkTemplate = cleanArtwork(it.artistArtworkTemplate), albumArtist = it.albumArtist.clean(300),
                 discNumber = it.discNumber.coerceAtLeast(0), trackNumber = it.trackNumber.coerceAtLeast(0),
+                contentRating = it.contentRating ?: hit.contentRating, albumContentRating = it.albumContentRating,
                 country = country,
                 artistCountry = if (it.source == Source.Apple && artistId != "0" && validCatalogId(it.source, "artist", artistId)) it.artistCountry.normalizedAppleCountry() else null,
                 albumCountry = if (it.source == Source.Apple && albumId != "0" && validCatalogId(it.source, "album", albumId)) it.albumCountry.normalizedAppleCountry() else null,
@@ -1167,7 +1196,7 @@ class MusicLibrary internal constructor(
         }
         val attrs = hit.attributes?.takeIf { it.toString().length <= MAX_ATTRIBUTES_CHARS }
         return CatalogHit(hit.source, hit.kind, hit.id, title, subtitle, cleanArtwork(hit.artwork), track,
-            hit.explicit, hit.detailOnly, attrs, country)
+            track?.contentRating ?: hit.contentRating, hit.detailOnly, attrs, country)
     }
 
     private fun fallbackTrack(source: Source, id: String, title: String, artist: String, album: String, artwork: String?, durationMs: Long) =
@@ -1249,7 +1278,9 @@ class MusicLibrary internal constructor(
         val country = if (hit.source == Source.Apple) hit.country.normalizedAppleCountry() ?: hit.track?.country.normalizedAppleCountry() else null
         if (country != null) { put("country", country); put("countrySource", "catalog") }
         put("name", hit.title); put("title", hit.title); put("subtitle", hit.subtitle)
-        put("artist", hit.subtitle); put("artwork", hit.artwork ?: ""); put("explicit", hit.explicit); put("detailOnly", hit.detailOnly)
+        put("artist", hit.subtitle); put("artwork", hit.artwork ?: ""); put("detailOnly", hit.detailOnly)
+        put("explicit", hit.contentRating == ContentRating.Explicit)
+        hit.contentRating?.let { put("contentRating", it.name) }
         if (hit.kind == "playlist") put("curator", hit.subtitle)
         hit.track?.let { track ->
             put("album", track.album); put("duration", track.durationMs); put("durationMs", track.durationMs)
@@ -1259,6 +1290,8 @@ class MusicLibrary internal constructor(
                 put("durationMs", track.durationMs); put("artistId", track.artistId); put("albumId", track.albumId)
                 put("artistArtworkTemplate", track.artistArtworkTemplate ?: ""); put("albumArtist", track.albumArtist)
                 put("discNumber", track.discNumber); put("trackNumber", track.trackNumber)
+                track.contentRating?.let { put("contentRating", it.name) }
+                track.albumContentRating?.let { put("albumContentRating", it.name) }
                 if (country != null) put("country", country)
                 if (track.source == Source.Apple && track.artistId != "0" && validCatalogId(track.source, "artist", track.artistId))
                     track.artistCountry.normalizedAppleCountry()?.let { put("artistCountry", it) }

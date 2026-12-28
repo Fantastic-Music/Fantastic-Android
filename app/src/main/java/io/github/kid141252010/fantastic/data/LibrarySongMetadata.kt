@@ -133,6 +133,7 @@ private suspend fun FantasticApp.loadLibraryAlbumMetadata(
             song.copy(albumId = albumId, album = song.album.ifBlank { album.name },
                 albumCountry = if (song.albumId == albumId && song.albumId != "0") song.albumCountry ?: album.catalogCountry(null)
                     else album.catalogCountry(null),
+                albumContentRating = album.contentRating ?: song.albumContentRating,
                 artist = song.artist.ifBlank { album.artist }, albumArtist = song.albumArtist.ifBlank { album.artist },
                 artworkTemplate = song.artworkTemplate ?: (album.artwork?.get("url") as? JsonPrimitive)?.contentOrNull?.replace("{c}", "bb"))
         }
@@ -272,6 +273,8 @@ internal suspend fun FantasticApp.librarySongHit(hit: CatalogHit, albumMetadata:
             albumArtist = track.albumArtist.ifBlank { reference.albumArtist.ifBlank { metadata.albumArtist } },
             discNumber = track.discNumber.takeIf { it > 0 } ?: reference.discNumber,
             trackNumber = track.trackNumber.takeIf { it > 0 } ?: reference.trackNumber,
+            contentRating = track.contentRating ?: reference.contentRating,
+            albumContentRating = track.albumContentRating ?: reference.albumContentRating,
             country = track.country ?: reference.country,
         ).fillRelationCountriesFrom(reference)
     }
@@ -279,18 +282,11 @@ internal suspend fun FantasticApp.librarySongHit(hit: CatalogHit, albumMetadata:
     applyAlbum(albumMetadata)
     val knownAlbum = track.albumId.isNotBlank() && track.albumId != "0"
     val knownOrder = track.trackNumber > 0 && (track.source == Source.Netease || track.discNumber > 0)
-    if (track.albumArtist.isNotBlank() && knownAlbum && knownOrder && (track.source != Source.Apple || track.country != null)) return hit.copy(track = track, country = track.country)
+    if (track.albumArtist.isNotBlank() && knownAlbum && knownOrder && (track.source != Source.Apple || track.country != null)) {
+        return hit.copy(track = track, country = track.country, contentRating = track.contentRating ?: hit.contentRating)
+    }
 
-    val details = if (track.source != Source.Netease || !knownAlbum) lookupLibraryMetadata(track) {
-        when (track.source) {
-            Source.Apple -> {
-                val storefront = track.country.normalizedAppleCountry() ?: prefs.storefront
-                apple.entity(AppleCatalogApi.Entity.Song, track.id, storefront = storefront).toTrack(storefront)
-            }
-            Source.QQ -> qq.songTrack(track.id)
-            Source.Netease -> netease.song(track.id).song.toTrack()
-        }
-    }?.takeIf { it.id == track.id && it.source == track.source && compatibleLibraryCountries(track.country, it.country) } else null
+    val details = if (track.source != Source.Netease || !knownAlbum) songMetadata(track, prefs.storefront) else null
     val albumId = track.albumId.takeUnless { it.isBlank() || it == "0" }
         ?: details?.albumId?.takeUnless { it.isBlank() || it == "0" }.orEmpty()
     val sameAlbum = details?.takeIf { albumId.isNotBlank() && albumId != "0" && it.albumId == albumId }
@@ -301,6 +297,8 @@ internal suspend fun FantasticApp.librarySongHit(hit: CatalogHit, albumMetadata:
         albumArtist = track.albumArtist.ifBlank { sameAlbum?.albumArtist.orEmpty() },
         discNumber = track.discNumber.takeIf { it > 0 } ?: sameAlbum?.discNumber ?: 0,
         trackNumber = track.trackNumber.takeIf { it > 0 } ?: sameAlbum?.trackNumber ?: 0,
+        contentRating = track.contentRating ?: details?.contentRating,
+        albumContentRating = track.albumContentRating ?: sameAlbum?.albumContentRating,
         country = details?.country ?: track.country,
     ).let { merged -> details?.let(merged::fillRelationCountriesFrom) ?: merged }
     val metadata = albumMetadata?.takeIf { it.source == track.source && it.albumId == albumId }
@@ -308,7 +306,34 @@ internal suspend fun FantasticApp.librarySongHit(hit: CatalogHit, albumMetadata:
             lookupLibraryMetadata(track) { libraryAlbumMetadata(track.source, albumId, track.country) }
         } else null
     applyAlbum(metadata)
-    return hit.copy(track = track, country = track.country)
+    return hit.copy(track = track, country = track.country, contentRating = track.contentRating ?: hit.contentRating)
+}
+
+internal suspend fun FantasticApp.songMetadata(track: Track, storefront: String): Track? = lookupLibraryMetadata(track) {
+    when (track.source) {
+        Source.Apple -> {
+            val country = track.country.normalizedAppleCountry() ?: storefront
+            apple.entity(AppleCatalogApi.Entity.Song, track.id, storefront = country,
+                params = mapOf("include" to "albums,artists")).toTrack(country)
+        }
+        Source.QQ -> qq.songTrack(track.id)
+        Source.Netease -> netease.song(track.id).song.toTrack()
+    }
+}?.takeIf { it.id == track.id && it.source == track.source && compatibleLibraryCountries(track.country, it.country) }
+
+/** The download worker can reuse an album response, but must not save it as library membership. */
+internal suspend fun FantasticApp.downloadAlbumMetadata(track: Track): LibraryAlbumMetadata? = lookupLibraryMetadata(track) {
+    val id = track.albumId
+    when (track.source) {
+        Source.Apple -> null
+        Source.QQ -> {
+            // The first page includes album credits. Missing orders outside it use the single-song route.
+            val page = qq.album(id)
+            LibraryAlbumMetadata(track.source, id, page.album.artists.joinToString(" / ") { it.name }, page.tracks,
+                page.total.libraryTrackCount(page.tracks.size))
+        }
+        Source.Netease -> loadLibraryAlbumMetadata(track.source, id, null)
+    }
 }
 
 private suspend fun <T> lookupLibraryMetadata(track: Track, lookup: suspend () -> T): T? = try {

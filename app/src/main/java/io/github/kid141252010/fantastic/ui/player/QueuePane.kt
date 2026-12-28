@@ -1,4 +1,5 @@
 package io.github.kid141252010.fantastic.ui.player
+import io.github.kid141252010.fantastic.ui.RatedTitle
 
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
@@ -288,8 +289,8 @@ private fun QueueRow(
                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(5.dp)))
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f).padding(end = 16.dp)) {
-                Text(entry.track.title, color = Color.White.copy(alpha = .94f), fontSize = 17.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                RatedTitle(entry.track.title, entry.track.contentRating, color = Color.White.copy(alpha = .94f),
+                    style = LocalTextStyle.current.copy(fontSize = 17.sp))
                 Text(entry.track.artist, color = Color.White.copy(alpha = .45f), fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

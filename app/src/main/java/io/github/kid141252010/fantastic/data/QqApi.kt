@@ -117,6 +117,7 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
                         put("name", singer.text("name")); put("mid", singer.text("mid").takeIf(::validMid).orEmpty())
                     }) } })
                     put("album", album?.text("name").orEmpty().ifBlank { raw.text("albumname") }); put("albumMid", albumMid)
+                    put("discNumber", raw.positiveIndex("index_cd")); put("trackNumber", raw.positiveIndex("index_album"))
                     put("subtitle", subtitle)
                     put("durationMs", ((raw["interval"] as? JsonPrimitive)?.longOrNull ?: 0L) * 1000)
                     put("cover", albumMid.takeIf(String::isNotBlank)?.let {
@@ -167,6 +168,8 @@ class QqApi internal constructor(private val api: FantasticApi, private val pref
                     buildJsonObject {
                         put("mid", song.text("mid")); put("name", song.text("name")); put("artist", song.text("singer"))
                         put("album", song.text("album")); put("durationMs", 0)
+                        put("albumMid", song.text("albummid").takeIf(::validMid).orEmpty())
+                        put("discNumber", song.positiveIndex("index_cd")); put("trackNumber", song.positiveIndex("index_album"))
                         put("subtitle", song.text("subtitle").ifBlank { song.text("subTitle") })
                     }
                 }))

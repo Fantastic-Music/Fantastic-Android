@@ -5,6 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Typeface
 import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.DynamicDrawableSpan
+import android.text.style.ImageSpan
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -35,6 +39,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.kid141252010.fantastic.data.ContentRating
+import io.github.kid141252010.fantastic.ui.descriptionRes
+import io.github.kid141252010.fantastic.ui.iconRes
 import io.github.kid141252010.fantastic.data.FontWeights
 import io.github.kid141252010.fantastic.ui.CircularTouchScope
 import io.github.kid141252010.fantastic.ui.theme.LocalAmFonts
@@ -116,6 +123,7 @@ internal fun PlayerMetadataText(
     artist: String,
     compact: Boolean,
     marquee: Boolean,
+    contentRating: ContentRating?,
     modifier: Modifier = Modifier,
     onOpenEntities: (() -> Unit)? = null,
 ) {
@@ -124,7 +132,7 @@ internal fun PlayerMetadataText(
     AndroidView(
         factory = ::MetadataRail,
         modifier = modifier,
-        update = { it.bind(title, artist, compact, marquee, onOpenEntities, fontWeights, fontSnapshot) },
+        update = { it.bind(title, artist, compact, marquee, onOpenEntities, fontWeights, fontSnapshot, contentRating) },
     )
 }
 
@@ -160,6 +168,7 @@ private class MetadataRail(context: Context) : LinearLayout(context) {
     fun bind(
         titleText: String, artistText: String, compact: Boolean, marquee: Boolean,
         onOpenEntities: (() -> Unit)?, fontWeights: FontWeights, fontSnapshot: FontSnapshot,
+        contentRating: ContentRating?,
     ) {
         titleAction = if (compact) null else onOpenEntities
         artistAction = onOpenEntities
@@ -179,7 +188,7 @@ private class MetadataRail(context: Context) : LinearLayout(context) {
             artist.layoutParams = artistParams
         }
         val size = if (compact) 17 else 20
-        val changed = title.bind(titleText, size, fontWeights.title, fontSnapshot) or
+        val changed = title.bind(titleText, size, fontWeights.title, fontSnapshot, contentRating) or
             artist.bind(artistText, size, fontWeights.body, fontSnapshot)
         if (allowMarquee != marquee) {
             allowMarquee = marquee
@@ -236,6 +245,8 @@ private class MetadataRail(context: Context) : LinearLayout(context) {
 
 private class MarqueeLabel(context: Context, medium: Boolean, color: Int) : TextView(context) {
     private var textSizeSp = 0
+    private var boundText = ""
+    private var boundRating: ContentRating? = null
     private val fontWeight = if (medium) 500 else 400
     private var customFontWeight = -1
     private var fontGeneration = Long.MIN_VALUE
@@ -257,11 +268,10 @@ private class MarqueeLabel(context: Context, medium: Boolean, color: Int) : Text
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
     }
 
-    fun bind(value: String, size: Int, customWeight: Int, snapshot: FontSnapshot): Boolean {
-        val changedText = !TextUtils.equals(text, value)
+    fun bind(value: String, size: Int, customWeight: Int, snapshot: FontSnapshot, rating: ContentRating? = null): Boolean {
+        val changedText = boundText != value || boundRating != rating
         val fontChanged = size != textSizeSp || customWeight != customFontWeight || fontGeneration != snapshot.generation
         val changed = changedText || fontChanged
-        if (changedText) text = value
         if (fontChanged) {
             textSizeSp = size
             customFontWeight = customWeight
@@ -272,6 +282,22 @@ private class MarqueeLabel(context: Context, medium: Boolean, color: Int) : Text
                 ?: if (customWeight != 0 && Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, weight, false)
                 else Typeface.create(if (weight in 500..699) "sans-serif-medium" else "sans-serif",
                     if (weight >= 700) Typeface.BOLD else Typeface.NORMAL)
+        }
+        if (changedText || fontChanged && rating != null) {
+            boundText = value
+            boundRating = rating
+            text = if (rating == null) value else {
+                val icon = requireNotNull(context.getDrawable(rating.iconRes)).mutate()
+                val edge = (textSize * .75f).toInt()
+                icon.setBounds(0, 0, edge, edge)
+                icon.alpha = android.graphics.Color.alpha(currentTextColor) / 2
+                val span = ImageSpan(icon, DynamicDrawableSpan.ALIGN_CENTER).apply {
+                    contentDescription = context.getString(rating.descriptionRes)
+                }
+                SpannableString("$value\u00a0\ufffc").apply {
+                    setSpan(span, length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
         }
         return changed
     }

@@ -271,9 +271,10 @@ internal fun MediaActionContent(
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Artwork(hit.artwork, 80.dp, 5.dp)
         Column(Modifier.weight(1f).padding(start = 16.dp)) {
-            Text(hit.title, modifier = if (albumLink != null) Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.library_a11y_open_album), onClick = albumLink) else Modifier, color = palette.label,
+            RatedTitle(hit.title, hit.contentRating, modifier = if (albumLink != null) Modifier.clickable(role = Role.Button,
+                onClickLabel = stringResource(R.string.library_a11y_open_album), onClick = albumLink) else Modifier, color = palette.label,
                 style = LocalTextStyle.current.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold).withUserFontWeight(FontWeightRole.Title),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = 1)
             if (hit.subtitle.isNotBlank()) Text(hit.subtitle, Modifier.padding(top = 4.dp).then(
                 if (artistLink != null) Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.library_a11y_open_artist), onClick = artistLink) else Modifier),
                 color = palette.secondary, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

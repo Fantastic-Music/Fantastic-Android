@@ -68,5 +68,6 @@ internal fun librarySearchSongHit(entry: LibraryEntry): CatalogHit {
         artworkTemplate = hit.artwork,
         durationMs = 0,
         country = hit.country,
+        contentRating = hit.contentRating,
     ))
 }

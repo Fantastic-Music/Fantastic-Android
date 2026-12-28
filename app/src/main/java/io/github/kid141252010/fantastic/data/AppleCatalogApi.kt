@@ -927,12 +927,7 @@ data class AppleCatalogResource(
     val url: String? get() = attributes.text("url")
     val artwork: JsonObject? get() = attributes["artwork"] as? JsonObject
     val durationMs: Long get() = (attributes["durationInMillis"] as? JsonPrimitive)?.longOrNull ?: 0
-    val explicit: Boolean get() = attributes.text("contentRating") == "explicit"
-    val displayName: String get() = when (attributes.text("contentRating")?.lowercase(Locale.ROOT)) {
-        "explicit" -> "$name [E]"
-        "clean" -> "$name [C]"
-        else -> name
-    }
+    val contentRating: ContentRating? get() = ContentRating.parse(attributes.text("contentRating"))
 
     /** Non-song catalogue entries must remain navigable entities, not fake playable audio tracks. */
     fun toTrack(fallbackCountry: String? = null): Track? {
@@ -944,13 +939,15 @@ data class AppleCatalogResource(
             it.type == "albums" && it.id != "0" && validCatalogId(Source.Apple, "album", it.id)
         }
         return Track(
-            id, Source.Apple, name, artist, album,
+            id, Source.Apple, name, artist, album.ifBlank { primaryAlbum?.attributes?.text("name").orEmpty() },
             artwork?.text("url")?.replace("{c}", "bb"), durationMs,
             artistId = primaryArtist?.id.orEmpty(), albumId = primaryAlbum?.id.orEmpty(),
             artistArtworkTemplate = primaryArtist?.artwork?.text("url")?.replace("{c}", "bb"),
             albumArtist = attributes.text("albumArtistName").orEmpty().ifBlank { primaryAlbum?.artist.orEmpty() },
-            discNumber = attributes.text("discNumber")?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
-            trackNumber = attributes.text("trackNumber")?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            discNumber = attributes.positiveIndex("discNumber"),
+            trackNumber = attributes.positiveIndex("trackNumber"),
+            contentRating = contentRating,
+            albumContentRating = primaryAlbum?.contentRating,
             country = catalogCountry(fallbackCountry),
             artistCountry = primaryArtist?.catalogCountry(null), albumCountry = primaryAlbum?.catalogCountry(null),
         )

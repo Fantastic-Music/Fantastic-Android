@@ -908,6 +908,7 @@ private fun LibraryItemRow(
     if (hit.kind == "song") {
         AmSongRow(
             title = hit.title,
+            contentRating = hit.contentRating,
             subtitle = hit.source.librarySubtitle(hit.track?.artist ?: hit.subtitle, showSource = showLibrarySources),
             style = if (collection) AmSongRowStyle.Collection else AmSongRowStyle.Library,
             artworkUrl = hit.artwork ?: hit.track?.artwork(120),
@@ -926,6 +927,7 @@ private fun LibraryItemRow(
     } else {
         Md3MediaRow(
             title = hit.title,
+            contentRating = hit.contentRating,
             subtitle = hit.source.librarySubtitle(hit.subtitle, showSource = true),
             playing = playing,
             queueSwipeActions = queueSwipeActions,
@@ -1060,6 +1062,7 @@ private fun PlaylistTrackRow(
     if (track.hit.kind == "song") {
         AmSongRow(
             title = track.hit.title,
+            contentRating = track.hit.contentRating,
             subtitle = track.hit.source.librarySubtitle(track.hit.track?.artist ?: track.hit.subtitle, showLibrarySources),
             style = AmSongRowStyle.Collection,
             artworkUrl = track.hit.artwork ?: track.hit.track?.artwork(120),
@@ -1073,6 +1076,7 @@ private fun PlaylistTrackRow(
     } else {
         Md3MediaRow(
             title = track.hit.title,
+            contentRating = track.hit.contentRating,
             subtitle = track.hit.source.librarySubtitle(track.hit.subtitle, showSource = true),
             playing = playing,
             onClick = onOpen,
@@ -1098,13 +1102,14 @@ private fun playPlaylistFrom(app: FantasticApp, playlist: LibraryPlaylist, uid: 
 private fun asTrack(hit: CatalogHit): Track {
     val existing = hit.track?.takeIf { it.source == hit.source && it.id == hit.id }
     if (existing != null) {
-        if (existing.source == Source.Apple && existing.country.normalizedAppleCountry() == null) {
-            val country = hit.country.normalizedAppleCountry()
-            if (country != null) return existing.copy(country = country)
-        }
-        return existing
+        val country = if (existing.source == Source.Apple && existing.country.normalizedAppleCountry() == null)
+            hit.country.normalizedAppleCountry() ?: existing.country else existing.country
+        val rating = existing.contentRating ?: hit.contentRating
+        return if (country == existing.country && rating == existing.contentRating) existing
+        else existing.copy(country = country, contentRating = rating)
     }
     return Track(hit.id, hit.source, hit.title, hit.subtitle, "", hit.artwork, 0,
+        contentRating = hit.contentRating,
         country = if (hit.source == Source.Apple) hit.country.normalizedAppleCountry() else hit.country)
 }
 

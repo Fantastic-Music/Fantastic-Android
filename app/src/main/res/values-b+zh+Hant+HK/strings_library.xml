@@ -95,6 +95,9 @@
     <string name="library_loading">正在讀取資料庫…</string>
     <string name="library_sort_filter">排序與篩選</string>
     <string name="library_sort_title">按標題排序</string>
+    <string name="library_sort_artist">按藝人排序</string>
+    <string name="library_sort_added">按加入時間排序</string>
+    <string name="library_alphabet_index">字母索引</string>
     <string name="library_sort_recent">按最近加入排序</string>
     <string name="library_filter_favorites">只顯示喜好項目</string>
     <string name="library_empty_favorites_for_category">沒有加至喜好項目的%1$s</string>

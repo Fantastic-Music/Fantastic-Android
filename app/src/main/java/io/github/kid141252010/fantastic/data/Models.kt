@@ -1,6 +1,9 @@
 package io.github.kid141252010.fantastic.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 @Serializable
 enum class Source(val mediaPrefix: String) { Apple("apple"), QQ("qq"), Netease("ncm") }
@@ -19,7 +22,18 @@ internal fun appendCatalogSubtitle(title: String, subtitle: String): String {
     }
 }
 
+@Serializable
+enum class ContentRating {
+    Explicit, Clean;
 
+    companion object {
+        internal fun parse(value: String?): ContentRating? =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+    }
+}
+
+internal fun JsonObject.positiveIndex(key: String): Int =
+    (this[key] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: 0
 
 /** 界面统一使用的歌曲。 */
 @Serializable
@@ -45,6 +59,8 @@ data class Track(
     /** Apple relation resource evidence; never the song or preference fallback. */
     val artistCountry: String? = null,
     val albumCountry: String? = null,
+    val contentRating: ContentRating? = null,
+    val albumContentRating: ContentRating? = null,
 ) {
     fun artwork(size: Int, preferAlpha: Boolean = false): String? {
         // QQ 封面只有固定几档尺寸，其他尺寸（如 600、120）返回 404；取不小于所需的最小一档

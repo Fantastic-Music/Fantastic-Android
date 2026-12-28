@@ -108,9 +108,20 @@ internal class AppleOnlineLibraryAdapter(
         fun add(resource: AppleCatalogResource, libraryMember: Boolean = false): OnlineLibraryResource? {
             val value = resource.toOnlineResource(libraryMember)?.copy(country = country) ?: return null
             val old = resources[value.key]
+            val sameAlbum = old != null && old.catalogId == value.catalogId &&
+                (value.catalogAlbumId.isBlank() || old.catalogAlbumId.isBlank() || value.catalogAlbumId == old.catalogAlbumId) &&
+                (value.albumId.isBlank() || old.albumId.isBlank() || value.albumId == old.albumId)
             val merged = if (old == null) value else value.copy(
                 libraryMember = old.libraryMember || value.libraryMember,
                 favorite = old.favorite || value.favorite,
+                contentRating = value.contentRating ?: old.contentRating.takeIf { old.catalogId == value.catalogId },
+                albumId = value.albumId.ifBlank { if (sameAlbum) old.albumId else "" },
+                catalogAlbumId = value.catalogAlbumId.ifBlank { if (sameAlbum) old.catalogAlbumId else "" },
+                album = value.album.ifBlank { if (sameAlbum) old.album else "" },
+                albumArtist = value.albumArtist.ifBlank { if (sameAlbum) old.albumArtist else "" },
+                albumContentRating = value.albumContentRating ?: old.albumContentRating.takeIf { sameAlbum },
+                discNumber = value.discNumber.takeIf { it > 0 } ?: if (sameAlbum) old.discNumber else 0,
+                trackNumber = value.trackNumber.takeIf { it > 0 } ?: if (sameAlbum) old.trackNumber else 0,
             )
             resources[value.key] = merged
             return merged
@@ -518,17 +529,28 @@ private fun AppleCatalogResource.toOnlineResource(libraryMember: Boolean): Onlin
     val catalog = relationships["catalog"]?.data?.firstOrNull()
     val artists = relationships["artists"]?.data.orEmpty()
     val catalogArtists = catalog?.relationships?.get("artists")?.data.orEmpty()
+    val relatedAlbum = relationships["albums"]?.data?.firstOrNull()
+    val catalogAlbum = catalog?.relationships?.get("albums")?.data?.firstOrNull { it.type == "albums" }
+        ?: relatedAlbum?.takeIf { it.type == "albums" }
+        ?: relatedAlbum?.relationships?.get("catalog")?.data?.firstOrNull { it.type == "albums" }
+    fun index(key: String) = attributes.positiveIndex(key).takeIf { it > 0 } ?: catalog?.attributes?.positiveIndex(key) ?: 0
     return OnlineLibraryResource(
         kind = kind,
         remoteId = id,
         catalogId = catalogId(),
         title = name.take(300),
         artist = artist.take(300),
-        album = album.take(300),
+        album = album.ifBlank { catalog?.album.orEmpty() }.ifBlank { relatedAlbum?.attributes?.stringValue("name").orEmpty() }
+            .ifBlank { catalogAlbum?.attributes?.stringValue("name").orEmpty() }.take(300),
         artwork = artwork?.stringValue("url"),
         durationMs = durationMs,
         artistId = artists.firstOrNull()?.id ?: catalogArtists.firstOrNull()?.id.orEmpty(),
-        albumId = relationships["albums"]?.data?.firstOrNull()?.id ?: catalog?.relationships?.get("albums")?.data?.firstOrNull()?.id.orEmpty(),
+        albumId = relatedAlbum?.id ?: catalogAlbum?.id.orEmpty(),
+        albumArtist = (attributes.stringValue("albumArtistName") ?: catalog?.attributes?.stringValue("albumArtistName")
+            ?: relatedAlbum?.artist?.takeIf(String::isNotBlank) ?: catalogAlbum?.artist.orEmpty()).take(300),
+        discNumber = index("discNumber"), trackNumber = index("trackNumber"),
+        contentRating = contentRating ?: catalog?.contentRating,
+        albumContentRating = relatedAlbum?.contentRating ?: catalogAlbum?.contentRating,
         favorite = favoriteStatus() ?: false,
         providerType = type,
         observedAtMs = System.currentTimeMillis(),
@@ -537,8 +559,7 @@ private fun AppleCatalogResource.toOnlineResource(libraryMember: Boolean): Onlin
         artistNames = (artists + catalogArtists).map { it.name.take(300) }.distinct(),
         writeId = catalogId(),
         catalogArtistId = catalogArtists.firstOrNull()?.id ?: artists.firstOrNull { it.type == "artists" }?.id.orEmpty(),
-        catalogAlbumId = catalog?.relationships?.get("albums")?.data?.firstOrNull()?.id
-            ?: relationships["albums"]?.data?.firstOrNull { it.type == "albums" }?.id.orEmpty(),
+        catalogAlbumId = catalogAlbum?.id ?: relatedAlbum?.catalogId().orEmpty(),
     )
 }
 

@@ -230,6 +230,7 @@ internal fun LibraryAlbumScreen(
                 AmCollectionHeader(
                     artworkUrl = album.artwork,
                     title = album.title,
+                    contentRating = album.contentRating ?: displayTracks.firstNotNullOfOrNull { it.albumContentRating },
                     subtitle = artistName,
                     subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
                     caption = if (album.source == Source.QQ && albumEntry.isFavorite)
@@ -260,6 +261,7 @@ internal fun LibraryAlbumScreen(
                 }
                 AmSongRow(
                     title = track.title,
+                    contentRating = track.contentRating,
                     subtitle = track.source.librarySubtitle(track.artist, showLibrarySources),
                     style = AmSongRowStyle.AlbumNumbered,
                     artworkUrl = null,

@@ -127,12 +127,12 @@
     <string name="catalog_fact_album_count">專輯數</string>
     <string name="catalog_fact_track_count">曲目數</string>
     <string name="catalog_fact_duration">時長</string>
-    <string name="catalog_fact_content_rating">內容分級</string>
     <string name="catalog_fact_language">語言</string>
     <string name="catalog_fact_type">類型</string>
     <string name="catalog_fact_account_requirement">帳户要求</string>
     <string name="catalog_fact_update_time">更新時間</string>
-    <string name="catalog_explicit">Explicit</string>
+    <string name="rating_explicit">露骨內容</string>
+    <string name="rating_clean">潔淨版</string>
     <string name="catalog_vip">VIP</string>
     <string name="catalog_album_belongs">所屬專輯</string>
     <string name="catalog_music_video_notice">這是音樂影片。播放器佇列只接受音訊歌曲；此處不會將影片冒充為音訊，也不會解析 DRM 影片地址。你可以瀏覽下方相關藝人和專輯。</string>

@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.ui.library
 
 import androidx.activity.compose.BackHandler
+import io.github.kid141252010.fantastic.ui.RatedTitle
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -495,7 +496,7 @@ internal fun OnlineWriteDialog(
                         Checkbox(track.id in selected, enabled = !busy, onCheckedChange = { checked ->
                             selected = if (checked) selected + track.id else selected - track.id
                         })
-                        Text(track.title)
+                        RatedTitle(track.title, track.contentRating)
                     }
                 }
             }

@@ -63,6 +63,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                 // A playlist and a library entry can carry different Apple IDs for the same catalog song.
                 entries[key] = LibraryEntry(
                     CatalogHit(source, kind, id, resource.title, resource.artist, resource.displayArtwork(), track = track,
+                        contentRating = resource.contentRating,
                         country = resource.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry()),
                     resource.observedAtMs,
                     favoriteAt = when {
@@ -83,7 +84,8 @@ internal class LibraryDisplay(app: FantasticApp) {
                         val id = playable?.id ?: (if (source == Source.Apple) song.catalogId else song.catalogId ?: song.remoteId)
                         if (id == null || !validCatalogId(source, "song", id)) return@mapNotNull null
                         val hit = CatalogHit(source, "song", id, song.title, song.artist, song.displayArtwork(),
-                            track = playable, country = song.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry())
+                            track = playable, contentRating = song.contentRating,
+                            country = song.country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry())
                         LibraryPlaylistTrack(
                             uid = "${source.mediaPrefix}:${account.accountId}:${playlist.remoteId}:${occurrence.occurrenceId}",
                             addedAt = occurrence.addedAtMs.takeIf { it > 0 } ?: playlist.observedAtMs,

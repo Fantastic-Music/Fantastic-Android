@@ -82,7 +82,7 @@ internal object AppleCatalogRequests {
                 parts.size == 5 && parts[4] == "groupings" -> defaults + mapOf("name" to "music,radio", "l" to "")
                 parts.size == 6 -> defaults + mapOf("include[groupings]" to "curator", "l" to "")
                 parts.size == 7 && parts[6] in setOf("contents", "children") ->
-                    defaults + TRACK_PARAMS + PAGINATION_PARAMS + mapOf("include[songs]" to "artists", "relate[songs]" to "albums")
+                    defaults + TRACK_PARAMS + PAGINATION_PARAMS + ("relate[songs]" to "albums")
                 else -> throw IllegalArgumentException(INVALID_PATH)
             } + mapOf("platform" to "web")
         }
@@ -134,7 +134,7 @@ internal object AppleCatalogRequests {
                         }
                         val childParams = when (child) {
                             "tracks", "songs", "top-songs" -> TRACK_PARAMS + mapOf(
-                                "extend" to "extendedAssetUrls", "include[songs]" to "artists", "relate[songs]" to "albums")
+                                "extend" to "extendedAssetUrls", "relate[songs]" to "albums")
                             "albums", "full-albums", "latest-release", "singles", "appears-on-albums", "featured-albums",
                             "compilation-albums", "featured-on-albums", "live-albums", "featured-release", "other-versions",
                             "more-by-artist", "you-might-also-like" -> mapOf("include" to "artists", "fields[artists]" to "name,url,artwork")
@@ -220,18 +220,19 @@ internal object AppleCatalogRequests {
         Entity.Station -> mapOf("include" to "events,radio-show")
     }
     val SEARCH_TYPES = listOf(Entity.Song, Entity.Album, Entity.MusicVideo, Entity.Playlist, Entity.Artist)
+    private const val SEARCH_SONG_FIELDS = "name,artistName,albumName,albumArtistName,discNumber,trackNumber,artwork,contentRating,url,durationInMillis"
     val SEARCH_PAGE_PARAMS = mapOf(
         "limit" to SEARCH_LIMIT.toString(), "with" to "serverBubbles", "omit[resource]" to "autos",
-        "include[songs]" to "artists", "relate[songs]" to "albums",
-        "fields[songs]" to "name,artistName,albumName,albumArtistName,artwork,contentRating,url,durationInMillis",
+        "include[songs]" to "artists,albums",
+        "fields[songs]" to SEARCH_SONG_FIELDS,
         "fields[albums]" to "name,artistName,artwork,contentRating,url,releaseDate,trackCount",
     )
     private val PAGINATION_PARAMS = mapOf("limit" to SEARCH_LIMIT.toString(), "offset" to "", "with" to "attributes", "l" to "")
     val TRACK_PARAMS = mapOf(
-        "include[songs]" to "artists", "include[music-videos]" to "artists",
+        "include[songs]" to "artists,albums", "include[music-videos]" to "artists",
         "fields[artists]" to "name,artwork,url",
         "fields[songs]" to "name,artistName,curatorName,composerName,artwork,playParams,contentRating,albumName,albumArtistName,discNumber,trackNumber,url,durationInMillis,extendedAssetUrls",
-        "fields[albums]" to "name,artwork,playParams,url",
+        "fields[albums]" to "name,artistName,artwork,contentRating,playParams,url",
     )
     private val SONG_PARAMS = mapOf(
         "include" to "albums,artists,credits,music-videos", "include[artists]" to "albums",
@@ -263,6 +264,7 @@ internal object AppleCatalogRequests {
     val SUGGESTION_PARAMS = mapOf(
         "kinds" to "terms,topResults",
         "types" to "activities,artists,albums,music-videos,playlists,record-labels,songs,stations",
+        "include[songs]" to "albums", "fields[songs]" to SEARCH_SONG_FIELDS,
         "fields[albums]" to "artistName,artwork,contentRating,name,playParams,url", "fields[artists]" to "url,name,artwork",
         "limit[results:terms]" to "5", "limit[results:topResults]" to "10", "omit[resource]" to "autos",
         "art[url]" to "c,f", "with" to "naturalLanguage",

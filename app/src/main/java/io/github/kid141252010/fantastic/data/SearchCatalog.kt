@@ -154,12 +154,12 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         if (query.isBlank()) return emptyList()
         val values = when (source) {
             Source.Apple -> apple.suggestions(query, storefront = storefront).mapNotNull { item ->
-                item.content?.let { resource -> Suggestion(resource.displayName, hit = appleHit(resource, storefront)) }
+                item.content?.let { resource -> Suggestion(resource.name, hit = appleHit(resource, storefront)) }
                     ?: item.searchTerm?.let { Suggestion(item.displayTerm ?: it, query = it) }
             }
             Source.Netease -> netease.suggest(query).let { result ->
                 result.songs.map { song ->
-                    val track = Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "",
+                    val track = song.track ?: Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "",
                         song.cover.ifBlank { null }, 0L)
                     Suggestion(track.title, hit = trackHit(track))
                 } +
@@ -198,7 +198,9 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             val artist = raw.text("artist").ifBlank { artists }
             val album = raw.text("album")
             val artwork = raw.text("cover").replace("{w}", "500").replace("{h}", "500").takeIf { it.isNotBlank() }
-            return trackHit(Track(id, Source.QQ, title, artist, album, artwork, raw.text("durationMs").toLongOrNull() ?: 0L))
+            return trackHit(Track(id, Source.QQ, title, artist, album, artwork, raw.text("durationMs").toLongOrNull() ?: 0L,
+                albumId = raw.text("albumMid"), albumArtist = raw.text("albumArtist"),
+                discNumber = raw.positiveIndex("discNumber"), trackNumber = raw.positiveIndex("trackNumber")))
         }
         val art = raw.text(if (kind == Kind.Artist) "avatar" else "cover").replace("{w}", "500").replace("{h}", "500")
         val person = raw.text("artist").ifBlank {
@@ -227,8 +229,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
             return CatalogHit(Source.Apple,
                 when (resource.type) { "songs" -> "song"; "artists" -> "artist"; "albums" -> "album"; "playlists" -> "playlist";
                     "music-videos" -> "music-video"; "stations" -> "station"; "uploaded-videos" -> "post"; else -> resource.type },
-                resource.id, resource.displayName, resource.artist, resource.artworkUrl(500),
-                resource.toTrack(country).takeIf { resource.type == "songs" }, resource.explicit,
+                resource.id, resource.name, resource.artist, resource.artworkUrl(500),
+                resource.toTrack(country), resource.contentRating,
                 resource.type != "songs", resource.attributes, country = country)
         }
     }

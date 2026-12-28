@@ -10,7 +10,7 @@ data class CatalogHit(
     val subtitle: String = "",
     val artwork: String? = null,
     val track: Track? = null,
-    val explicit: Boolean = false,
+    val contentRating: ContentRating? = track?.contentRating,
     val detailOnly: Boolean = true,
     val attributes: JsonElement? = null,
     val country: String? = null,

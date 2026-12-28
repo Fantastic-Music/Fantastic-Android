@@ -13,6 +13,7 @@ internal fun Track.songRelations(fallbackCountry: String? = null): SongRelations
     fun relation(kind: String, relationId: String, name: String, evidence: String?, artwork: String?, subtitle: String = ""): CatalogHit? {
         if (!validRelation(kind, relationId)) return null
         return CatalogHit(source, kind, relationId, name.ifBlank { relationId }, subtitle, artwork,
+            contentRating = if (kind == "album") albumContentRating else null,
             detailOnly = true, country = if (source == Source.Apple)
                 evidence.normalizedAppleCountry() ?: country.normalizedAppleCountry() ?: fallbackCountry.normalizedAppleCountry() else null)
     }
@@ -57,7 +58,9 @@ internal suspend fun FantasticApp.resolveSongRelations(seed: Track, requestStore
             !compatibleLibraryCountries(original.country, fresh.country)) return original
         val title = if (original.title == original.id) fresh.title else original.title
         val artwork = original.artwork ?: fresh.artwork
-        return if (title == original.title && artwork == original.artwork) original else original.copy(title = title, artwork = artwork)
+        val rating = original.contentRating ?: fresh.contentRating
+        return if (title == original.title && artwork == original.artwork && rating == original.contentRating) original
+            else original.copy(title = title, artwork = artwork, contentRating = rating)
     }
     SongRelations(choose(known.artist, loaded.artist), choose(known.album, loaded.album))
 }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -26,6 +27,16 @@ import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+
+internal fun JsonObject.neteaseDiscNumber(): Int = positiveIndex("cd").takeIf { it > 0 } ?: positiveIndex("disc")
+
+internal fun JsonObject.neteaseAlbumArtist(): String {
+    fun name(value: JsonElement?): String? = ((value as? JsonObject)?.get("name") as? JsonPrimitive)
+        ?.contentOrNull?.takeIf(String::isNotBlank)
+    val artists = (get("artists") ?: get("ar")) as? JsonArray
+    return artists?.mapNotNull(::name)?.joinToString(" / ")?.takeIf(String::isNotBlank)
+        ?: name(get("artist")).orEmpty()
+}
 
 /** Native NetEase client; direct requests use the current app session when available. */
 class NeteaseApi internal constructor(
@@ -142,6 +153,7 @@ class NeteaseApi internal constructor(
         return NeteaseSong(
             id = text("id"), name = text("name"), artists = credits(),
             album = album?.text("name").orEmpty(), albumMid = album?.text("id")?.takeUnless { it == "0" }.orEmpty(),
+            albumArtist = album?.neteaseAlbumArtist().orEmpty(), discNumber = neteaseDiscNumber(), trackNumber = positiveIndex("no"),
             durationMs = number("dt").takeIf { it > 0 } ?: number("duration"),
             cover = album?.artwork("picUrl").orEmpty(), vip = number("fee") == 1L,
             mv = text("mv").ifBlank { text("mvid") }.takeUnless { it == "0" }.orEmpty(), subtitle = catalogSubtitle(),
@@ -160,11 +172,16 @@ class NeteaseApi internal constructor(
             null
         } ?: return songs
         songs.forEachIndexed { index, song ->
-            val album = details[song.id]?.songAlbum()
+            val detail = details[song.id] ?: return@forEachIndexed
+            val album = detail.songAlbum()
             if (song.cover.isNotBlank() || album == null ||
                 song.albumMid.isNotBlank() && album.text("id") != song.albumMid) return@forEachIndexed
-            val cover = album.artwork("picUrl")
-            if (cover.isNotBlank()) songs[index] = song.copy(cover = cover)
+            songs[index] = song.copy(
+                cover = album.artwork("picUrl"), albumMid = song.albumMid.ifBlank { album.text("id").takeUnless { it == "0" }.orEmpty() },
+                album = song.album.ifBlank { album.text("name") }, albumArtist = song.albumArtist.ifBlank { album.neteaseAlbumArtist() },
+                discNumber = song.discNumber.takeIf { it > 0 } ?: detail.neteaseDiscNumber(),
+                trackNumber = song.trackNumber.takeIf { it > 0 } ?: detail.positiveIndex("no"),
+            )
         }
         return songs
     }
@@ -193,8 +210,9 @@ class NeteaseApi internal constructor(
             NeteaseSuggestions(
                 songs = searchSongs(context, songRows).mapIndexed { index, song ->
                     val row = songRows[index]
-                    NeteaseSuggestSong(song.id, row.text("relname").ifBlank { song.name },
-                        song.artists.joinToString(" / ") { it.name }, song.subtitle, song.cover)
+                    val name = row.text("relname").ifBlank { song.name }
+                    val track = (if (song.name == name) song else song.copy(name = name)).toTrack()
+                    NeteaseSuggestSong(song.id, name, track.artist, song.subtitle, song.cover, track)
                 },
                 artists = catalogRows(result, "artists", allowMissing = true).map { it.catalogArtist() },
                 albums = catalogRows(result, "albums", allowMissing = true).map { row ->
@@ -704,6 +722,7 @@ data class NeteaseSearchResult(
 @Serializable
 data class NeteaseSuggestSong(
     val mid: String = "", val name: String = "", val artist: String = "", val subtitle: String = "", val cover: String = "",
+    @Transient internal val track: Track? = null,
 )
 
 @Serializable

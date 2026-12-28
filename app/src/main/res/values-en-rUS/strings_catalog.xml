@@ -127,12 +127,12 @@
     <string name="catalog_fact_album_count">Album Count</string>
     <string name="catalog_fact_track_count">Track Count</string>
     <string name="catalog_fact_duration">Duration</string>
-    <string name="catalog_fact_content_rating">Content Rating</string>
     <string name="catalog_fact_language">Language</string>
     <string name="catalog_fact_type">Type</string>
     <string name="catalog_fact_account_requirement">Account Requirement</string>
     <string name="catalog_fact_update_time">Updated</string>
-    <string name="catalog_explicit">Explicit</string>
+    <string name="rating_explicit">Explicit</string>
+    <string name="rating_clean">Clean</string>
     <string name="catalog_vip">VIP</string>
     <string name="catalog_album_belongs">Album</string>
     <string name="catalog_music_video_notice">This is a music video. The player queue accepts audio songs only; this page does not present video as audio or parse DRM video URLs. You can browse the related artists and album below.</string>

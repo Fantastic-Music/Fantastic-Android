@@ -6,6 +6,8 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -95,6 +97,7 @@ internal data class OnlineSyncPolicy(
     }
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 internal data class OnlineLibraryResource(
     val kind: OnlineResourceKind,
@@ -118,12 +121,18 @@ internal data class OnlineLibraryResource(
     val catalogArtistId: String = "",
     val catalogAlbumId: String = "",
     val country: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val albumArtist: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val discNumber: Int = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val trackNumber: Int = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val contentRating: ContentRating? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val albumContentRating: ContentRating? = null,
 ) {
     init {
         require(remoteId.isNotBlank() && remoteId.length <= MAX_ID_LENGTH)
         require(catalogId == null || catalogId.length <= MAX_ID_LENGTH)
         require(title.isNotBlank() && title.length <= MAX_TEXT_LENGTH)
         require(artist.length <= MAX_TEXT_LENGTH && album.length <= MAX_TEXT_LENGTH)
+        require(albumArtist.length <= MAX_TEXT_LENGTH && discNumber >= 0 && trackNumber >= 0)
         require(artwork == null || artwork.length <= MAX_URL_LENGTH)
         require(durationMs in 0..MAX_DURATION_MS)
         require(artistId.length <= MAX_ID_LENGTH && albumId.length <= MAX_ID_LENGTH)
@@ -854,6 +863,8 @@ internal fun OnlineLibraryResource.toTrack(account: OnlineAccountKey): Track? {
     return Track(playableId, account.source, title, artist, album, artwork, durationMs,
         if (account.source == Source.Apple) catalogArtistId else artistId,
         if (account.source == Source.Apple) catalogAlbumId else albumId,
+        albumArtist = albumArtist, discNumber = discNumber, trackNumber = trackNumber,
+        contentRating = contentRating, albumContentRating = albumContentRating,
         country = country.normalizedAppleCountry() ?: account.storefront.normalizedAppleCountry(),
         providerAccountId = account.accountId.takeUnless { account.source == Source.Apple })
 }
