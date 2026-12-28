@@ -160,6 +160,7 @@
     <string name="library_remove_from_library">Remove from Library</string>
     <string name="library_only_remove_local">Removes only the local item</string>
     <string name="library_remove_album_confirm">Remove “%1$s” and its saved songs from this device’s library? Local playlists and downloaded files will be kept. This does not sync with your music service account.</string>
+    <string name="library_remove_qq_album_confirm">Remove “%1$s” from this device’s library? Songs saved only with this album will be removed. Separately saved or favorited songs, local playlists and downloads will be kept.</string>
     <string name="library_add_to_playlist">Add to Playlist…</string>
     <string name="library_create_local_playlist_first">Create a local playlist in your library first</string>
     <string name="library_add_loaded_songs">Add the currently loaded %1$s</string>

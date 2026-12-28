@@ -54,6 +54,10 @@ data class LibraryEntry(
     val metadata: JsonObject? = null,
     val albumTracks: List<Track> = emptyList(),
     val onlineFavorite: Boolean = false,
+    internal val playlistOnly: Boolean = false,
+    // Missing flags in older local records preserve the existing save.
+    internal val qqSavedDirectly: Boolean = true,
+    internal val qqAlbumMember: Boolean = false,
 ) {
     val key: LibraryKey get() = LibraryKey(hit.source, hit.kind, hit.id)
     val isFavorite: Boolean get() = favoriteAt > 0 || onlineFavorite
@@ -215,20 +219,28 @@ class MusicLibrary internal constructor(
                 state.items.forEach { entries[it.key] = it }
                 val albumKey = LibraryKey(clean.source, "album", clean.id)
                 val oldAlbum = entries[albumKey]
+                if (clean.source == Source.QQ && toggleFavorite && oldAlbum?.isFavorite == true && !oldAlbum.qqSavedDirectly) {
+                    result.complete(Unit)
+                    return@trySend state.copy(items = state.items.withoutQqAlbum(albumKey))
+                }
                 val references = mergeAlbumTracks(tracks, oldAlbum?.albumTracks.orEmpty())
                 val timestamp = now()
                 val favoriteAt = if (toggleFavorite) {
                     if (oldAlbum?.isFavorite == true) 0 else timestamp
                 } else oldAlbum?.favoriteAt ?: 0
                 entries[albumKey] = LibraryEntry(mergeSongMetadata(clean, oldAlbum?.hit), oldAlbum?.addedAt ?: timestamp,
-                    favoriteAt, oldAlbum?.folderId.orEmpty(), oldAlbum?.metadata, references)
+                    favoriteAt, oldAlbum?.folderId.orEmpty(), oldAlbum?.metadata, references,
+                    qqSavedDirectly = clean.source != Source.QQ || !toggleFavorite || oldAlbum?.qqSavedDirectly == true)
                 val affectedAlbums = mutableSetOf<String>()
                 appleAlbumId(clean)?.let { affectedAlbums.add(it) }
                 tracks.forEach { track ->
                     val key = LibraryKey(track.source, "song", track.id)
                     val old = entries[key]
                     val refreshed = mergeSongMetadata(SearchCatalog.trackHit(track), old?.hit)
-                    entries[key] = old?.copy(hit = refreshed) ?: LibraryEntry(refreshed, timestamp)
+                    entries[key] = if (track.source == Source.QQ) {
+                        old?.copy(hit = refreshed, qqAlbumMember = true)
+                            ?: LibraryEntry(refreshed, timestamp, qqSavedDirectly = false, qqAlbumMember = true)
+                    } else old?.copy(hit = refreshed) ?: LibraryEntry(refreshed, timestamp)
                     if (old != null && appleAlbumId(old.hit) != appleAlbumId(refreshed)) {
                         appleAlbumId(old.hit)?.let { affectedAlbums.add(it) }
                     }
@@ -254,6 +266,14 @@ class MusicLibrary internal constructor(
             val key = LibraryKey(clean.source, clean.kind, clean.id)
             val index = state.items.indexOfFirst { it.key == key }
             val old = state.items.getOrNull(index)
+            val qqSong = clean.source == Source.QQ && clean.kind == "song"
+            val qqAlbum = clean.source == Source.QQ && clean.kind == "album"
+            if (qqAlbum && toggleFavorite && old?.isFavorite == true && !old.qqSavedDirectly) {
+                return@trySend state.copy(items = state.items.withoutQqAlbum(key))
+            }
+            if (qqSong && toggleFavorite && old?.isFavorite == true && !old.qqSavedDirectly && !old.qqAlbumMember) {
+                return@trySend state.copy(items = state.items.filterNot { it.key == key })
+            }
             if (old == null && state.items.size >= MAX_ITEMS) return@trySend state
             val tracks = if (clean.kind == "album" && albumTracks.isNotEmpty()) {
                 val incoming = deduplicateTracks(albumTracks.asSequence().filter { it.source == clean.source && it.albumId == clean.id }
@@ -271,7 +291,9 @@ class MusicLibrary internal constructor(
                 }?.albumTracks?.firstOrNull { it.id == refreshed.id && it.source == refreshed.source && it.albumId == track?.albumId && compatibleLibraryCountries(refreshed.country, it.country) }
                 if (reference != null) refreshed = mergeSongMetadata(refreshed, SearchCatalog.trackHit(reference))
             }
-            val entry = LibraryEntry(refreshed, old?.addedAt ?: now(), favoriteAt, old?.folderId.orEmpty(), old?.metadata, tracks)
+            val entry = LibraryEntry(refreshed, old?.addedAt ?: now(), favoriteAt, old?.folderId.orEmpty(), old?.metadata, tracks,
+                qqSavedDirectly = !(qqSong || qqAlbum) || !toggleFavorite || old?.qqSavedDirectly == true,
+                qqAlbumMember = old?.qqAlbumMember == true)
             val next = state.copy(items = if (index < 0) state.items + entry else state.items.toMutableList().apply { this[index] = entry })
             val updated = if (clean.kind == "album") repairSongOrderFromReferences(next, tracks) else next
             val albumId = appleAlbumId(refreshed)
@@ -552,10 +574,29 @@ class MusicLibrary internal constructor(
         }
     }
 
+    private fun List<LibraryEntry>.withoutQqAlbum(key: LibraryKey): List<LibraryEntry> = mapNotNull { entry ->
+        when {
+            entry.key == key -> null
+            !entry.qqAlbumMember || !entry.isSongInAlbum(Source.QQ, key.id) -> entry
+            entry.qqSavedDirectly || entry.isFavorite -> entry.copy(qqAlbumMember = false)
+            else -> null
+        }
+    }
+
     fun remove(hit: CatalogHit) {
         val key = LibraryKey(hit.source, hit.kind, hit.id)
         commands.trySend { state ->
             if (!canSaveLocally(hit.source)) return@trySend state
+            if (hit.source == Source.QQ) {
+                val items = if (hit.kind == "album") state.items.withoutQqAlbum(key) else state.items.mapNotNull { entry ->
+                    when {
+                        entry.key != key -> entry
+                        hit.kind == "song" && (entry.qqAlbumMember || entry.isFavorite) -> entry.copy(qqSavedDirectly = false)
+                        else -> null
+                    }
+                }
+                return@trySend state.copy(items = items)
+            }
             val songAlbumId = if (hit.kind == "song") state.items.firstOrNull { it.key == key }?.hit?.track?.albumId else null
             var items = state.items.filterNot { entry ->
                 entry.key == key || (hit.kind == "album" && entry.isSongInAlbum(hit.source, hit.id))
@@ -864,6 +905,8 @@ class MusicLibrary internal constructor(
                 addedAt = minOf(incoming.addedAt, old.addedAt),
                 favoriteAt = maxOf(incoming.favoriteAt, old.favoriteAt),
                 folderId = incoming.folderId.ifBlank { old.folderId },
+                qqSavedDirectly = incoming.qqSavedDirectly || old.qqSavedDirectly,
+                qqAlbumMember = incoming.qqAlbumMember || old.qqAlbumMember,
             )
         }
         val oldFolders = if (replace) emptyList() else current.folders
@@ -928,7 +971,9 @@ class MusicLibrary internal constructor(
         rawItems.mapNotNull { raw -> raw.objectOrNull()?.let { parseEntry(it, now) } }.forEach { entry ->
             val old = itemMap[entry.key]
             itemMap[entry.key] = if (old == null) entry else old.copy(hit = fillHitCountry(old.hit, entry.hit),
-                albumTracks = mergeAlbumTracks(old.albumTracks, entry.albumTracks))
+                albumTracks = mergeAlbumTracks(old.albumTracks, entry.albumTracks),
+                qqSavedDirectly = old.qqSavedDirectly || entry.qqSavedDirectly,
+                qqAlbumMember = old.qqAlbumMember || entry.qqAlbumMember)
         }
         val items = itemMap.values.toList()
         val folders = rawFolders.mapNotNull { raw -> raw.objectOrNull()?.let { parseFolder(it, now) } }
@@ -964,9 +1009,12 @@ class MusicLibrary internal constructor(
         val albumTracks = if (hit.kind == "album") deduplicateTracks(raw.array("albumTracks").asSequence().take(MAX_ITEMS)
             .mapNotNull { it.objectOrNull()?.let(::parseHit)?.track }
             .filter { it.source == hit.source && it.albumId == hit.id }.toList()) else emptyList()
+        val qqSong = hit.source == Source.QQ && hit.kind == "song"
         return LibraryEntry(hit, raw.long("addedAt")?.validTime() ?: fallbackTime,
             raw.long("favorite")?.validTime() ?: raw.long("favoriteAt")?.validTime() ?: 0,
-            safeFolderRef(raw.string("folderId").orEmpty()), cleanMetadata(raw), albumTracks)
+            safeFolderRef(raw.string("folderId").orEmpty()), cleanMetadata(raw), albumTracks,
+            qqSavedDirectly = hit.source != Source.QQ || raw.boolean("qqSavedDirectly") != false,
+            qqAlbumMember = qqSong && raw.boolean("qqAlbumMember") == true)
     }
 
     private fun parseAlbumMetadata(raw: JsonObject, items: List<LibraryEntry>): LibraryAlbumMetadata? {
@@ -1152,9 +1200,11 @@ class MusicLibrary internal constructor(
         put("items", buildJsonArray {
             state.items.forEach { entry ->
                 val hit = encodeHit(entry.hit, entry.addedAt, entry.favoriteAt, entry.folderId, metadata = entry.metadata)
-                add(if (entry.albumTracks.isEmpty()) hit else buildJsonObject {
+                add(if (entry.albumTracks.isEmpty() && entry.qqSavedDirectly && !entry.qqAlbumMember) hit else buildJsonObject {
                     hit.forEach { (key, value) -> put(key, value) }
-                    put("albumTracks", buildJsonArray {
+                    if (!entry.qqSavedDirectly) put("qqSavedDirectly", false)
+                    if (entry.qqAlbumMember) put("qqAlbumMember", true)
+                    if (entry.albumTracks.isNotEmpty()) put("albumTracks", buildJsonArray {
                         entry.albumTracks.forEach { add(encodeHit(SearchCatalog.trackHit(it))) }
                     })
                 })

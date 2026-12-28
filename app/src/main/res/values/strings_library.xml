@@ -160,6 +160,7 @@
     <string name="library_remove_from_library">从资料库中删除</string>
     <string name="library_only_remove_local">仅移除本机项目</string>
     <string name="library_remove_album_confirm">从本机资料库移除“%1$s”及其中已入库的歌曲？本地播放列表和下载文件会保留，不会同步到音乐平台账号。</string>
+    <string name="library_remove_qq_album_confirm">从本机资料库移除“%1$s”？仅随专辑入库的歌曲会移除，独立保存或喜欢的歌曲、本地播放列表和下载文件会保留。</string>
     <string name="library_add_to_playlist">添加到播放列表…</string>
     <string name="library_create_local_playlist_first">请先在资料库新建本地播放列表</string>
     <string name="library_add_loaded_songs">添加当前已载入的 %1$s</string>

@@ -112,9 +112,16 @@ internal fun libraryAlbums(entries: List<LibraryEntry>): List<LibraryEntry> {
         val artist = if (track.albumArtist.isNotBlank() && authoritativeArtists.add(key)) track.albumArtist
             else album?.hit?.subtitle?.ifBlank { track.artist } ?: track.artist
         albums[key] = if (album == null) {
-            LibraryEntry(CatalogHit(track.source, "album", track.albumId, track.album, artist, artwork, country = memberCountries[key]), entry.addedAt)
+            LibraryEntry(CatalogHit(track.source, "album", track.albumId, track.album, artist, artwork, country = memberCountries[key]),
+                entry.addedAt, playlistOnly = entry.playlistOnly)
         } else {
-            album.copy(hit = album.hit.copy(subtitle = artist, artwork = artwork), addedAt = maxOf(album.addedAt, entry.addedAt))
+            val addedAt = when {
+                album.playlistOnly && !entry.playlistOnly -> entry.addedAt
+                entry.playlistOnly && !album.playlistOnly -> album.addedAt
+                else -> maxOf(album.addedAt, entry.addedAt)
+            }
+            album.copy(hit = album.hit.copy(subtitle = artist, artwork = artwork), addedAt = addedAt,
+                playlistOnly = album.playlistOnly && entry.playlistOnly)
         }
     }
     return albums.values.map { entry ->
@@ -199,7 +206,7 @@ internal fun LibraryHome(
     }
     val recent = remember(albums, snapshot.items, snapshot.playlists) {
         buildList<RecentCollection> {
-            albums.forEach { add(RecentCollection.Catalog(it)) }
+            albums.forEach { if (!it.playlistOnly) add(RecentCollection.Catalog(it)) }
             snapshot.items.forEach { if (it.hit.kind == "playlist") add(RecentCollection.Catalog(it)) }
             snapshot.playlists.forEach { add(RecentCollection.Local(it)) }
         }.sortedByDescending { it.time }

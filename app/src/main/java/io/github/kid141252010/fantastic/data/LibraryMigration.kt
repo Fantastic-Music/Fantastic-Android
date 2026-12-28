@@ -199,7 +199,7 @@ internal class LibraryMigrationCoordinator(
         }
         snapshot.items.forEach { entry ->
             addHit(entry.hit)
-            entry.albumTracks.forEach(::add)
+            if (entry.hit.source != Source.QQ) entry.albumTracks.forEach(::add)
         }
         snapshot.playlists.forEach { playlist -> playlist.tracks.forEach { addHit(it.hit) } }
         return tracks.values.toList()

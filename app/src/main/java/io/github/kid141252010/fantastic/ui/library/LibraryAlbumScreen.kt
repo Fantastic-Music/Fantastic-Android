@@ -152,8 +152,12 @@ internal fun LibraryAlbumScreen(
     }
     val player by app.player.state.collectAsStateWithLifecycle()
     val downloads = rememberCollectionDownloads(app, displayTracks, selectedStorefront)
-    val favoriteKeys = remember(snapshot.items) {
-        snapshot.items.asSequence().filter { it.hit.kind == "song" && it.isFavorite }.map { it.key }.toSet()
+    val favoriteItems = if (album.source == Source.QQ) {
+        val projected by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
+        projected.items
+    } else snapshot.items
+    val favoriteKeys = remember(favoriteItems) {
+        favoriteItems.asSequence().filter { it.hit.kind == "song" && it.isFavorite }.map { it.key }.toSet()
     }
     val hasMultipleDiscs = remember(displayTracks) { displayTracks.any { it.discNumber > 1 } }
     var menuTrackId by remember(albumEntry.stableKey) { mutableStateOf<String?>(null) }
@@ -220,14 +224,16 @@ internal fun LibraryAlbumScreen(
                 val artistName = album.subtitle.ifBlank { metadata?.albumArtist.orEmpty() }
                 val artistStatus = if (artistOpening) stringResource(R.string.library_album_artist_loading) else artistOpenError
                 val allReady = downloads.tracks.isNotEmpty() && downloads.unavailableCount == 0 && downloads.readyCount == downloads.tracks.size
+                val countCaption = stringResource(R.string.library_album_caption,
+                    pluralStringResource(R.plurals.library_count_saved_songs, savedTracks.size, savedTracks.size),
+                    pluralStringResource(R.plurals.library_count_downloaded_songs, downloads.readyCount, downloads.readyCount))
                 AmCollectionHeader(
                     artworkUrl = album.artwork,
                     title = album.title,
                     subtitle = artistName,
                     subtitleSource = if (showLibrarySources) album.source.libraryName() else "",
-                    caption = stringResource(R.string.library_album_caption,
-                        pluralStringResource(R.plurals.library_count_saved_songs, savedTracks.size, savedTracks.size),
-                        pluralStringResource(R.plurals.library_count_downloaded_songs, downloads.readyCount, downloads.readyCount)),
+                    caption = if (album.source == Source.QQ && albumEntry.isFavorite)
+                        "${stringResource(R.string.library_favorite_saved_accessibility)} · $countCaption" else countCaption,
                     description = artistStatus.orEmpty(),
                     busy = artistOpening,
                     onSubtitle = if (artistName.isNotBlank() && backEnabled && menuTrackId == null && !collectionMenuOpen) ({

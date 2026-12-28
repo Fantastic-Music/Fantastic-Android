@@ -561,6 +561,7 @@ internal data class OnlineLibraryProjection(
     val resources: List<OnlineLibraryResource>,
     val occurrences: List<OnlinePlaylistOccurrence>,
     val songs: List<OnlineLibraryResource>,
+    val qqPlaylistOnlySongIds: Set<String> = emptySet(),
 )
 
 /** Serializes each platform while rejecting account and policy changes at the commit boundary. */
@@ -782,6 +783,10 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
             artistIds.any { it in blocked[OnlineResourceKind.Artist].orEmpty() } ||
             albumId in blocked[OnlineResourceKind.Album].orEmpty() || catalogAlbumId in blocked[OnlineResourceKind.Album].orEmpty())
     val candidates = resources.filter { it.state == OnlineResourceState.Present && !it.blocked() }
+    val isQq = account.source == Source.QQ
+    val qqCollectedAlbums = if (isQq) resources.asSequence().filter {
+        it.kind == OnlineResourceKind.Album && it.state == OnlineResourceState.Present && it.favorite
+    }.mapTo(hashSetOf()) { it.remoteId } else emptySet()
     val scope = if (hasCompleteMirror) OnlineSyncScope() else policy.scope
     val selected = scope.ids.toHashSet()
     val playlists = candidates.asSequence().filter { it.kind == OnlineResourceKind.Playlist }.filter {
@@ -795,9 +800,13 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
     val selectedAlbums = candidates.asSequence().filter { it.kind == OnlineResourceKind.Album &&
         (scope.type == OnlineSyncScopeType.Albums && it.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && it.favorite) }
         .flatMap { sequenceOf(it.remoteId, it.catalogId).filterNotNull() }.toHashSet()
+    fun OnlineLibraryResource.independentMember(): Boolean = favorite || if (isQq) {
+        // Older mirrors contain derived album cards and may retain rows whose playlist was removed.
+        libraryMember && albumId in qqCollectedAlbums
+    } else libraryMember || remoteId !in allPlaylistSongs
     val songs = candidates.filter { resource -> resource.kind == OnlineResourceKind.Song &&
-        (resource.libraryMember || resource.favorite || resource.remoteId !in allPlaylistSongs || resource.remoteId in unblockedSongs) && when (scope.type) {
-        OnlineSyncScopeType.All -> resource.libraryMember || resource.favorite || resource.remoteId in playlistSongs || resource.remoteId !in allPlaylistSongs
+        (resource.independentMember() || resource.remoteId in unblockedSongs) && when (scope.type) {
+        OnlineSyncScopeType.All -> resource.independentMember() || resource.remoteId in playlistSongs
         OnlineSyncScopeType.Playlists -> resource.remoteId in playlistSongs
         OnlineSyncScopeType.Artists -> resource.artistId in selected || resource.catalogArtistId in selected || resource.artistIds.any { it in selected }
         OnlineSyncScopeType.Albums -> resource.albumId in selected || resource.catalogAlbumId in selected || resource.albumId in selectedAlbums
@@ -806,13 +815,10 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
             resource.albumId in selectedAlbums || resource.catalogAlbumId in selectedAlbums
     } }
     // Playlist relationships retain their songs without making those songs top-level library members.
-    val librarySongs = if (addPlaylistSongs) songs else songs.filter {
-        it.libraryMember || it.favorite || it.remoteId !in allPlaylistSongs
-    }
-    val likedArtistsOnly = account.source == Source.QQ
+    val librarySongs = if (addPlaylistSongs) songs else songs.filter { it.independentMember() }
     val artistIds = hashSetOf<String>()
     for (song in librarySongs) {
-        if (likedArtistsOnly && !song.favorite) continue
+        if (isQq && !song.favorite) continue
         artistIds.addAll(song.artistIds)
         artistIds.add(song.artistId)
         artistIds.add(song.catalogArtistId)
@@ -821,18 +827,24 @@ internal fun OnlineLibraryAccountSnapshot.project(addPlaylistSongs: Boolean = fa
     val visible = candidates.filter { resource -> when (resource.kind) {
         OnlineResourceKind.Song -> false
         OnlineResourceKind.Playlist -> resource.remoteId in playlists
-        OnlineResourceKind.Artist -> if (likedArtistsOnly) {
+        OnlineResourceKind.Artist -> if (isQq) {
             // Older mirrors may also contain followed artists unrelated to any visible liked song.
             resource.matches(artistIds)
         } else {
             scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(artistIds) ||
                 scope.type == OnlineSyncScopeType.Artists && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
         }
-        OnlineResourceKind.Album -> scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(albumIds) ||
+        OnlineResourceKind.Album -> if (isQq) {
+            resource.favorite && (scope.type == OnlineSyncScopeType.All || scope.type == OnlineSyncScopeType.Favorites ||
+                scope.type == OnlineSyncScopeType.Albums && resource.matches(selected) || resource.matches(albumIds))
+        } else scope.type == OnlineSyncScopeType.All && (resource.libraryMember || resource.favorite) || resource.matches(albumIds) ||
             scope.type == OnlineSyncScopeType.Albums && resource.matches(selected) || scope.type == OnlineSyncScopeType.Favorites && resource.favorite
     } } + librarySongs
     val songIds = songs.mapTo(hashSetOf()) { it.remoteId }
-    return OnlineLibraryProjection(account, visible, occurrences.filter { it.playlistId in playlists && it.songId in songIds }, songs)
+    val qqPlaylistOnly = if (isQq && addPlaylistSongs) librarySongs.asSequence()
+        .filterNot { it.independentMember() }.mapTo(hashSetOf()) { it.remoteId } else emptySet()
+    return OnlineLibraryProjection(account, visible, occurrences.filter { it.playlistId in playlists && it.songId in songIds },
+        songs, qqPlaylistOnly)
 }
 
 internal fun OnlineLibraryResource.toTrack(account: OnlineAccountKey): Track? {

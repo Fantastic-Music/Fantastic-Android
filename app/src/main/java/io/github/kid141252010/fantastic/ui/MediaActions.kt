@@ -177,7 +177,8 @@ internal fun MediaActionContent(
     }
     val snapshot by library.snapshot.collectAsStateWithLifecycle()
     val saved = snapshot.items.firstOrNull { it.key.source == hit.source && it.key.kind == hit.kind && it.key.id == hit.id }
-    val inLibrary = saved != null || (hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
+    val inLibrary = if (hit.source == Source.QQ && hit.kind == "song") saved?.qqSavedDirectly == true
+        else saved != null || (hit.source != Source.QQ && hit.kind == "album" && snapshot.items.any { it.isSongInAlbum(hit.source, hit.id) })
     var confirmingAlbumRemoval by remember(hit.source, hit.kind, hit.id, localActions) { mutableStateOf(false) }
     val media = hit.kind in setOf("song", "album", "playlist", "music-video")
     val favoriteEntity = media || hit.kind == "artist"
@@ -444,7 +445,8 @@ internal fun MediaActionContent(
     if (confirmingAlbumRemoval) AlertDialog(
         onDismissRequest = { confirmingAlbumRemoval = false },
         title = { Text(stringResource(R.string.library_remove_from_library)) },
-        text = { Text(stringResource(R.string.library_remove_album_confirm, hit.title)) },
+        text = { Text(stringResource(if (hit.source == Source.QQ) R.string.library_remove_qq_album_confirm
+            else R.string.library_remove_album_confirm, hit.title)) },
         dismissButton = { TextButton(onClick = { confirmingAlbumRemoval = false }) { Text(stringResource(R.string.library_cancel)) } },
         confirmButton = {
             TextButton(onClick = {

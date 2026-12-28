@@ -1008,7 +1008,7 @@ private fun DetailBody(
                 onView = if (interactive && entry.target != target) ({ closeMore(); navigate(entry.target) }) else null,
                 onQuality = if (interactive) quality?.let { song -> { closeMore(); onQualityOpen(song) } } else null,
                 resolveTracks = if (interactive) resolverSection?.let { section -> { resolveCollectionRequest(section) } } else null,
-                saveParentAlbum = if (interactive) sectionForSong?.takeIf {
+                saveParentAlbum = if (interactive && target.source != Source.QQ) sectionForSong?.takeIf {
                     target.kind == "album" && it.key == entityTracksKey && entry.track?.albumId == target.id
                 }?.let { section ->
                     {

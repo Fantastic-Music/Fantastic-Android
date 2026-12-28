@@ -28,15 +28,15 @@ internal class QqPlaylistSnapshot(
         val orphanArtists = hashSetOf<String>()
         for (mid in removed) {
             val song = resources["Song:$mid"] ?: continue
-            // In QQ, both a like and an independently collected album confer membership.
-            val member = if (liked) resources["Album:${song.albumId}"]?.favorite == true else song.libraryMember
+            val album = resources["Album:${song.albumId}"]
+            val albumMember = song.libraryMember && album?.favorite == true && album.state == OnlineResourceState.Present
             val favorite = !liked && song.favorite
             if (liked) orphanArtists.addAll(song.artistIds)
-            if (mid in unreferenced && !member && !favorite) {
+            if (mid in unreferenced && !albumMember && !favorite) {
                 resources.remove(song.key)
                 if (song.albumId.isNotEmpty()) orphanAlbums += song.albumId
             } else if (liked) {
-                resources[song.key] = song.copy(favorite = false, libraryMember = member)
+                resources[song.key] = song.copy(favorite = false, libraryMember = albumMember)
             }
         }
         val previous = resources[playlist.key]
@@ -46,8 +46,16 @@ internal class QqPlaylistSnapshot(
             occurrences += OnlinePlaylistOccurrence(id, "$id:$position", song.remoteId, position)
             val existing = resources[song.key]
             if (!liked && existing != null) continue
-            resources[song.key] = song.copy(observedAtMs = existing?.observedAtMs ?: now)
-            resources.addQqSongCredits(song, now)
+            val previousAlbum = existing?.takeIf { it.libraryMember }?.let { resources["Album:${it.albumId}"] }
+                ?.takeIf { it.favorite && it.state == OnlineResourceState.Present }
+            val updated = song.copy(
+                albumId = previousAlbum?.remoteId ?: song.albumId.ifBlank { existing?.albumId.orEmpty() },
+                album = previousAlbum?.title?.takeIf { it.isNotBlank() } ?: song.album.ifBlank { existing?.album.orEmpty() },
+                libraryMember = previousAlbum != null,
+                observedAtMs = existing?.takeIf { it.favorite || previousAlbum != null }?.observedAtMs?.takeIf { it > 0 } ?: now,
+            )
+            resources[song.key] = updated
+            resources.addQqSongCredits(updated, now)
         }
         // Only prune derived credits of removed rows, never unrelated cards or collected albums.
         if (orphanAlbums.isNotEmpty() || orphanArtists.isNotEmpty()) {

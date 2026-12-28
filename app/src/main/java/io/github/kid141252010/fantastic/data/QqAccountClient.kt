@@ -999,7 +999,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val liked = target.kind == OnlineWriteTargetKind.Favorites
             val rows = libraryPlaylistSongs(account, playlist, euin, { stage = it }, restartOnTotalChange = true)
             stage = OnlineLibraryStage.PlaylistTrack
-            val songs = rows.map { librarySong(it, account, favorite = liked, member = liked) }
+            val songs = rows.map { librarySong(it, account, favorite = liked, member = false) }
             librarySession(account)
             return QqPlaylistSnapshot(playlist.resource(), songs, liked)
         } catch (cancelled: CancellationException) {
@@ -1070,10 +1070,16 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
         fun addSong(value: JsonObject, favorite: Boolean, member: Boolean): OnlineLibraryResource {
             val song = librarySong(value, account, favorite, member)
             if (keepSong(song)) {
-                // Keep the liked version's full credits when another playlist or album repeats the song.
-                val key = song.key
-                if (favorite || resources[key]?.favorite != true) resources[key] = song
-                resources.addQqSongCredits(song)
+                val previous = resources[song.key]
+                val current = when {
+                    previous == null -> song
+                    member && previous.favorite -> previous.copy(libraryMember = true, albumId = song.albumId,
+                        album = song.album.ifBlank { previous.album }, artwork = song.artwork ?: previous.artwork)
+                    previous.favorite || previous.libraryMember -> previous
+                    else -> song
+                }
+                resources[song.key] = current
+                resources.addQqSongCredits(current)
                 if (resources.size > LIBRARY_LIMIT) incompleteLibrary()
             }
             return song
@@ -1104,7 +1110,7 @@ internal class QqAccountClient(private val store: ProviderAccountStore) : Provid
             val added = ArrayList<OnlinePlaylistOccurrence>()
             val isLiked = playlist.dirId == 201L && playlist.owner.accountId == account.accountId
             for ((position, raw) in songs.withIndex()) {
-                val song = addSong(raw, favorite = isLiked, member = isLiked)
+                val song = addSong(raw, favorite = isLiked, member = false)
                 if (keepSong(song)) added += OnlinePlaylistOccurrence(playlist.id, "${playlist.id}:$position", song.remoteId, position)
             }
             if (added.isNotEmpty() || selected(OnlineResourceKind.Playlist, playlist.id, playlist.favorite)) {

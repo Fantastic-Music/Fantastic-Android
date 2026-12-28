@@ -24,7 +24,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                 if (addPlaylistSongs) tracks.forEach { member ->
                     if (member.hit.kind == "song") {
                         val key = LibraryKey(member.hit.source, "song", member.hit.id)
-                        entries.putIfAbsent(key, LibraryEntry(member.hit, member.addedAt))
+                        entries.putIfAbsent(key, LibraryEntry(member.hit, member.addedAt, playlistOnly = member.hit.source == Source.QQ))
                     }
                 }
             }
@@ -69,6 +69,7 @@ internal class LibraryDisplay(app: FantasticApp) {
                         resource.favorite -> resource.observedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis()
                         else -> entries[key]?.favoriteAt ?: 0L
                     },
+                    playlistOnly = resource.remoteId in projection.qqPlaylistOnlySongIds,
                 )
             }
 

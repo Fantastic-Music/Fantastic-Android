@@ -160,6 +160,7 @@
     <string name="library_remove_from_library">從資料庫移除</string>
     <string name="library_only_remove_local">只會移除本機項目</string>
     <string name="library_remove_album_confirm">從本機資料庫移除「%1$s」及其中已加入資料庫的歌曲？本機播放列表和下載檔案會保留，不會同步至音樂平台帳號。</string>
+    <string name="library_remove_qq_album_confirm">從本機資料庫移除「%1$s」？只隨專輯加入的歌曲會移除，獨立儲存或喜愛的歌曲、本機播放列表和下載檔案會保留。</string>
     <string name="library_add_to_playlist">加入播放列表…</string>
     <string name="library_create_local_playlist_first">請先在資料庫新增本機播放列表</string>
     <string name="library_add_loaded_songs">加入目前已載入的 %1$s</string>
