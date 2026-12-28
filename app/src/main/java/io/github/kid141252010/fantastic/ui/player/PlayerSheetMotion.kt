@@ -3,7 +3,6 @@ package io.github.kid141252010.fantastic.ui.player
 import io.github.kid141252010.fantastic.R
 import io.github.kid141252010.fantastic.localization.AppText
 
-import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.ComposeShader
 import android.graphics.LinearGradient
@@ -36,6 +35,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -51,18 +51,17 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.State
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -70,14 +69,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -107,10 +103,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleCatalogHttpException
 import io.github.kid141252010.fantastic.data.AppleMotionArtwork
@@ -328,139 +321,167 @@ private fun LayoutCoordinates.artworkSlotIn(root: LayoutCoordinates?): ArtworkSl
     return ArtworkSlotBounds(this, root.size, Rect(topLeft.x, topLeft.y, right, bottom))
 }
 
-// Keep the blurred edge opaque: it also supplies the colors behind the text column.
-private fun landscapeArtworkEffect(video: Rect, weight: Float): androidx.compose.ui.graphics.RenderEffect {
-    val radius = minOf(ArtworkGaussianBlur.Radius.toFloat(), minOf(video.width, video.height) / 4f) * weight
-    fun mask(band: Float): RenderEffect {
-        val colors = intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE,
-            android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT)
-        fun stops(length: Float) = floatArrayOf(0f, band / length, 1f - band / length, 1f)
-        val horizontal = LinearGradient(video.left, 0f, video.right, 0f, colors, stops(video.width), Shader.TileMode.CLAMP)
-        val vertical = LinearGradient(0f, video.top, 0f, video.bottom, colors, stops(video.height), Shader.TileMode.CLAMP)
+private const val EdgeLevels = 3
+private const val EdgeRefraction = .04f
+private const val EdgeOuterFade = .6f
+private const val LandscapeAccentAlpha = .55f
+
+/**
+ * The frame stays sharp up to the fitted video border. Outside it the blur grows ring by ring
+ * and each ring is pushed away from the frame, so the edge reads as light bending through
+ * glass instead of one flat band. The outermost part fades out, letting the sheet backdrop show.
+ */
+private fun landscapeArtworkEffect(field: Rect, video: Rect, weight: Float):
+    androidx.compose.ui.graphics.RenderEffect {
+    val base = minOf(ArtworkGaussianBlur.Radius.toFloat(), minOf(video.width, video.height) / 4f) * weight
+    // Each axis fades over its own margin, so a letterboxed axis still reaches the field edge.
+    val spanX = maxOf(video.left - field.left, field.right - video.right).coerceAtLeast(1f)
+    val spanY = maxOf(video.top - field.top, field.bottom - video.bottom).coerceAtLeast(1f)
+
+    fun ordered(values: FloatArray): FloatArray {
+        var previous = 0f
+        return FloatArray(values.size) { index ->
+            previous = maxOf(previous, values[index].coerceIn(0f, 1f))
+            previous
+        }
+    }
+
+    fun shader(colors: IntArray, horizontalStops: FloatArray, verticalStops: FloatArray): RenderEffect {
+        val horizontal = LinearGradient(field.left, 0f, field.right, 0f, colors,
+            ordered(horizontalStops.map { (it - field.left) / field.width }.toFloatArray()), Shader.TileMode.CLAMP)
+        val vertical = LinearGradient(0f, field.top, 0f, field.bottom, colors,
+            ordered(verticalStops.map { (it - field.top) / field.height }.toFloatArray()), Shader.TileMode.CLAMP)
         return RenderEffect.createShaderEffect(ComposeShader(horizontal, vertical, PorterDuff.Mode.DST_IN))
     }
-    val sharp = RenderEffect.createBlendModeEffect(
-        RenderEffect.createOffsetEffect(0f, 0f), mask(radius * 2f), android.graphics.BlendMode.DST_IN,
+
+    // Opaque between the two fractions of each margin, transparent outside them.
+    fun band(inner: Float, outer: Float): RenderEffect = shader(
+        intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE,
+            android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT),
+        floatArrayOf(video.left - outer * spanX, video.left - inner * spanX,
+            video.right + inner * spanX, video.right + outer * spanX),
+        floatArrayOf(video.top - outer * spanY, video.top - inner * spanY,
+            video.bottom + inner * spanY, video.bottom + outer * spanY),
     )
-    val blurred = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-    return RenderEffect.createBlendModeEffect(blurred, sharp, android.graphics.BlendMode.SRC_OVER)
-        .asComposeRenderEffect()
+
+    // Transparent inside `inner`, opaque from `outer` outwards.
+    fun ring(inner: Float, outer: Float): RenderEffect = shader(
+        intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT,
+            android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE),
+        floatArrayOf(video.left - outer * spanX, video.left - inner * spanX,
+            video.right + inner * spanX, video.right + outer * spanX),
+        floatArrayOf(video.top - outer * spanY, video.top - inner * spanY,
+            video.bottom + inner * spanY, video.bottom + outer * spanY),
+    )
+
+    fun masked(effect: RenderEffect, mask: RenderEffect) =
+        RenderEffect.createBlendModeEffect(effect, mask, android.graphics.BlendMode.DST_IN)
+
+    val softX = spanX * .25f
+    val softY = spanY * .25f
+    val acrossX = LinearGradient(video.center.x - softX, 0f, video.center.x + softX, 0f,
+        intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE), null, Shader.TileMode.CLAMP)
+    val acrossY = LinearGradient(0f, video.center.y - softY, 0f, video.center.y + softY,
+        intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE), null, Shader.TileMode.CLAMP)
+    val backX = LinearGradient(video.center.x - softX, 0f, video.center.x + softX, 0f,
+        intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+    val backY = LinearGradient(0f, video.center.y - softY, 0f, video.center.y + softY,
+        intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
+
+    // One blurred copy per quadrant, each shifted away from the frame centre.
+    fun refracted(radius: Float, shiftX: Float, shiftY: Float): RenderEffect {
+        val blurred = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        var acc: RenderEffect? = null
+        for (signX in intArrayOf(-1, 1)) {
+            for (signY in intArrayOf(-1, 1)) {
+                val moved = RenderEffect.createOffsetEffect(signX * shiftX, signY * shiftY, blurred)
+                val mask = RenderEffect.createShaderEffect(ComposeShader(
+                    if (signX > 0) acrossX else backX, if (signY > 0) acrossY else backY, PorterDuff.Mode.DST_IN))
+                val part = masked(moved, mask)
+                acc = if (acc == null) part else
+                    RenderEffect.createBlendModeEffect(acc, part, android.graphics.BlendMode.SRC_OVER)
+            }
+        }
+        return acc!!
+    }
+
+    fun level(index: Int): RenderEffect {
+        val radius = base * (.4f + 1.2f * (index - 1) / (EdgeLevels - 1))
+        val inner = (index - 1).toFloat() / EdgeLevels
+        val outer = if (index == EdgeLevels) 1.5f else index.toFloat() / EdgeLevels
+        val refracted = refracted(radius, spanX * EdgeRefraction * index, spanY * EdgeRefraction * index)
+        return masked(refracted, ring(inner, outer))
+    }
+
+    var acc = level(EdgeLevels)
+    for (index in EdgeLevels - 1 downTo 1) {
+        acc = RenderEffect.createBlendModeEffect(acc, level(index), android.graphics.BlendMode.SRC_OVER)
+    }
+    val sharp = masked(RenderEffect.createOffsetEffect(0f, 0f),
+        shader(
+            intArrayOf(android.graphics.Color.TRANSPARENT, android.graphics.Color.WHITE,
+                android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT),
+            floatArrayOf(video.left - base * .5f, video.left, video.right, video.right + base * .5f),
+            floatArrayOf(video.top - base * .5f, video.top, video.bottom, video.bottom + base * .5f),
+        ))
+    acc = RenderEffect.createBlendModeEffect(acc, sharp, android.graphics.BlendMode.SRC_OVER)
+    return masked(acc, band(EdgeOuterFade, 1.2f)).asComposeRenderEffect()
 }
 
+/** The rotating static backdrop stays the base; both accents only tint it. */
 @Composable
-private fun rememberLandscapeClock(visible: Boolean): () -> Long {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val elapsed = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(lifecycle, visible) {
-        if (!visible || !ValueAnimator.areAnimatorsEnabled()) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var last = 0L
-            while (isActive) {
-                withFrameNanos { now ->
-                    if (last != 0L) elapsed.longValue += now - last
-                    last = now
-                }
-            }
-        }
-    }
-    return remember { { elapsed.longValue } }
+private fun LandscapeAccentBackdrop(staticAccent: Color?, motionAccent: State<Color?>, modifier: Modifier) {
+    Spacer(modifier.drawBehind {
+        // Every sampled frame writes the accent, so this draw must be invalidated by the state
+        // itself. drawBehind observes reads made here; a cached draw block would keep one tint.
+        val motion = motionAccent.value
+        val fused = when {
+            staticAccent == null -> motion
+            motion == null -> staticAccent
+            else -> androidx.compose.ui.graphics.lerp(staticAccent, motion, .5f)
+        } ?: return@drawBehind
+        drawRect(fused, alpha = LandscapeAccentAlpha, blendMode = BlendMode.Softlight)
+    })
 }
 
-private fun CacheDrawScope.landscapeFlow(
-    field: GraphicsLayer,
-    fieldSize: IntSize,
-    side: Float,
-    extension: Float,
-    downscale: Float,
-    elapsed: () -> Long,
-): DrawScope.() -> Unit {
-    val rtl = layoutDirection == LayoutDirection.Rtl
-    val width = fieldSize.width.toFloat()
-    val height = fieldSize.height.toFloat()
-    val start = if (rtl) -extension else width
-    // Use the video edge, not the stretched padding of a 3:4 cover.
-    val band = (width - 2f * side) / 8f
-    val sampleLeft = if (rtl) side else width - side - band
-    val transforms = ArtworkTransforms()
-    val target = IntSize((extension * 1.3f / downscale).roundToInt().coerceAtLeast(1),
-        (height * 1.3f / downscale).roundToInt().coerceAtLeast(1))
-    val radius = ArtworkGaussianBlur.Radius.toFloat()
-    val flow = obtainGraphicsLayer().apply {
-        renderEffect = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.MIRROR).asComposeRenderEffect()
-    }
-    // Only the seam follows the original rows; fade it into the rotating field.
-    val seamWidth = minOf(extension, radius * 2f).roundToInt().coerceAtLeast(1)
-    val seam = obtainGraphicsLayer().apply {
-        compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-    }
-    val fade = if (rtl) Brush.horizontalGradient(listOf(Color.Transparent, Color.White))
-        else Brush.horizontalGradient(listOf(Color.White, Color.Transparent))
-    return {
-        val layers = transforms.update(target.width, target.height, height, elapsed())
-        flow.record(size = target) {
-            val canvas = drawContext.canvas.nativeCanvas
-            for (index in layers.indices) {
-                val save = canvas.save()
-                canvas.concat(layers[index])
-                // Stagger the directions so the first frame isn't three parallel stripes.
-                canvas.rotate((index + 1) * 360f / layers.size, height * .5f, height * .5f)
-                canvas.clipRect(0f, 0f, height, height)
-                canvas.scale(height / band, 1f)
-                canvas.translate(-sampleLeft, 0f)
-                drawLayer(field)
-                canvas.restoreToCount(save)
-            }
-        }
-        seam.record(size = IntSize(seamWidth, fieldSize.height)) {
-            val pivot = if (rtl) 2f else width - 2f
-            translate(left = if (rtl) seamWidth.toFloat() else -width) {
-                scale(1f + seamWidth, 1f, Offset(pivot, 0f)) { drawLayer(field) }
-            }
-            drawRect(fade, blendMode = BlendMode.DstIn)
-        }
-        clipRect(start, 0f, start + extension, height) {
-            translate(start + (extension - target.width * downscale) * .5f, (height - target.height * downscale) * .5f) {
-                scale(downscale, Offset.Zero) { drawLayer(flow) }
-            }
-            translate(left = if (rtl) -seamWidth.toFloat() else width) { drawLayer(seam) }
-        }
-    }
-}
-
-private fun Modifier.landscapeMotionEdges(
-    videoRatio: Float, gapY: Int, extension: Float, weight: Float, downscale: Float, elapsed: () -> Long,
-) = drawWithCache {
-    if (size.isEmpty()) return@drawWithCache onDrawWithContent { drawContent() }
-    if (extension <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
+private fun Modifier.landscapeMotionEdges(videoRatio: Float, gapY: Int, weight: Float) = drawWithCache {
+    if (size.isEmpty() || weight <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
     val y = (gapY / 2).toFloat()
     val bottomGap = gapY - y
     val width = size.width
     val height = size.height
-    val side = ((width - height * videoRatio) * .5f).coerceAtLeast(0f)
+    // Fit by the shorter axis so wide assets letterbox instead of cropping their edges.
+    val videoWidth = minOf(width, height * videoRatio)
+    val videoHeight = minOf(width / videoRatio, height)
+    val left = (width - videoWidth) * .5f
+    val top = (height - videoHeight) * .5f
     val fieldSize = IntSize(width.toInt(), height.toInt() + gapY)
     val field = obtainGraphicsLayer().apply {
-        renderEffect = landscapeArtworkEffect(Rect(side, y, width - side, y + height), weight)
+        renderEffect = landscapeArtworkEffect(
+            Rect(0f, 0f, width, fieldSize.height.toFloat()),
+            Rect(left, y + top, left + videoWidth, y + top + videoHeight),
+            weight,
+        )
     }
-    val drawFlow = landscapeFlow(field, fieldSize, side, extension, downscale, elapsed)
-    // Extend each edge of the fitted 3:4 frame before blurring, including the corners in narrow windows.
-    val source = if (side > 0f) obtainGraphicsLayer() else null
+    val source = obtainGraphicsLayer()
     // Only narrow windows need extra space above and below the square.
     val frame = if (gapY > 0) obtainGraphicsLayer() else null
     onDrawWithContent {
-        source?.record { this@onDrawWithContent.drawContent() }
+        source.record { this@onDrawWithContent.drawContent() }
         val square = frame ?: field
         square.record {
-            if (source == null) {
-                this@onDrawWithContent.drawContent()
-            } else {
-                drawLayer(source)
-                // Sample just inside the video, not the partially covered pixel at a fractional edge.
-                val pivot = side + 2f
-                clipRect(0f, 0f, side, height) {
-                    scale(pivot, 1f, Offset(pivot, 0f)) { drawLayer(source) }
+            drawLayer(source)
+            // Mirror every uncovered margin around the fitted frame before blurring.
+            if (left > 0f) {
+                clipRect(0f, 0f, left, height) { scale(-1f, 1f, Offset(left, 0f)) { drawLayer(source) } }
+                clipRect(width - left, 0f, width, height) {
+                    scale(-1f, 1f, Offset(width - left, 0f)) { drawLayer(source) }
                 }
-                clipRect(width - side, 0f, width, height) {
-                    scale(pivot, 1f, Offset(width - pivot, 0f)) { drawLayer(source) }
+            }
+            if (top > 0f) {
+                clipRect(0f, 0f, width, top) { scale(1f, -1f, Offset(0f, top)) { drawLayer(source) } }
+                clipRect(0f, height - top, width, height) {
+                    scale(1f, -1f, Offset(0f, height - top)) { drawLayer(source) }
                 }
             }
         }
@@ -469,18 +490,15 @@ private fun Modifier.landscapeMotionEdges(
                 translate(top = y) {
                     drawLayer(frame)
                     clipRect(0f, -y, width, 0f) {
-                        scale(1f, 1f + y, Offset(0f, 1f)) { drawLayer(frame) }
+                        scale(1f, -1f, Offset(0f, 0f)) { drawLayer(frame) }
                     }
                     clipRect(0f, height, width, height + bottomGap) {
-                        scale(1f, 1f + bottomGap, Offset(0f, height - 1f)) { drawLayer(frame) }
+                        scale(1f, -1f, Offset(0f, height)) { drawLayer(frame) }
                     }
                 }
             }
         }
-        translate(top = -y) {
-            drawLayer(field)
-            drawFlow()
-        }
+        translate(top = -y) { drawLayer(field) }
     }
 }
 
@@ -579,10 +597,7 @@ private fun PlayerSheetArtwork(
         Modifier.landscapeMotionEdges(
             videoAspectRatio,
             ((hostSize.height - fullTarget.height) * immersiveWeight).roundToInt().coerceAtLeast(0),
-            (hostSize.width - fullTarget.width) * immersiveWeight,
             immersiveWeight,
-            artworkDownscale(LocalContext.current.resources.configuration.densityDpi),
-            rememberLandscapeClock(unobscured && progress == 1f),
         )
     } else Modifier
     val artworkFade = if (immersiveLayer && !landscape) Modifier.drawWithCache {
@@ -827,13 +842,15 @@ internal fun PlayerSheetHost(
     val immersiveLandscape = landscape && variant != null
     val immersiveCover = !landscape && pane == PlayerPane.Cover && selectedTall
     val motionFrame = remember(track, apple, selectedUrl) { mutableStateOf<Bitmap?>(null) }
-    val onMotionFrame = remember(motionFrame) {
+    val motionAccent = remember(track, apple, selectedUrl) { mutableStateOf<Color?>(null) }
+    val onMotionFrame = remember(motionFrame, motionAccent) {
         { sample: Bitmap? ->
             val previous = motionFrame.value
             if (previous !== sample) {
                 motionFrame.value = sample
                 previous?.recycle()
             }
+            motionAccent.value = sample?.let(ArtworkAccent::of)
         }
     }
     DisposableEffect(motionFrame) { onDispose { onMotionFrame(null) } }
@@ -1301,13 +1318,16 @@ internal fun PlayerSheetHost(
                         barrierMarginPx = minOf(motionBackdropBottom, with(density) { 150.dp.toPx() }),
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else if (!immersiveLandscape || frame.progress < 1f) {
+                } else {
                     AppleArtworkBackdrop(
                         playerArtworkUri,
                         Modifier.fillMaxSize().then(contentFade),
-                        motionEnabled = fullVisible && !(motionPane && variant != null),
+                        motionEnabled = fullVisible && (immersiveLandscape || !(motionPane && variant != null)),
                         prewarmedArtwork = prewarmedArtwork,
                     )
+                    if (immersiveLandscape) {
+                        LandscapeAccentBackdrop(prewarmedArtwork?.accent, motionAccent, Modifier.fillMaxSize())
+                    }
                 }
             }
             Box(
@@ -1423,7 +1443,7 @@ internal fun PlayerSheetHost(
             createDragModifier = createDragModifier,
             onOpen = openFromMini,
             onCover = { onPaneChange(PlayerPane.Cover) },
-            captureMotionFrame = motionBackdropBottom != null,
+            captureMotionFrame = motionBackdropBottom != null || immersiveLandscape,
             onMotionFrame = onMotionFrame,
             onMotionError = onMotionError,
         )

@@ -82,7 +82,7 @@ internal fun rememberPrewarmedArtwork(artwork: String?, fallback: String?, playe
                     downscale, saturation, blackScrim, whiteScrim)
             }
             PrewarmedArtwork(artwork, source, frame, downscale, saturation, blackScrim, whiteScrim,
-                transparent = source?.hasTransparentPixels() == true)
+                transparent = source?.hasTransparentPixels() == true, accent = source?.let(ArtworkAccent::of))
         }
         if (isActive) prewarmed = result
     }
@@ -109,6 +109,7 @@ internal class PrewarmedArtwork(
     val blackScrim: Float,
     val whiteScrim: Float,
     val transparent: Boolean,
+    val accent: Color?,
 ) {
     var elapsedNanos: Long = 0L
 }
