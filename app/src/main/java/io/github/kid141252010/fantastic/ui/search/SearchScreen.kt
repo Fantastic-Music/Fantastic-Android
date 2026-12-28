@@ -650,9 +650,7 @@ private fun SearchHitRow(
     }
     if (track != null) {
         val libraryKey = LibraryKey(hit.source, "song", hit.id)
-        val country = if (track.source == Source.Apple)
-            track.country.normalizedAppleCountry() ?: storefront.normalizedAppleCountry() else null
-        val download = downloadsByTrack[track.mediaId]?.takeIf { country == null || it.storefront == country }
+        val download = downloadsByTrack[track.mediaId]
         val downloadLabel = when (download?.status) {
             DownloadStatus.Downloading -> download?.percent?.let { stringResource(R.string.catalog_downloading_percent, it) } ?: download?.status?.label.orEmpty()
             null -> null

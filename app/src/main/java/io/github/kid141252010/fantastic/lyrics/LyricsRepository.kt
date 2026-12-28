@@ -51,20 +51,11 @@ internal class LyricsRepository(private val app: FantasticApp) {
         options.value = currentOptions()
     }
 
-    fun country(track: Track?, fileId: String?): String? {
-        val record = fileId?.let { downloads.lyricTargets.value[it] }
-        return track?.country.normalizedAppleCountry()
-            ?: record?.takeIf { it.track.mediaId == track?.mediaId }?.storefront.normalizedAppleCountry()
-            ?: prefs.storefront.normalizedAppleCountry()
-    }
+    fun country(track: Track?, fileId: String?): String? =
+        track?.country.normalizedAppleCountry() ?: prefs.storefront.normalizedAppleCountry()
 
     private fun selection() = OfflineDownloadSelection(app.appleRuntime.state.value.accountKey,
         prefs.serverState.value, prefs.storefront)
-
-    private fun matches(record: OfflineDownload, selected: OfflineDownloadSelection): Boolean =
-        record.track.source != Source.Apple || selected.copy(storefront = record.storefront).matches(record, record.track) ||
-            record.appleSourceKey == null && record.appleAccountKey.isNullOrBlank() && selected.accountKey == null &&
-            SourceStatus.normalizeBaseUrl(record.server) == SourceStatus.normalizeBaseUrl(selected.server.baseUrl)
 
     fun start() {
         scope.launch {
@@ -82,7 +73,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
                 coroutineScope {
                     suspend fun fill(entry: OfflineDownload) {
                         val id = entry.fileId
-                        if (id !in downloads.lyricTargets.value || !matches(entry, selected)) return
+                        if (id !in downloads.lyricTargets.value) return
                         if (selected != selection()) return
                         val region = if (entry.track.source == Source.Apple) country(entry.track, id) else null
                         load(entry.track, region, id, observer = null, online = online) {
@@ -128,7 +119,7 @@ internal class LyricsRepository(private val app: FantasticApp) {
         val namespace = if (account != null) "device:$account\u0000$server" else server
         val key = "api-lb-primary-parallel-v1\u0000$namespace\u0000${country.orEmpty()}\u0000$kind\u0000${track.id}\u0000${options.language}\u0000${options.script}\u0000$apple"
         val id = if (fileId != null) downloads.lyricTargets.value[fileId]?.takeIf {
-            it.track.mediaId == track.mediaId && matches(it, selected)
+            it.track.mediaId == track.mediaId
         }?.fileId else downloads.preferred(downloads.entries.value, track)?.fileId?.takeIf {
             it in downloads.lyricTargets.value
         }

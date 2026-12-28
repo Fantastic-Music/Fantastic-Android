@@ -792,11 +792,7 @@ private fun DiscoverySongRow(
     }
     val track = hit?.track
     val mediaId = track?.let { "${it.source.mediaPrefix}:${it.id}" }
-    val download = mediaId?.let(state.downloadsByMediaId::get)?.takeIf { record ->
-        record.track.source == Source.Apple &&
-            (record.track.country.normalizedAppleCountry() ?: record.storefront.normalizedAppleCountry()) ==
-            track?.country.normalizedAppleCountry()
-    }
+    val download = mediaId?.let(state.downloadsByMediaId::get)
     val canPlay = track != null
     AmSongRow(
         title = entry.title,

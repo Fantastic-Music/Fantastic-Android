@@ -818,9 +818,9 @@ internal class FantasticSessionPlayer(
         val storefront = if (track.source == Source.Apple) track.country.normalizedAppleCountry() ?: prefs.storefront else prefs.storefront
         song.offlineDownloadFileId?.let { fileId ->
             val audio = downloads.audioById(fileId, track)
-            val record = downloads.recordById(fileId)
             val preferred = song.quality ?: audio?.quality ?: prefs.preferredQuality(track.source)
-            return Stream(song, record?.server.orEmpty(), record?.appleSourceKey, preferred,
+            // 已下载文件只按歌曲 id 识别，不携带账号或服务器身份。
+            return Stream(song, prefs.baseUrl, null, preferred,
                 audio?.quality ?: preferred, audio, null)
         }
         if (track.source == Source.Apple) {

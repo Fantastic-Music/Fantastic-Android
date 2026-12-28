@@ -106,8 +106,8 @@ internal fun DownloadedMusicScreen(
             val track = record.track
             val id = track.albumId.takeIf { it.isNotBlank() && it != "0" && validCatalogId(track.source, "album", it) }
                 ?: return@forEach
-            val country = if (track.source == Source.Apple) record.storefront.normalizedAppleCountry() ?: return@forEach else null
-            if (track.source == Source.Apple && !compatibleLibraryCountries(track.country, country)) return@forEach
+            val country = if (track.source == Source.Apple)
+                track.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() ?: return@forEach else null
             groups.getOrPut(DownloadedGroupKey(track.source, id, country)) { mutableListOf() }.add(record)
         }
         groups.map { (key, members) ->
@@ -122,8 +122,8 @@ internal fun DownloadedMusicScreen(
             val track = record.track
             val id = track.artistId.takeIf { it.isNotBlank() && it != "0" && validCatalogId(track.source, "artist", it) }
                 ?: return@forEach
-            val country = if (track.source == Source.Apple) record.storefront.normalizedAppleCountry() ?: return@forEach else null
-            if (track.source == Source.Apple && !compatibleLibraryCountries(track.country, country)) return@forEach
+            val country = if (track.source == Source.Apple)
+                track.country.normalizedAppleCountry() ?: app.prefs.storefront.normalizedAppleCountry() ?: return@forEach else null
             groups.getOrPut(DownloadedGroupKey(track.source, id, country)) { mutableListOf() }.add(record)
         }
         groups.map { (key, members) ->
@@ -140,14 +140,12 @@ internal fun DownloadedMusicScreen(
                 if (member.hit.kind != "song") return@mapNotNull null
                 val track = trackFromLibraryHit(member.hit)
                 val record = readyByMediaId[track.mediaId] ?: return@mapNotNull null
-                if (track.source == Source.Apple && !compatibleLibraryCountries(track.country, record.storefront)) return@mapNotNull null
                 DownloadedPlaylistMember(member.uid, record)
             }
             if (members.isEmpty()) null else {
                 val allReady = playlist.tracks.asSequence().filter { it.hit.kind == "song" }.all { member ->
                     val track = trackFromLibraryHit(member.hit)
-                    val record = readyByMediaId[track.mediaId] ?: return@all false
-                    track.source != Source.Apple || compatibleLibraryCountries(track.country, record.storefront)
+                    readyByMediaId[track.mediaId] != null
                 }
                 DownloadedPlaylist(playlist, members, allReady)
             }
@@ -467,7 +465,7 @@ internal fun DownloadedMusicScreen(
         val song = record.track
         val hit = SearchCatalog.trackHit(song).let { original ->
             if (song.source == Source.Apple && song.country.normalizedAppleCountry() == null)
-                original.copy(country = record.storefront.normalizedAppleCountry()) else original
+                original.copy(country = app.prefs.storefront.normalizedAppleCountry()) else original
         }
         fun openFromRecord(target: CatalogHit) {
             val current = app.downloads.entries.value.firstOrNull { it.fileId == record.fileId && it.status == DownloadStatus.Ready }
