@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -337,6 +338,7 @@ internal fun TransportControls(
             description = stringResource(R.string.player_previous),
             enabled = state.hasPrevious,
             onClick = player::previous,
+            circularFeedbackSize = skipHeight,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = -skipOffset,
                 y = playTop + (TransportActionSize - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
@@ -352,6 +354,7 @@ internal fun TransportControls(
             description = if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause),
             enabled = playbackEnabled,
             onClick = player::togglePlay,
+            circularFeedbackSize = TransportActionSize,
             modifier = Modifier.align(Alignment.TopCenter).offset(y = playTop).size(TransportActionSize),
         ) {
             PlayerGlyph(playSymbol, null, TransportPrimary, Modifier.size(playSymbol.intrinsicSize))
@@ -360,6 +363,7 @@ internal fun TransportControls(
             description = stringResource(R.string.player_next),
             enabled = state.hasNext,
             onClick = player::next,
+            circularFeedbackSize = skipHeight,
             modifier = Modifier.align(Alignment.TopCenter).absoluteOffset(x = skipOffset,
                 y = playTop + (TransportActionSize - skipHeight) / 2f).size(skipWidth, skipHeight),
         ) {
@@ -435,22 +439,31 @@ internal fun TransportControls(
 
 
 @Composable
-private fun ControlTarget(
+internal fun ControlTarget(
     description: String,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
     enabled: Boolean = true,
+    circularFeedbackSize: Dp? = null,
     onClick: () -> Unit,
     glyph: @Composable () -> Unit,
 ) {
+    val interactions = if (circularFeedbackSize != null) remember { MutableInteractionSource() } else null
+    val indication = LocalIndication.current
     Box(
         modifier.semantics {
             role = Role.Button
             contentDescription = description
             this.selected = selected
-        }.clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        }.clickable(
+            enabled = enabled, role = Role.Button, onClick = onClick,
+            interactionSource = interactions, indication = if (interactions == null) indication else null,
+        ),
         contentAlignment = Alignment.Center,
     ) {
+        if (circularFeedbackSize != null && interactions != null) {
+            Box(Modifier.size(circularFeedbackSize).clip(CircleShape).indication(interactions, indication))
+        }
         glyph()
     }
 }

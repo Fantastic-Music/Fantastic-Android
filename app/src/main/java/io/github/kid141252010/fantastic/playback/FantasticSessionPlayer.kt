@@ -100,7 +100,7 @@ internal class FantasticSessionPlayer(
     private val appContext = context.applicationContext
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val store = PlaybackStore(context, prefs)
+    private val store = PlaybackStore(context, prefs, accounts)
     private var ordered = emptyList<QueuedSong>()
     private var traversal = emptyList<QueuedSong>()
     private val queueSection = QueueSectionWindow()
@@ -204,6 +204,7 @@ internal class FantasticSessionPlayer(
             } else if (native.playerError != null) {
                 cache.pinCurrent(null)
             }
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !native.isPlaying) checkpoint()
             publish()
         }
     }
@@ -332,10 +333,10 @@ internal class FantasticSessionPlayer(
         cacheRecovery = null
         audioRecovery = null
         clearNativeFormat(keepRequest = nativeRequest)
-        store.checkpoint(song.uid, 0L)
+        store.checkpoint(song.uid, 0L, queueSection)
     }
 
-    private fun checkpoint() { current?.let { store.checkpoint(it.uid, position()) } }
+    private fun checkpoint() { current?.let { store.checkpoint(it.uid, position(), queueSection) } }
     private fun persistQueue(positionOverride: Long? = null) {
         store.save(PlaybackSnapshot(
             songs = ordered,
@@ -592,7 +593,7 @@ internal class FantasticSessionPlayer(
     override fun handleStop(): ListenableFuture<*> {
         selectionError = null
         val at = position()
-        current?.let { store.checkpoint(it.uid, at) }
+        current?.let { store.checkpoint(it.uid, at, queueSection) }
         stoppedPositionMs = at
         stopped = true
         lastStart = null
@@ -790,7 +791,7 @@ internal class FantasticSessionPlayer(
             }
         }
         publishCurrentAudio()
-        store.checkpoint(target.uid, 0L)
+        store.checkpoint(target.uid, 0L, queueSection)
         return Futures.immediateVoidFuture()
     }
 
@@ -909,7 +910,7 @@ internal class FantasticSessionPlayer(
         checkpoint()
         switching = true
         try {
-            queueSection.onPlayingIndexChanged(indexOfCurrent(), index)
+            if (current != null) queueSection.onPlayingIndexChanged(indexOfCurrent(), index)
             current = song
             selectedStream = selected
             stopped = false
@@ -954,7 +955,7 @@ internal class FantasticSessionPlayer(
                 if (playing) native.prepare()
             }
         } finally { switching = false }
-        store.checkpoint(song.uid, at.coerceAtLeast(0L))
+        store.checkpoint(song.uid, at, queueSection)
     }
 
     /** A queue edit updates the upcoming run, not the current source or its buffer. */

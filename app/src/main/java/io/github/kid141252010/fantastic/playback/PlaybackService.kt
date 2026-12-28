@@ -229,6 +229,8 @@ class PlaybackService : MediaSessionService() {
             if (isLocal(controller)) return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(SessionCommands.Builder().add(SELECT_QUALITY).build())
                 .build()
+            // A restored timeline can contain private library and recommendation entries.
+            if (!controller.isTrusted) return MediaSession.ConnectionResult.reject()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailablePlayerCommands(REMOTE_COMMANDS)
                 .setAvailableSessionCommands(SessionCommands.EMPTY)

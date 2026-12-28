@@ -6,7 +6,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -83,17 +82,23 @@ internal fun MiniPlayer(
                     }
                 }
             }
-            Box(Modifier.size(32.dp).clickable(enabled = enabled, role = Role.Button, onClick = player::togglePlay),
-                contentAlignment = Alignment.Center) {
-                val paused = !state.playWhenReady || state.ended || state.error != null
-                val symbol = if (paused) PlayerSymbol.MiniPlay else PlayerSymbol.MiniPause
-                PlayerGlyph(symbol, if (paused) stringResource(R.string.player_play) else stringResource(R.string.player_pause), primary, Modifier.size(symbol.intrinsicSize))
+            val paused = !state.playWhenReady || state.ended || state.error != null
+            val symbol = if (paused) PlayerSymbol.MiniPlay else PlayerSymbol.MiniPause
+            ControlTarget(
+                description = stringResource(if (paused) R.string.player_play else R.string.player_pause),
+                modifier = Modifier.size(32.dp), circularFeedbackSize = 32.dp, enabled = enabled,
+                onClick = player::togglePlay,
+            ) {
+                PlayerGlyph(symbol, null, primary, Modifier.size(symbol.intrinsicSize))
             }
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(32.dp).clickable(enabled = enabled && state.hasNext, role = Role.Button, onClick = player::next)
-                .padding(1.dp), contentAlignment = Alignment.Center) {
-                PlayerGlyph(PlayerSymbol.MiniNext, stringResource(R.string.player_next), if (state.hasNext) primary else secondary,
-                    Modifier.size(PlayerSymbol.MiniNext.intrinsicSize))
+            ControlTarget(
+                description = stringResource(R.string.player_next),
+                modifier = Modifier.size(32.dp), circularFeedbackSize = 32.dp, enabled = enabled && state.hasNext,
+                onClick = player::next,
+            ) {
+                PlayerGlyph(PlayerSymbol.MiniNext, null, if (state.hasNext) primary else secondary,
+                    Modifier.padding(1.dp).size(PlayerSymbol.MiniNext.intrinsicSize))
             }
         }
     }
