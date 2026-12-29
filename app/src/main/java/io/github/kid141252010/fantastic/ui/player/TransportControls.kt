@@ -226,7 +226,8 @@ internal fun TransportControls(
     val progress = if (!canSeek) 0f else if (dragging) dragFraction else (position.toDouble() / duration).toFloat().coerceIn(0f, 1f)
     val externalRouteDescription = rememberPlatformRouteName()?.takeIf { it.isNotBlank() }
     val source = state.currentTrack?.source
-    val presentation = qualityPresentation(source, state.qualityLabel, state.audioDetails)
+    val presentation = if (state.currentTrack?.neteaseProgramId == null)
+        qualityPresentation(source, state.qualityLabel, state.audioDetails) else null
     val atmos = presentation?.dolbyAtmos == true
     val badgeText = presentation?.badgeLabel?.takeIf { it.isNotEmpty() }
     val badgeInteraction = remember { MutableInteractionSource() }

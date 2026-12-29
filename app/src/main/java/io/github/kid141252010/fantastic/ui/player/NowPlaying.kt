@@ -144,7 +144,8 @@ internal fun NowPlayingContent(
     }
     SideEffect { onArtworkUnobscuredChange(panel == null) }
     val libraryState by app.libraryDisplay.snapshot.collectAsStateWithLifecycle()
-    val hit = remember(rawTrack) { rawTrack?.let(SearchCatalog::trackHit) }
+    val programId = rawTrack?.neteaseProgramId
+    val hit = remember(rawTrack) { rawTrack?.takeIf { it.neteaseProgramId == null }?.let(SearchCatalog::trackHit) }
     var resolvedRelations by remember(identity) { mutableStateOf<SongRelations?>(null) }
     var relationError by remember(identity) { mutableStateOf<String?>(null) }
     var relationAttempt by remember(identity) { mutableStateOf(0) }
@@ -157,7 +158,7 @@ internal fun NowPlayingContent(
             artistArtwork[entity]?.let { entity.copy(artwork = it) } ?: entity
         }
     }
-    val validSong = rawTrack?.let { it.id.isNotBlank() && it.id != "0" && validCatalogId(it.source, "song", it.id) } == true
+    val validSong = hit?.let { it.id.isNotBlank() && it.id != "0" && validCatalogId(it.source, "song", it.id) } == true
     val relationSurfaceActive = commitAllowed()
     LaunchedEffect(relationSurfaceActive) {
         if (!relationSurfaceActive && panel == PlayerPanel.Entities) changePanel(null)
@@ -210,11 +211,14 @@ internal fun NowPlayingContent(
         it.key.source == song.source && it.key.kind == song.kind && it.key.id == song.id
     } }
     val favorite = libraryEntry?.isFavorite == true
-    val openTrackActions: (() -> Unit)? = hit?.let { song -> { changePanel(PlayerPanel.Track) } }
+    val openTrackActions: (() -> Unit)? = hit?.let { { changePanel(PlayerPanel.Track) } }
     val openEntities: () -> Unit = {
         if (identityCurrent()) {
             if (entities.size == 1) commit(entities.single()) else changePanel(PlayerPanel.Entities)
         }
+    }
+    val openHeaderEntity = if (programId == null) openEntities else rawTrack?.neteaseRadioId?.let { radioId ->
+        { commit(CatalogHit(Source.Netease, "podcast", radioId, rawTrack.album)) }
     }
     val lyricsStatus by lyrics.status.collectAsStateWithLifecycle()
     val lyricsError by lyrics.error.collectAsStateWithLifecycle()
@@ -229,7 +233,6 @@ internal fun NowPlayingContent(
             MediaRouter2.getInstance(context).showSystemOutputSwitcher()
         if (!shown) context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
     }
-    val showTrackMenu = { changePanel(PlayerPanel.Track) }
 
 
     Box(Modifier.fillMaxSize().nestedScroll(sheetNestedScroll)) {
@@ -254,6 +257,10 @@ internal fun NowPlayingContent(
                 val page: @Composable (PlayerPane) -> Unit = { target ->
                     val activePane = target == pane
                     val interactive = fullVisible && activePane && panel == null
+                    val showTrackMenu = {
+                        if (programId == null) changePanel(PlayerPanel.Track)
+                        else if (interactive) commit(CatalogHit(Source.Netease, "episode", programId, rawTrack.title))
+                    }
                     val topInset = if (landscape) 0.dp else if (target == PlayerPane.Queue) 32.5.dp else 32.dp
                     BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset)
                         .then(if (!activePane) Modifier.clearAndSetSemantics {} else Modifier)) {
@@ -297,7 +304,7 @@ internal fun NowPlayingContent(
                                 favorite = favorite,
                                 onFavorite = openTrackActions,
                                 onMore = showTrackMenu,
-                                onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
+                                onOpenEntities = openHeaderEntity.takeIf { interactive && rawTrack != null },
                                 modifier = sheetDragModifier,
                                 contentFade = contentFade,
                             )
@@ -330,7 +337,7 @@ internal fun NowPlayingContent(
                                 favorite = favorite,
                                 onFavorite = openTrackActions,
                                 onMore = showTrackMenu,
-                                onOpenEntities = openEntities.takeIf { interactive && rawTrack != null },
+                                onOpenEntities = openHeaderEntity.takeIf { interactive && rawTrack != null },
                                 controls = controls,
                                 contentFade = contentFade,
                             )

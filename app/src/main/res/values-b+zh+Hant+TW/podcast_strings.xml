@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="catalog_kind_podcast">Podcast</string>
+    <string name="catalog_kind_episode">Podcast 單集</string>
+    <string name="catalog_section_episodes">單集</string>
+    <string name="catalog_podcast_channel">所屬 Podcast</string>
+    <string name="catalog_podcast_episode_count">單集數</string>
+</resources>

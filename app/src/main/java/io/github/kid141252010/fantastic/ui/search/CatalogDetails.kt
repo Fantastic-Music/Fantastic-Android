@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -127,6 +128,8 @@ import io.github.kid141252010.fantastic.data.NeteaseQuality
 import io.github.kid141252010.fantastic.data.NeteaseSong
 import io.github.kid141252010.fantastic.data.NeteaseSongInfo
 import io.github.kid141252010.fantastic.data.NeteaseSongPage
+import io.github.kid141252010.fantastic.data.NeteasePodcast
+import io.github.kid141252010.fantastic.data.NeteasePodcastEpisode
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqSong
 import io.github.kid141252010.fantastic.data.Source
@@ -405,6 +408,7 @@ private fun DetailBody(
     onQualityOpen: (Track) -> Unit,
     navigate: (DetailTarget) -> Unit,
 ) {
+    val podcastPage = target.source == Source.Netease && target.kind in setOf("podcast", "episode")
     val downloadSelection by app.downloads.selection.collectAsStateWithLifecycle()
     val sourceDownloadAllowed = remember(downloadSelection, target.source) { app.downloads.canDownload(target.source) }
     val repository = remember(app, target, detailState) {
@@ -453,7 +457,7 @@ private fun DetailBody(
     }
     val loaded = page
     DisposableEffect(target, loaded, onMoreActionChange) {
-        onMoreActionChange(loaded?.takeUnless { it.artistProfilePending }?.let { model -> {
+        onMoreActionChange(loaded?.takeUnless { it.artistProfilePending || podcastPage }?.let { model -> {
             moreSection = null
             moreIndex = -1
             moreEntry = DetailEntry(target, model.title, model.subtitle, model.artwork, model.song, contentRating = model.contentRating)
@@ -468,7 +472,7 @@ private fun DetailBody(
         }
         return
     }
-    val collectionPage = target.kind == "album" || target.kind == "playlist"
+    val collectionPage = target.kind in setOf("album", "playlist", "podcast")
     val entityTracksKey = if (target.source == Source.Apple) "relationship:tracks" else "tracks"
     val entityTracksSection = remember(loaded, collectionPage, entityTracksKey) {
         loaded.sections.firstOrNull { collectionPage && it.key == entityTracksKey }
@@ -633,11 +637,11 @@ private fun DetailBody(
             if (!sourceIdentityCurrent()) return
             page = page?.let { current -> current.copy(sections = current.sections.map { latest ->
                 if (latest.key != section.key || latest.next != cursor) latest else {
-                    val entries = if (latest.key == entityTracksKey) latest.entries + addition.entries else {
+                    val entries = if (latest.key == entityTracksKey && !podcastPage) latest.entries + addition.entries else {
                         val seen = latest.entries.mapTo(HashSet()) { it.target }
                         latest.entries + addition.entries.filter { seen.add(it.target) }
                     }
-                    if (target.source != Source.Apple && latest.key != entityTracksKey && addition.next != null &&
+                    if (target.source != Source.Apple && (latest.key != entityTracksKey || podcastPage) && addition.next != null &&
                         addition.entries.isNotEmpty() && entries.size == latest.entries.size) {
                         throw DetailUnavailable(AppText.get(R.string.catalog_page_no_progress))
                     }
@@ -703,7 +707,7 @@ private fun DetailBody(
                     ?.takeUnless { artistPage || loaded.song != null }?.let { section ->
                     { playCollection(section, firstPlayable, true) }
                 }
-                val downloadAllowed = sourceDownloadAllowed
+                val downloadAllowed = sourceDownloadAllowed && !podcastPage
                 val onDownload: (() -> Unit)? = when {
                     interactive && downloadAllowed && collectionHeader && canDownloadCollection && !collectionActionReady -> ({
                          entityTracksSection?.let { section -> loadCollection(section) { app.downloads.enqueue(it) } }
@@ -816,14 +820,14 @@ private fun DetailBody(
                 item("artist-identity-trailing") { Spacer(Modifier.height(if (artistWide) 20.dp else 12.dp)) }
             }
         }
-        if (target.source == Source.Netease && loaded.song != null) {
+        if (target.source == Source.Netease && loaded.song != null && !podcastPage) {
             item("qualities") {
                 FilledTonalButton(enabled = interactive, onClick = { onQualityOpen(loaded.song) }, modifier = Modifier.padding(horizontal = Dimens.Page)) {
                     Text(stringResource(R.string.catalog_quality_download))
                 }
             }
         }
-        if (!showSectionPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist") &&
+        if (!showSectionPage && playable.isEmpty() && loaded.song == null && target.kind in setOf("album", "artist", "playlist", "podcast") &&
             loaded.sections.none { it.next != null || it.truncated || it.key in sectionErrors }) {
             item("no-songs") { Text(stringResource(R.string.catalog_no_playable_tracks),
                 Modifier.padding(Dimens.Page), color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -910,7 +914,7 @@ private fun DetailBody(
                             style = rowStyle,
                             artworkUrl = entry.artwork ?: track.artwork(120),
                             trackNumber = number,
-                            favorite = LibraryKey(track.source, "song", track.id) in favoriteKeys,
+                            favorite = !podcastPage && LibraryKey(track.source, "song", track.id) in favoriteKeys,
                             playing = player.mediaId == track.mediaId,
                             modifier = rowModifier,
                             showDivider = false,
@@ -919,14 +923,20 @@ private fun DetailBody(
                             onQueueSwipe = { insertion -> if (interactive) app.player.insertQueueItems(listOf(track), insertion) },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    DownloadStatusMark(collectionDownloads.status(track))
-                                    AmSongMoreButton(onClick = {
-                                        if (interactive) {
-                                            moreEntry = entry
-                                            moreSection = section
-                                            moreIndex = index
+                                    if (podcastPage) {
+                                        IconButton(enabled = interactive, onClick = { navigate(entry.target) }) {
+                                            Icon(Icons.Rounded.Info, stringResource(R.string.catalog_kind_episode))
                                         }
-                                    }, enabled = interactive)
+                                    } else {
+                                        DownloadStatusMark(collectionDownloads.status(track))
+                                        AmSongMoreButton(onClick = {
+                                            if (interactive) {
+                                                moreEntry = entry
+                                                moreSection = section
+                                                moreIndex = index
+                                            }
+                                        }, enabled = interactive)
+                                    }
                                 }
                             },
                         )
@@ -1429,6 +1439,7 @@ private class DetailRepository(private val app: FantasticApp, private val target
     private var resourceCountry: String? = storefront.normalizedAppleCountry()
     private var parentAlbum: AppleCatalogResource? = null
     private var adapterAlbum: NeteaseAlbum? = null
+    private var adapterPodcast: NeteasePodcast? = null
     private var albumRevision = 0L
     private var playlistCursor: NeteaseApi.PlaylistCursor? = null
     private val adapterRoutes = mutableMapOf<String, CatalogRoute>()
@@ -1501,6 +1512,10 @@ private class DetailRepository(private val app: FantasticApp, private val target
                     adapterContinuation(cursor.copy(total = total), songEntries(result.songs), result.songs.size,
                         result.more && total == null)
                 }
+                "podcast" -> {
+                    val result = app.netease.podcastEpisodes(target.id, cursor.limit, cursor.offset, adapterPodcast)
+                    adapterContinuation(cursor, result.episodes.map(::episodeEntry), result.episodes.size, result.more)
+                }
                 else -> throw DetailUnavailable(AppText.get(R.string.catalog_no_pagination))
             }
         }
@@ -1524,6 +1539,12 @@ private class DetailRepository(private val app: FantasticApp, private val target
         while (cursor != null) {
             val addition = more(cursor)
             if (addition.truncated) throw DetailUnavailable(addition.notice ?: AppText.get(R.string.catalog_incomplete_tracks))
+            if (target.kind == "podcast") {
+                val seen = entries.mapTo(HashSet()) { it.target }
+                if (addition.entries.any { !seen.add(it.target) }) {
+                    throw DetailUnavailable(AppText.get(R.string.catalog_page_no_progress))
+                }
+            }
             entries += addition.entries
             cursor = addition.next
         }
@@ -1708,10 +1729,39 @@ private class DetailRepository(private val app: FantasticApp, private val target
                         DetailCursor.Adapter("playlist", result.songs.size, 100, total = total) else null)),
                 notice = if (playlist == null) AppText.get(R.string.catalog_playlist_missing) else null)
         }
+        "podcast" -> {
+            if (target.source != Source.Netease) throw DetailUnavailable(AppText.get(R.string.catalog_unsupported_kind))
+            val podcast = app.netease.podcast(target.id)
+            adapterPodcast = podcast
+            val result = app.netease.podcastEpisodes(target.id, podcast = podcast)
+            DetailPage(podcast.name, podcast.creator, artwork(podcast.cover), podcast.description,
+                buildList {
+                    add(AppText.get(R.string.catalog_podcast_episode_count) to podcast.programCount.toString())
+                    if (podcast.category.isNotBlank()) add(AppText.get(R.string.catalog_fact_genre) to podcast.category)
+                }, sections = listOf(DetailSection("tracks", AppText.get(R.string.catalog_section_episodes),
+                    result.episodes.map(::episodeEntry),
+                    if (result.more) DetailCursor.Adapter("podcast", result.episodes.size, 100) else null)))
+        }
+        "episode" -> {
+            if (target.source != Source.Netease) throw DetailUnavailable(AppText.get(R.string.catalog_unsupported_kind))
+            val episode = app.netease.podcastEpisode(target.id)
+            DetailPage(episode.name, episode.creator, artwork(episode.cover), episode.description,
+                buildList {
+                    if (episode.durationMs > 0) add(AppText.get(R.string.catalog_fact_duration) to formatTime(episode.durationMs))
+                    detailDate(episode.createTime)?.let { add(AppText.get(R.string.catalog_fact_release_date) to it) }
+                }, song = episode.toTrack(), sections = listOfNotNull(episode.podcast?.let { podcast ->
+                    DetailSection("podcast", AppText.get(R.string.catalog_podcast_channel), listOf(
+                        DetailEntry(DetailTarget(Source.Netease, "podcast", podcast.id), podcast.name, podcast.creator, artwork(podcast.cover))))
+                }), notice = if (episode.mainSong == null) AppText.get(R.string.catalog_unavailable) else null)
+        }
         "music-video" -> if (target.source == Source.QQ) qqVideo() else
             throw DetailUnavailable(AppText.get(R.string.catalog_netease_video_unavailable))
         else -> throw DetailUnavailable(AppText.get(R.string.catalog_unsupported_kind))
     }
+
+    private fun episodeEntry(episode: NeteasePodcastEpisode) = DetailEntry(
+        DetailTarget(Source.Netease, "episode", episode.id), episode.name, episode.creator,
+        artwork(episode.cover), episode.toTrack(), episode.durationMs, detailDate(episode.createTime))
 
     private fun songEntries(songs: List<NeteaseSong>): List<DetailEntry> = songs.map { song ->
         if (!validCatalogId(target.source, "song", song.id) || song.id == "0" || song.name.isBlank()) {
@@ -1801,6 +1851,8 @@ private fun normalizedKind(kind: String): String = when (val value = kind.lowerc
     "albums", "album" -> "album"
     "artists", "artist" -> "artist"
     "playlists", "playlist" -> "playlist"
+    "podcasts", "podcast" -> "podcast"
+    "episodes", "episode" -> "episode"
     "music-videos", "music-video", "mv", "mvs" -> "music-video"
     else -> value
 }
@@ -1808,7 +1860,10 @@ private fun isSupportedKind(kind: String) = normalizedKind(kind) in setOf("song"
 private fun kindLabel(kind: String): String = when (normalizedKind(kind)) {
     "song" -> AppText.get(R.string.catalog_kind_song); "album" -> AppText.get(R.string.catalog_kind_album)
     "artist" -> AppText.get(R.string.catalog_kind_artist); "playlist" -> AppText.get(R.string.catalog_kind_playlist)
-    "music-video" -> AppText.get(R.string.catalog_kind_video); else -> AppText.get(R.string.catalog_kind_details)
+    "music-video" -> AppText.get(R.string.catalog_kind_video)
+    "podcast" -> AppText.get(R.string.catalog_kind_podcast)
+    "episode" -> AppText.get(R.string.catalog_kind_episode)
+    else -> AppText.get(R.string.catalog_kind_details)
 }
 private fun sectionLabel(key: String): String = when (key) {
     "tracks" -> AppText.get(R.string.catalog_section_tracks); "top-songs" -> AppText.get(R.string.catalog_section_top_songs)

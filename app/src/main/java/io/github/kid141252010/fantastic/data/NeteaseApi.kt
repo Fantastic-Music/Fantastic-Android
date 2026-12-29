@@ -198,6 +198,99 @@ class NeteaseApi internal constructor(
         return result["data"] as? JsonObject ?: result
     }
 
+    suspend fun searchPodcasts(query: String, limit: Int = 30, offset: Int = 0): NeteasePodcastSearchPage {
+        val context = catalogContext()
+        val (pageLimit, pageOffset) = page(limit, offset)
+        val root = withContext(Dispatchers.IO) {
+            directRead(context, "/api/search/voicelist/get", buildJsonObject {
+                put("keyword", query)
+                put("limit", pageLimit)
+                put("offset", pageOffset)
+                put("scene", "normal")
+                put("filterCode", -1)
+            })
+        }
+        val more = (root["hasMore"] as? JsonPrimitive)?.booleanOrNull
+            ?: throw IOException(BackendText.neteaseResponseInvalid)
+        val rows = when (val value = root["resources"]) {
+            null, kotlinx.serialization.json.JsonNull -> if (!more) emptyList() else throw IOException(BackendText.neteaseResponseInvalid)
+            is JsonArray -> value
+            else -> throw IOException(BackendText.neteaseResponseInvalid)
+        }
+        val podcasts = rows.mapNotNull { value ->
+            val row = value as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)
+            if (row.text("showType") == "PODCAST_RECOMMEND_SPLIT") null
+            else (row["baseInfo"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid)).catalogPodcast()
+        }
+        if (more && rows.isEmpty()) throw IOException(BackendText.neteaseResponseInvalid)
+        return NeteasePodcastSearchPage(podcasts, (pageOffset + rows.size).takeIf { more && it <= 10_000 })
+    }
+
+    suspend fun podcast(id: String): NeteasePodcast {
+        val checkedId = validId(id)
+        val context = catalogContext()
+        return withContext(Dispatchers.IO) {
+            directRead(context, "/api/djradio/v3/get", buildJsonObject { put("id", checkedId) }).catalogPodcast()
+        }.also { if (it.id != checkedId) throw IOException(BackendText.neteaseResponseInvalid) }
+    }
+
+    suspend fun podcastEpisodes(id: String, limit: Int = 100, offset: Int = 0,
+        podcast: NeteasePodcast? = null): NeteasePodcastEpisodePage {
+        val checkedId = validId(id)
+        require(podcast == null || podcast.id == checkedId)
+        val context = catalogContext()
+        val (pageLimit, pageOffset) = page(limit, offset)
+        val root = withContext(Dispatchers.IO) {
+            directRead(context, "/api/v1/dj/program/byradio", buildJsonObject {
+                put("radioId", checkedId)
+                put("limit", pageLimit)
+                put("offset", pageOffset)
+                put("asc", false)
+                put("updateOrder", true)
+            })
+        }
+        val more = (root["more"] as? JsonPrimitive)?.booleanOrNull
+            ?: throw IOException(BackendText.neteaseResponseInvalid)
+        val episodes = catalogRows(root, "programs").map { it.catalogPodcastEpisode(podcast) }
+        if (more && episodes.isEmpty() || episodes.any { it.podcast != null && it.podcast.id != checkedId }) {
+            throw IOException(BackendText.neteaseResponseInvalid)
+        }
+        return NeteasePodcastEpisodePage(episodes, more)
+    }
+
+    suspend fun podcastEpisode(id: String): NeteasePodcastEpisode {
+        val checkedId = validId(id)
+        val context = catalogContext()
+        val root = withContext(Dispatchers.IO) {
+            directRead(context, "/api/dj/program/detail", buildJsonObject { put("id", checkedId) })
+        }
+        return (root["program"] as? JsonObject ?: throw IOException(BackendText.neteaseResponseInvalid))
+            .catalogPodcastEpisode().also { if (it.id != checkedId) throw IOException(BackendText.neteaseResponseInvalid) }
+    }
+
+    private fun JsonObject.catalogPodcast(): NeteasePodcast {
+        val id = text("id")
+        val name = text("name")
+        if (!validCatalogId(Source.Netease, "podcast", id) || name.isBlank()) throw IOException(BackendText.neteaseResponseInvalid)
+        return NeteasePodcast(id, name, artwork("picUrl"), text("desc"),
+            (this["dj"] as? JsonObject)?.text("nickname").orEmpty().ifBlank { text("creatorName") },
+            number("programCount"), text("category"))
+    }
+
+    private fun JsonObject.catalogPodcastEpisode(parent: NeteasePodcast? = null): NeteasePodcastEpisode {
+        val id = text("id")
+        val name = text("name")
+        if (!validCatalogId(Source.Netease, "episode", id) || name.isBlank()) throw IOException(BackendText.neteaseResponseInvalid)
+        val radio = (this["radio"] as? JsonObject)?.catalogPodcast() ?: parent
+        val song = (this["mainSong"] as? JsonObject)?.let { row ->
+            if (!validCatalogId(Source.Netease, "song", row.text("id"))) throw IOException(BackendText.neteaseResponseInvalid)
+            row.catalogSong()
+        }
+        return NeteasePodcastEpisode(id, name, text("description"), artwork("coverUrl"),
+            (this["dj"] as? JsonObject)?.text("nickname").orEmpty().ifBlank { radio?.creator.orEmpty() },
+            number("duration"), number("createTime"), positiveIndex("serialNum"), radio, song)
+    }
+
     suspend fun suggest(query: String): NeteaseSuggestions {
         val context = catalogContext()
         return catalogFallback(context, "/ncm/suggest?q=${enc(query)}", direct = {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="catalog_kind_podcast">Podcasts</string>
+    <string name="catalog_kind_episode">Podcast Episode</string>
+    <string name="catalog_section_episodes">Episodes</string>
+    <string name="catalog_podcast_channel">Podcast</string>
+    <string name="catalog_podcast_episode_count">Episodes</string>
+</resources>

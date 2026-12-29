@@ -17,12 +17,13 @@ import java.io.IOException
 
 /** A search cursor belongs to one source, kind, query and storefront; it never stores a CDN play URL. */
 class SearchCatalog(private val apple: AppleCatalogApi, private val netease: NeteaseApi, private val qq: QqApi) {
-    enum class Kind(val id: String, @StringRes val titleRes: Int, val appleType: AppleCatalogApi.Entity) {
+    enum class Kind(val id: String, @StringRes val titleRes: Int, val appleType: AppleCatalogApi.Entity?) {
         Song("song", R.string.catalog_kind_song, AppleCatalogApi.Entity.Song),
         Artist("artist", R.string.catalog_kind_artist, AppleCatalogApi.Entity.Artist),
         Album("album", R.string.catalog_kind_album, AppleCatalogApi.Entity.Album),
         Playlist("playlist", R.string.catalog_kind_playlist, AppleCatalogApi.Entity.Playlist),
-        Video("music-video", R.string.catalog_kind_video, AppleCatalogApi.Entity.MusicVideo);
+        Video("music-video", R.string.catalog_kind_video, AppleCatalogApi.Entity.MusicVideo),
+        Podcast("podcast", R.string.catalog_kind_podcast, null);
 
         val title: String get() = AppText.get(titleRes)
     }
@@ -54,7 +55,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         val term = query.trim()
         require(term.isNotEmpty())
         require(source != Source.Apple)
-        val kinds = Kind.entries.filter { source != Source.Netease || it != Kind.Video }
+        val kinds = Kind.entries.filter { supports(source, it) }
         val outcomes = mutableListOf<GroupOutcome>()
         coroutineScope {
             val results = Channel<GroupOutcome>(kinds.size)
@@ -101,6 +102,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
     private suspend fun loadSource(cursor: Cursor): Page {
         require(cursor.query.isNotEmpty() && cursor.offset >= 0)
         val source = cursor.source
+        require(supports(source, cursor.kind))
         val kind = cursor.kind
         val limit = when {
             source == Source.Apple -> AppleCatalogApi.SEARCH_LIMIT
@@ -110,7 +112,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         if (source == Source.Apple) {
             val response = when {
                 kind == null -> apple.searchTop(cursor.query, cursor.offset, limit, cursor.storefront, cursor.next)
-                cursor.next == null -> apple.search(cursor.query, listOf(kind.appleType), limit, storefront = cursor.storefront)
+                cursor.next == null -> apple.search(cursor.query, listOf(requireNotNull(kind.appleType)), limit, storefront = cursor.storefront)
                 else -> apple.searchPage(cursor.next, cursor.storefront)
             }
             val page = if (kind == null) response.groups.firstOrNull { it.key == "top" }?.page
@@ -130,6 +132,11 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
         requireNotNull(kind)
         require(cursor.offset <= 10_000)
         if (source == Source.Netease) {
+            if (kind == Kind.Podcast) {
+                val page = netease.searchPodcasts(cursor.query, limit, cursor.offset)
+                return Page(page.podcasts.map { CatalogHit(source, kind.id, it.id, it.name, it.creator, it.cover) },
+                    page.nextOffset?.let { cursor.copy(offset = it) })
+            }
             require(kind != Kind.Video) { AppText.get(R.string.catalog_netease_video_unavailable) }
             val page = netease.search(cursor.query, NeteaseSearchKind.entries.first { it.wireValue == kind.id }, limit, cursor.offset, route = cursor.route)
             val items = when (kind) {
@@ -137,7 +144,7 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
                 Kind.Artist -> page.artists.map { CatalogHit(source, kind.id, it.mid, it.name, artwork = it.avatar) }
                 Kind.Album -> page.albums.map { CatalogHit(source, kind.id, it.mid, appendCatalogSubtitle(it.name, it.subtitle), it.artists.joinToString(" / ") { a -> a.name }, it.cover) }
                 Kind.Playlist -> page.playlists.map { CatalogHit(source, kind.id, it.id, it.name, it.creator, it.cover) }
-                Kind.Video -> emptyList()
+                Kind.Video, Kind.Podcast -> emptyList()
             }
             val offset = cursor.offset + items.size
             return Page(items, if (items.isNotEmpty() && offset < page.total && offset <= 10_000) cursor.copy(offset = offset) else null)
@@ -222,6 +229,11 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
     private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
     companion object {
+        fun supports(source: Source, kind: Kind?): Boolean = when (kind) {
+            Kind.Podcast -> source == Source.Netease
+            Kind.Video -> source != Source.Netease
+            else -> true
+        }
         fun trackHit(track: Track) = CatalogHit(track.source, "song", track.id, track.title, track.artist, track.artwork(500), track,
             detailOnly = false, country = if (track.source == Source.Apple) track.country.normalizedAppleCountry() else null)
         fun appleHit(resource: AppleCatalogResource, fallbackCountry: String?): CatalogHit {

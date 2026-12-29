@@ -140,7 +140,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val mode = when {
             path == "/api/search/hot" || path == "/api/search/suggest/web" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
             path == "/api/v3/song/detail" || path == "/api/v6/playlist/detail" ||
-                path == "/api/artist/head/info/get" || path == "/api/v1/artist/songs" -> Mode.Eapi
+                path == "/api/artist/head/info/get" || path == "/api/v1/artist/songs" ||
+                path == "/api/search/voicelist/get" || path == "/api/djradio/v3/get" ||
+                path == "/api/v1/dj/program/byradio" || path == "/api/dj/program/detail" -> Mode.Eapi
             else -> throw IllegalArgumentException(BackendText.neteaseIdInvalid)
         }
         fun checkAccount() {

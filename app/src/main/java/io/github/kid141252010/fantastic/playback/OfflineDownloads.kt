@@ -138,7 +138,7 @@ internal class OfflineDownloads(private val context: Context, private val prefs:
         it.accountKey != null || SourceStatus.normalizeBaseUrl(it.server.baseUrl) != null
     }
 
-    fun canDownload(track: Track): Boolean = track.source.validSongId(track.id) &&
+    fun canDownload(track: Track): Boolean = track.neteaseProgramId == null && track.source.validSongId(track.id) &&
         (track.source != Source.Apple || selectionNow().keyFor(track) != null)
 
     fun preferred(entries: List<OfflineDownload>, track: Track): OfflineDownload? {

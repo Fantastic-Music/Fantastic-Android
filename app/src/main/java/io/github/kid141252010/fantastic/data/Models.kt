@@ -35,7 +35,7 @@ enum class ContentRating {
 internal fun JsonObject.positiveIndex(key: String): Int =
     (this[key] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 } ?: 0
 
-/** 界面统一使用的歌曲。 */
+/** 队列中的歌曲或节目；节目的 id 仍是解析音频地址所用的主音轨 ID。 */
 @Serializable
 data class Track(
     val id: String,
@@ -61,6 +61,8 @@ data class Track(
     val albumCountry: String? = null,
     val contentRating: ContentRating? = null,
     val albumContentRating: ContentRating? = null,
+    val neteaseProgramId: String? = null,
+    val neteaseRadioId: String? = null,
 ) {
     fun artwork(size: Int, preferAlpha: Boolean = false): String? {
         // QQ 封面只有固定几档尺寸，其他尺寸（如 600、120）返回 404；取不小于所需的最小一档

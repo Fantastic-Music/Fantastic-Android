@@ -108,6 +108,7 @@ private val searchTabs = listOf(
     SearchTab(null, R.string.catalog_kind_all), SearchTab(SearchCatalog.Kind.Artist, R.string.catalog_kind_artist),
     SearchTab(SearchCatalog.Kind.Album, R.string.catalog_kind_album), SearchTab(SearchCatalog.Kind.Song, R.string.catalog_kind_song),
     SearchTab(SearchCatalog.Kind.Playlist, R.string.catalog_kind_playlist), SearchTab(SearchCatalog.Kind.Video, R.string.catalog_kind_video),
+    SearchTab(SearchCatalog.Kind.Podcast, R.string.catalog_kind_podcast),
 )
 private data class SearchSource(val source: Source, @StringRes val labelRes: Int)
 private val sources = listOf(
@@ -415,7 +416,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 SegmentedButton(
                     selected = !librarySelected && source == option.source,
                     onClick = {
-                        if (option.source == Source.Netease && kind == SearchCatalog.Kind.Video) kind = null
+                        if (!SearchCatalog.supports(option.source, kind)) kind = null
                         librarySelected = false
                         source = option.source
                     },
@@ -426,7 +427,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
             SegmentedButton(
                 selected = librarySelected,
                 onClick = {
-                    if (kind in setOf(SearchCatalog.Kind.Playlist, SearchCatalog.Kind.Video)) kind = null
+                    if (kind !in setOf(null, SearchCatalog.Kind.Artist, SearchCatalog.Kind.Album, SearchCatalog.Kind.Song)) kind = null
                     librarySelected = true
                 },
                 shape = SegmentedButtonDefaults.itemShape(sources.size, sources.size + 1),
@@ -435,7 +436,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         }
         if (term.isNotEmpty()) {
             val tabs = remember(source, librarySelected) {
-                searchTabs.filter { (librarySelected || source != Source.Netease || it.kind != SearchCatalog.Kind.Video) &&
+                searchTabs.filter { SearchCatalog.supports(source, it.kind) &&
                     (!librarySelected || it.kind in setOf(null, SearchCatalog.Kind.Artist, SearchCatalog.Kind.Album, SearchCatalog.Kind.Song)) }
             }
             val selected = tabs.indexOfFirst { it.kind == kind }.coerceAtLeast(0)
@@ -738,6 +739,8 @@ private fun searchKindLabelRes(kind: String): Int = when (kind.lowercase()) {
     "artist", "artists" -> R.string.catalog_kind_artist
     "playlist", "playlists" -> R.string.catalog_kind_playlist
     "music-video", "music-videos", "mv" -> R.string.catalog_kind_video
+    "podcast" -> R.string.catalog_kind_podcast
+    "episode" -> R.string.catalog_kind_episode
     else -> R.string.catalog_kind_details
 }
 

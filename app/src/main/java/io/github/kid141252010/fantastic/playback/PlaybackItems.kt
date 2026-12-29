@@ -35,8 +35,11 @@ internal const val KEY_ARTIST_COUNTRY = "fantastic.artistCountry"
 internal const val KEY_ALBUM_COUNTRY = "fantastic.albumCountry"
 internal const val KEY_PROVIDER_ACCOUNT_ID = "fantastic.providerAccountId"
 internal const val KEY_OFFLINE_DOWNLOAD_FILE_ID = "fantastic.offlineDownloadFileId"
+private const val KEY_NETEASE_RADIO_ID = "fantastic.neteaseRadioId"
+private const val NETEASE_PROGRAM_PREFIX = "ncm:program:"
 
-internal val Track.mediaId get() = "${source.mediaPrefix}:$id"
+internal val Track.mediaId get() = if (source == Source.Netease && neteaseProgramId != null)
+    "$NETEASE_PROGRAM_PREFIX$neteaseProgramId" else "${source.mediaPrefix}:$id"
 
 internal fun Track.toQueueItem(
     quality: String? = null,
@@ -66,6 +69,7 @@ internal fun Track.toQueueItem(
         if (source == Source.Apple && albumId != "0" && validCatalogId(source, "album", albumId))
             albumCountry.normalizedAppleCountry()?.let { putString(KEY_ALBUM_COUNTRY, it) }
         providerAccountId?.takeIf { source != Source.Apple && it.isNotBlank() }?.let { putString(KEY_PROVIDER_ACCOUNT_ID, it) }
+        neteaseRadioId?.let { putString(KEY_NETEASE_RADIO_ID, it) }
         if (quality != null) putString(KEY_QUALITY, quality)
         if (shuffleStart != null) putBoolean(KEY_SHUFFLE_START, shuffleStart)
         if (occurrence != null) putInt(KEY_OCCURRENCE, occurrence)
@@ -76,7 +80,10 @@ internal fun Track.toQueueItem(
 internal fun MediaItem.toTrack(): Track? {
     val extras = mediaMetadata.extras
     val source = Source.entries.firstOrNull { mediaId.startsWith("${it.mediaPrefix}:") } ?: return null
-    val id = mediaId.substringAfter(':')
+    val programId = mediaId.takeIf { it.startsWith(NETEASE_PROGRAM_PREFIX) }
+        ?.removePrefix(NETEASE_PROGRAM_PREFIX)
+    if (programId != null && !source.validSongId(programId)) return null
+    val id = if (programId == null) mediaId.substringAfter(':') else extras?.getString(KEY_ID) ?: return null
     if (!source.validSongId(id)) return null
     val artwork = extras?.getString(KEY_ARTWORK_TEMPLATE)?.takeIf { it.isNotBlank() }
         ?: mediaMetadata.artworkUri?.toString()
@@ -104,6 +111,9 @@ internal fun MediaItem.toTrack(): Track? {
         albumCountry = if (source == Source.Apple && albumId != "0" && validCatalogId(source, "album", albumId))
             extras?.getString(KEY_ALBUM_COUNTRY).normalizedAppleCountry() else null,
         providerAccountId = extras?.getString(KEY_PROVIDER_ACCOUNT_ID)?.takeIf { source != Source.Apple && it.isNotBlank() },
+        neteaseProgramId = programId,
+        neteaseRadioId = if (programId != null) extras?.getString(KEY_NETEASE_RADIO_ID)
+            ?.takeIf(source::validSongId) else null,
     )
 }
 

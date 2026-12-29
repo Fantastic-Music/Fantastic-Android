@@ -246,7 +246,7 @@ class LyricsController internal constructor(
         sourceDiagnostics.clear()
         _diag.value = ""
         val track = player.state.value.currentTrack?.takeIf { it.mediaId == mediaId }
-        if (track == null || mediaId == null) {
+        if (track == null || mediaId == null || track.neteaseProgramId != null) {
             _status.value = Status.None
             return
         }
