@@ -407,7 +407,13 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
         val language = normalizedLanguage(it.attr("lang", XML_NS))
         language.isEmpty() || language.substringBefore('-') == preferred.firstOrNull()
     }, preferred))
-    val pronunciation = LocalizedRecords(chooseLanguage(metadata?.first("transliterations")?.elements("transliteration").orEmpty(), preferred))
+    val transliterationNodes = ArrayList<TtmlElement>()
+    for (block in headMetadata?.elements("iTunesMetadata").orEmpty()) {
+        for (group in block.elements("transliterations")) {
+            transliterationNodes.addAll(group.elements("transliteration"))
+        }
+    }
+    val pronunciation = LocalizedRecords(chooseLanguage(transliterationNodes, preferred))
     val wantedScript = chineseLyricScript(preferredLanguage)
     val replacementScript = chineseLyricScript(replacement.metadata.language)
     val allowReplacement = wantedScript.isEmpty() || replacementScript.isEmpty() || wantedScript == replacementScript
