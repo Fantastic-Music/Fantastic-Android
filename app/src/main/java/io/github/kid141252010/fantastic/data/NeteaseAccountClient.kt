@@ -2,6 +2,7 @@ package io.github.kid141252010.fantastic.data
 
 import android.os.Build
 import android.util.Base64
+import io.github.kid141252010.fantastic.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -30,12 +31,8 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import okio.buffer
-import okio.source
-import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.math.BigInteger
 import java.security.GeneralSecurityException
@@ -45,8 +42,6 @@ import java.security.SecureRandom
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
-import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -76,16 +71,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
     override val supportsPlaylistTrackRemoval = true
     override val supportsPrivatePlaylistCreation = true
 
-    // A separate client prevents ambient service cookies, interceptors, redirects or public caching.
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(40, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
+    private val client = NeteaseHttp.account
     // OkHttp can repeat a 503 + Retry-After: 0 even with connection retries disabled.
     private val managementWriteClient by lazy {
         client.newBuilder().addNetworkInterceptor { chain ->
@@ -130,16 +116,19 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             decodeCookies(stored.credentials[COOKIE_KEY] ?: throw IOException("NetEase credentials are missing"))
         } ?: CookieBundle()
         if (session != null) requireAuthenticationCookie(cookies)
-        val header = cookies.header(url, mobileRequestContext).takeIf(String::isNotBlank)
+        val header = cookies.mobileHeader(url).takeIf(String::isNotBlank)
         account?.let(::ensureAccount)
         return header
     }
 
+    private fun CookieBundle.mobileHeader(url: HttpUrl) = header(url, mobileRequestContext, EXCLUDED_MOBILE_COOKIES)
+
     /** Only public metadata reads. The temporary cookie bundle never writes back to the account store. */
     internal suspend fun catalogRead(path: String, params: JsonObject, expected: OnlineAccountKey?): JsonObject {
         val mode = when {
-            path == "/api/search/hot" || path == "/api/search/suggest/web" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
-            path == "/api/v3/song/detail" || path == "/api/v6/playlist/detail" ||
+            path == "/api/search/hot" || CATALOG_ALBUM_PATH.matches(path) -> Mode.Weapi
+            path in MOBILE_SEARCH_PATHS || path == NETEASE_KEYWORD_SUGGEST_PATH || path == NETEASE_LYRIC_PATH ||
+                path == "/api/v3/song/detail" || path == "/api/v6/playlist/detail" ||
                 path == "/api/artist/head/info/get" || path == "/api/v1/artist/songs" -> Mode.Eapi
             else -> throw IllegalArgumentException(BackendText.neteaseIdInvalid)
         }
@@ -157,10 +146,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             }
         }
         checkAccount()
-        val response = request(path, params, cookies ?: CookieBundle(), mode)
+        val response = request(path, params, cookies ?: CookieBundle(), mode, publicCatalog = true)
         checkAccount()
         val result = if (cookies != null && response.code() == 301) {
-            request(path, params, CookieBundle(), mode).also { checkAccount() }
+            request(path, params, CookieBundle(), mode, publicCatalog = true).also { checkAccount() }
         } else response
         checkCatalogCode(result.code())
         return result
@@ -790,14 +779,24 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         return ids
     }
 
+    // The local catalogue does not keep a server revision for each song.
+    internal fun songDetailParams(ids: Collection<String>): JsonObject = buildJsonObject {
+        put("c", JsonArray(ids.map { id ->
+            buildJsonObject {
+                put("id", validId(id))
+                put("v", "0")
+            }
+        }).toString())
+    }
+
+    private suspend fun songDetailBatch(account: Account, ids: List<String>): JsonArray =
+        accountRequest(account, "/api/v3/song/detail", songDetailParams(ids), Mode.Eapi).arrayField("songs")
+
     private suspend fun songDetails(account: Account, ids: List<String>): Map<String, JsonObject> {
         val songs = LinkedHashMap<String, JsonObject>()
-        for (batch in ids.distinct().chunked(1000)) {
+        for (batch in ids.distinct().chunked(SONG_DETAIL_BATCH)) {
             val requested = batch.toHashSet()
-            val response = accountRequest(account, "/api/v3/song/detail", buildJsonObject {
-                put("c", JsonArray(batch.map { buildJsonObject { put("id", validId(it).toLong()) } }).toString())
-            }, Mode.Weapi)
-            for (entry in response.arrayField("songs")) {
+            for (entry in songDetailBatch(account, batch)) {
                 val song = entry.objectValue()
                 val id = validId(song.text("id"))
                 if (id !in requested || songs.put(id, song) != null) protocolError()
@@ -1055,17 +1054,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         // tracks[] can be truncated even when trackIds[] is complete. Hydrate all missing IDs,
         // obey the documented <=1000 song-detail limit, then restore playlist order/occurrences.
         val missing = wanted.filterNot { it in tracks }
-        for (batch in missing.chunked(1000)) {
-            val response = accountRequest(
-                account,
-                "/api/v3/song/detail",
-                buildJsonObject {
-                    put("c", JsonArray(batch.map { songId -> buildJsonObject { put("id", songId.toLong()) } }).toString())
-                },
-                Mode.Weapi,
-            )
+        for (batch in missing.chunked(SONG_DETAIL_BATCH)) {
             val requested = batch.toHashSet()
-            for (value in response.arrayField("songs")) {
+            for (value in songDetailBatch(account, batch)) {
                 val track = value.objectValue().track(account.session.accountId)
                 if (track.id !in requested || tracks.put(track.id, track) != null) protocolError()
             }
@@ -1350,20 +1341,15 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         } catch (_: GeneralSecurityException) {
             throw IOException("NetEase encrypted response is invalid")
         }
-        if (decoded.size >= 2 && decoded[0] == 0x1f.toByte() && decoded[1] == 0x8b.toByte()) {
-            val inflated = GZIPInputStream(ByteArrayInputStream(decoded)).source().buffer().use { source ->
-                source.request(MAX_RESPONSE_BYTES + 1)
-                if (source.buffer.size > MAX_RESPONSE_BYTES) throw IOException("NetEase response exceeds size limit")
-                source.readByteArray()
-            }
-            return parseObject(inflated)
-        }
-        return parseObject(decoded)
+        return parseObject(decoded.inflateNeteasePayload(MAX_RESPONSE_BYTES) {
+            throw IOException("NetEase response exceeds size limit")
+        })
     }
 
     private suspend fun request(
         path: String, input: JsonObject, cookies: CookieBundle, mode: Mode, account: Account? = null,
         managementWrite: Boolean = false,
+        publicCatalog: Boolean = false,
     ): JsonObject {
         // Dynamic detail routes accept only numeric provider IDs.
         require(path in API_PATHS || (DETAIL_PATH_PATTERN.matches(path) || CATALOG_ALBUM_PATH.matches(path)) &&
@@ -1374,8 +1360,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val url = origin.newBuilder().encodedPath(path.replaceFirst("/api/", "/${mode.path}/")).build()
         val data = input.toMutableMap().apply { put("e_r", JsonPrimitive(mode == Mode.Eapi)) }
         val form = FormBody.Builder()
-        var cookieHeader = cookies.header(url)
+        val cookieHeader: String
         if (mode == Mode.Weapi) {
+            cookieHeader = cookies.header(url)
             data["csrf_token"] = JsonPrimitive(cookies.value("__csrf", url).orEmpty())
             val secret = CharArray(16) { BASE62[random.nextInt(BASE62.length)] }.concatToString()
             val encrypted = aesCbc(JsonObject(data).toString(), WEAPI_KEY)
@@ -1384,18 +1371,10 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             val rsa = BigInteger(1, reversed).modPow(RSA_KEY.publicExponent, RSA_KEY.modulus)
             form.add("encSecKey", rsa.toString(16).padStart(256, '0'))
         } else {
-            // The mobile SDK's EAPI branch carries identity in cookies and an empty
-            // serialized header. No random device IDs or fabricated attestation tickets.
+            // Public reads identify Fantastic and only carry applicable account cookies.
             data["header"] = JsonPrimitive("{}")
-            cookieHeader = cookies.header(
-                url,
-                mapOf(
-                    "os" to "android", "osver" to Build.VERSION.RELEASE,
-                    "appver" to ANDROID_APP_VERSION, "buildver" to ANDROID_BUILD_VERSION,
-                    "versioncode" to ANDROID_VERSION_CODE, "channel" to "netease",
-                ),
-                excluded = setOf("deviceId", "sDeviceId", "requestId"),
-            )
+            cookieHeader = if (publicCatalog) cookies.header(url, CATALOG_MOBILE_ENVIRONMENT, only = CATALOG_SESSION_COOKIES)
+                else cookies.mobileHeader(url)
             val text = JsonObject(data).toString()
             val digest = MessageDigest.getInstance("MD5").digest("nobody${path}use${text}md5forencrypt".toByteArray(Charsets.UTF_8)).hex()
             val plain = "$path-36cd479b6b5-$text-36cd479b6b5-$digest"
@@ -1405,7 +1384,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         }
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", if (mode == Mode.Weapi) WEB_USER_AGENT else EAPI_USER_AGENT)
+            .header("User-Agent", when {
+                mode == Mode.Weapi -> WEB_USER_AGENT
+                publicCatalog -> CATALOG_MOBILE_USER_AGENT
+                else -> EAPI_USER_AGENT
+            })
             .header("Referer", WEB.toString())
             .apply { if (mode == Mode.Weapi) header("Origin", "https://music.163.com") }
             .header("Accept", "application/json")
@@ -1415,16 +1398,22 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             .build()
         currentCoroutineContext().ensureActive()
         account?.let(::ensureAccount)
-        return awaitResponse(request, encrypted = mode == Mode.Eapi, managementWrite = managementWrite) { incoming ->
+        return awaitResponse(request, encrypted = mode == Mode.Eapi, managementWrite = managementWrite,
+            publicCatalog = publicCatalog) { incoming ->
             mergeResponseCookies(cookies, incoming, account)
         }
     }
 
     private suspend fun awaitResponse(
         request: Request, encrypted: Boolean = false, managementWrite: Boolean = false,
+        publicCatalog: Boolean,
         receiveCookies: (List<StoredCookie>) -> Unit,
     ): JsonObject = suspendCancellableCoroutine { continuation ->
-        val transport = if (managementWrite) managementWriteClient else client
+        val transport = when {
+            managementWrite -> managementWriteClient
+            publicCatalog -> NeteaseHttp.catalog
+            else -> client
+        }
         val call = io.github.kid141252010.fantastic.NetworkCoordinator.client(transport).newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -1452,10 +1441,9 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
                             )
                         }
                         val body = it.body ?: throw IOException("NetEase response is empty")
-                        val source = body.source()
-                        source.request(MAX_RESPONSE_BYTES + 1)
-                        if (source.buffer.size > MAX_RESPONSE_BYTES) throw IOException("NetEase response exceeds size limit")
-                        val bytes = source.readByteArray()
+                        val bytes = body.source().readNeteaseBytes(MAX_RESPONSE_BYTES) {
+                            throw IOException("NetEase response exceeds size limit")
+                        }
                         if (bytes.isEmpty()) throw IOException("NetEase response is empty")
                         val parsed = responseObject(bytes, encrypted)
                         parsed
@@ -1554,10 +1542,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             url: HttpUrl,
             overrides: Map<String, String> = emptyMap(),
             excluded: Set<String> = emptySet(),
+            only: Set<String>? = null,
         ): String = buildString {
             for (cookie in applicable(url)) {
                 val name = cookie.name
-                if (name in overrides || name in excluded) continue
+                if (name in overrides || name in excluded || only != null && name !in only) continue
                 if (isNotEmpty()) append("; ")
                 append(name).append('=').append(cookie.value)
             }
@@ -1641,6 +1630,11 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         val EAPI = "https://interface3.music.163.com/".toHttpUrl()
         val LEGACY_EAPI = "https://interfacepc.music.163.com/".toHttpUrl()
         val API_HOSTS = setOf(WEB.host, EAPI.host, LEGACY_EAPI.host)
+        val EXCLUDED_MOBILE_COOKIES = setOf("deviceId", "sDeviceId", "requestId")
+        val CATALOG_SESSION_COOKIES = setOf("MUSIC_U")
+        val CATALOG_MOBILE_ENVIRONMENT = mapOf("os" to "android", "osver" to Build.VERSION.RELEASE)
+        val CATALOG_MOBILE_USER_AGENT = "Fantastic/${BuildConfig.VERSION_NAME} (Android ${Build.VERSION.RELEASE})"
+        val MOBILE_SEARCH_PATHS = NeteaseSearchKind.entries.mapTo(HashSet()) { it.mobilePath }
         val WEB_COOKIE_ORIGINS = listOf(WEB.toString(), EAPI.toString())
         val WEB_SESSION_COOKIE_NAMES = setOf("MUSIC_U", "__csrf", "NMTID", "MUSIC_A")
         val WEB_LOGIN_NAVIGATION_HOSTS = setOf(
@@ -1689,6 +1683,7 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
         const val MAX_COOKIES = 128
         const val MAX_COOKIE_BYTES = 128 * 1024
         const val MAX_RESPONSE_BYTES = 16L * 1024 * 1024
+        const val SONG_DETAIL_BATCH = 1000
         const val MAX_PLAYLIST_TRACKS = 100000
         const val BASE62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         const val WEAPI_KEY = "0CoJUm6Qyw8W8jud"
@@ -1703,13 +1698,14 @@ internal class NeteaseAccountClient(private val store: ProviderAccountStore) : P
             "/api/w/nuser/account/get",
             "/api/v3/discovery/recommend/songs", "/api/v1/discovery/recommend/resource",
             "/api/v6/playlist/detail", "/api/v3/song/detail", VIP_PATH, AUDIO_PATH,
-            "/api/search/hot", "/api/search/suggest/web", "/api/artist/head/info/get", "/api/v1/artist/songs",
+            "/api/search/hot", NETEASE_KEYWORD_SUGGEST_PATH, NETEASE_LYRIC_PATH,
+            "/api/artist/head/info/get", "/api/v1/artist/songs",
             USER_PLAYLIST_PATH, FAVORITE_IDS_PATH, ARTIST_SUBLIST_PATH, ALBUM_SUBLIST_PATH,
             PLAYLIST_CREATE_PATH, PLAYLIST_ADD_PATH,
             PLAYLIST_DELETE_PATH, PLAYLIST_RENAME_PATH, PLAYLIST_PRIVACY_PATH,
             PLAYLIST_SUBSCRIBE_PATH, PLAYLIST_UNSUBSCRIBE_PATH, SONG_LIKE_PATH,
             "/api/album/sub", "/api/album/unsub", "/api/artist/sub", "/api/artist/unsub",
-        )
+        ) + MOBILE_SEARCH_PATHS
         val RSA_KEY = KeyFactory.getInstance("RSA").generatePublic(
             X509EncodedKeySpec(Base64.decode(
                 "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDgtQn2JZ34ZC28NWYpAUd98iZ37BUrX/aKzmFbt7clFSs6sXqHauqKWqdtLkF2KexO40H1YTX8z2lSgBBOAxLsvaklV8k4cBFK9snQXE9/DDaFt6Rr7iVZMldczhC0JNgTz+SHXT6CBHuX3e9SdB1Ua44oncaTWz7OBGLbCiK45wIDAQAB",

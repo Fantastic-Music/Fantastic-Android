@@ -140,7 +140,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
                 Kind.Video -> emptyList()
             }
             val offset = cursor.offset + items.size
-            return Page(items, if (items.isNotEmpty() && offset < page.total && offset <= 10_000) cursor.copy(offset = offset) else null)
+            val hasMore = page.more ?: (page.total?.let { offset < it } == true)
+            return Page(items, if (items.isNotEmpty() && hasMore && offset <= 10_000) cursor.copy(offset = offset) else null)
         }
         val page = qq.search(cursor.query, if (kind == Kind.Video) "mv" else kind.id, limit, cursor.offset, route = cursor.route)
         return Page(page.items.mapNotNull { qqHit(kind, it) },
@@ -158,8 +159,8 @@ class SearchCatalog(private val apple: AppleCatalogApi, private val netease: Net
                     ?: item.searchTerm?.let { Suggestion(item.displayTerm ?: it, query = it) }
             }
             Source.Netease -> netease.suggest(query).let { result ->
-                result.songs.map { song ->
-                    val track = song.track ?: Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "",
+                result.keywords.map { Suggestion(it, query = it) } + result.songs.map { song ->
+                    val track = Track(song.mid, source, appendCatalogSubtitle(song.name, song.subtitle), song.artist, "",
                         song.cover.ifBlank { null }, 0L)
                     Suggestion(track.title, hit = trackHit(track))
                 } +

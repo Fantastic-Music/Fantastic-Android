@@ -5,6 +5,7 @@ import io.github.kid141252010.fantastic.data.AppleCatalogApi
 import io.github.kid141252010.fantastic.data.AppleLyricsOptions
 import io.github.kid141252010.fantastic.data.FantasticApi
 import io.github.kid141252010.fantastic.data.NeteaseApi
+import io.github.kid141252010.fantastic.data.NeteaseHttp
 import io.github.kid141252010.fantastic.data.NeteaseLyrics
 import io.github.kid141252010.fantastic.data.Prefs
 import io.github.kid141252010.fantastic.data.QqLyricsDocument
@@ -36,13 +37,9 @@ internal class LyricsFetcher(
         .callTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
-    private val neteaseDirectClient by lazy {
-        directClient.newBuilder().followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).build()
-    }
     private val qqClient = QqLyricClient(directClient)
     private val ncmClient = lazy {
-        NeteaseLyricClient(neteaseDirectClient, netease.mobileUserAgent, netease::requestCookieHeader)
+        NeteaseLyricClient(NeteaseHttp.lyrics, netease.mobileUserAgent, netease::requestCookieHeader)
     }
 
     suspend fun requestCandidate(

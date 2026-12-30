@@ -1,6 +1,7 @@
 package io.github.kid141252010.fantastic.lyrics
 
 import io.github.kid141252010.fantastic.data.ProviderHttpException
+import io.github.kid141252010.fantastic.data.readNeteaseBytes
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -55,26 +56,21 @@ internal class NeteaseLyricClient(
             put("header", "{}")
         }.toString()
         val url = (ORIGIN + path.replaceFirst("/api/", "/eapi/")).toHttpUrl()
-        val requestCookie = requestCookieHeader(url).orEmpty()
+        val requestCookie = requestCookieHeader(url)
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Referer", REFERER)
             .header("Accept", "application/json")
-            .header("Cookie", requestCookie)
+            .header("Cache-Control", "no-store")
+            .apply { if (!requestCookie.isNullOrBlank()) header("Cookie", requestCookie) }
             .post(FormBody.Builder().add("params", NeteaseEapi.encrypt(path, body)).build())
             .build()
         val bytes = client.responseBytes(request)
         if (bytes.isEmpty()) {
             throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Empty, "响应为空")
         }
-        if (bytes.size > MAX_RESPONSE_BYTES) {
-            throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Oversize, "响应超过大小上限")
-        }
         val text = decodeBody(bytes)
-        if (text.length > MAX_RESPONSE_BYTES) {
-            throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Oversize, "解密结果超过大小上限")
-        }
         return try {
             json.parseToJsonElement(text) as? JsonObject
         } catch (cancelled: CancellationException) {
@@ -89,8 +85,11 @@ internal class NeteaseLyricClient(
             NeteaseEapi.decrypt(bytes).toString(Charsets.UTF_8)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (failure: DirectLyricFailure) {
+            if (failure.kind != DirectLyricFailure.Kind.Decode) throw failure
             null
+        } catch (_: IOException) {
+            throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Decode, "响应解压失败")
         }
         if (decrypted != null && decrypted.trimStart().startsWith("{")) return decrypted
         val raw = bytes.toString(Charsets.UTF_8)
@@ -122,8 +121,6 @@ internal class NeteaseLyricClient(
         const val ORIGIN = "https://interface3.music.163.com"
         const val REFERER = "https://music.163.com"
         const val STAGE_TIMEOUT_MS = 8_000L
-        const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-
     }
 }
 
@@ -137,5 +134,7 @@ internal data class NeteaseLyricPayload(
 /** 直连链路需要原始字节（加密响应），不能走文本传输。 */
 private suspend fun OkHttpClient.responseBytes(request: Request): ByteArray = readOnRoute(request) {
     if (!it.isSuccessful) throw ProviderHttpException(it.code)
-    it.body?.bytes() ?: ByteArray(0)
+    it.body?.source()?.readNeteaseBytes(NeteaseEapi.MAX_RESPONSE_BYTES) {
+        throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Oversize, "响应超过大小上限")
+    } ?: ByteArray(0)
 }

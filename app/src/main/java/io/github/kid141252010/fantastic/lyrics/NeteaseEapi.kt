@@ -1,21 +1,16 @@
 package io.github.kid141252010.fantastic.lyrics
 
-import java.io.ByteArrayInputStream
+import io.github.kid141252010.fantastic.data.inflateNeteasePayload
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
-import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * 网易云移动端接口的请求与响应加解密。
- *
- * 独立于账号客户端：这里只做匿名歌词与检索请求，不携带任何登录凭据。
- */
+/** 歌词请求与响应的字节编解码；会话由请求方管理。 */
 internal object NeteaseEapi {
     private const val KEY = "e82ckenh8dichen8"
     private const val MAGIC = "36cd479b6b5"
-    private const val MAX_DECODED_BYTES = 4 * 1024 * 1024
+    const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
 
     fun encrypt(path: String, body: String): String {
         val digest = MessageDigest.getInstance("MD5")
@@ -36,24 +31,9 @@ internal object NeteaseEapi {
         } catch (error: GeneralSecurityException) {
             throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Decode, "响应解密失败")
         }
-        if (decoded.size >= 2 && decoded[0] == 0x1f.toByte() && decoded[1] == 0x8b.toByte()) {
-            return GZIPInputStream(ByteArrayInputStream(decoded)).use { stream ->
-                val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8 * 1024)
-                var total = 0
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_DECODED_BYTES) {
-                        throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Oversize, "解密结果超过大小上限")
-                    }
-                    output.write(buffer, 0, read)
-                }
-                output.toByteArray()
-            }
+        return decoded.inflateNeteasePayload(MAX_RESPONSE_BYTES) {
+            throw DirectLyricFailure("ncm", "call", DirectLyricFailure.Kind.Oversize, "解密结果超过大小上限")
         }
-        return decoded
     }
 
     private fun ByteArray.hex(uppercase: Boolean = false): String {
