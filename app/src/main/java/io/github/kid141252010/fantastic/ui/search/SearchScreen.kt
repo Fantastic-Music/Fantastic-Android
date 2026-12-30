@@ -152,7 +152,8 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     var editing by remember { mutableStateOf(false) }
     val term = query.trim()
     val selectedKind = kind
-    val appleTopResults = !librarySelected && source == Source.Apple && selectedKind == null
+    val onlineOverview = !librarySelected && selectedKind == null
+    val appleTopResults = onlineOverview && source == Source.Apple
     val runtime = app.appleRuntime
     val appleAccount by runtime.state.collectAsStateWithLifecycle()
     val appleSearchActive = source == Source.Apple && !librarySelected
@@ -193,6 +194,19 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         SearchResults(seed?.items.orEmpty(), seed?.next, seed != null)
     }
     val result = if (selectedKind == null) overview else category
+    val listState = key(result) { rememberLazyListState() }
+    // 异步插入建议或排在前面的分组时，只在用户仍停在顶部时取消旧首项锚定。
+    fun keepOverviewAtTop() {
+        if (onlineOverview && !listState.canScrollBackward && !listState.isScrollInProgress) {
+            listState.requestScrollToItem(0)
+        }
+    }
+
+    fun updateOverviewGroups(groups: List<SearchCatalog.Group>) {
+        if (groups.firstOrNull()?.key != result.groups.firstOrNull()?.key) keepOverviewAtTop()
+        result.groups = groups
+    }
+
     val player by app.player.state.collectAsStateWithLifecycle()
     val downloadRecords by app.downloads.currentEntries.collectAsStateWithLifecycle()
     val favoriteKeys = remember(librarySnapshot.items) {
@@ -200,6 +214,12 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
     }
     val downloadsByTrack = remember(downloadRecords) { downloadRecords.associateBy { it.track.mediaId } }
     val focus = LocalFocusManager.current
+    fun submitSearch(targetKind: SearchCatalog.Kind? = selectedKind) {
+        // 同一关键词提交后会移除列表头部的建议，不能沿用建议列表的首项位置。
+        if (onlineOverview && targetKind == null) listState.requestScrollToItem(0)
+        kind = targetKind
+        focus.clearFocus()
+    }
     val searchQueryDescription = stringResource(R.string.catalog_search_query_description)
     val regionDescription = stringResource(R.string.catalog_search_region,
         requestStorefront.uppercase().ifEmpty { regionRequired })
@@ -258,11 +278,12 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                         val page = search.search(source, retryKind, term, requestStorefront)
                         requireCurrentSource()
                         val groups = result.groups.filterNot { it.kind == retryKind }
-                        result.groups = if (page.items.isNotEmpty() || page.next != null) {
+                        val updated = if (page.items.isNotEmpty() || page.next != null) {
                             (groups + SearchCatalog.Group(retryKind.id, retryKind.title, retryKind,
                                 page.items.distinctBy { "${it.kind}:${it.id}" }, page.next))
                                 .sortedBy { it.kind?.ordinal }
                         } else groups
+                        updateOverviewGroups(updated)
                         result.failures = result.failures.filterNot { it.kind == retryKind }
                     } catch (e: CancellationException) {
                         throw e
@@ -277,11 +298,11 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 } else {
                     val grouped = search.searchAll(source, term, requestStorefront) { partial ->
                         requireCurrentSource()
-                        result.groups = partial.groups
+                        updateOverviewGroups(partial.groups)
                         result.failures = partial.failures
                     }
                     requireCurrentSource()
-                    result.groups = grouped.groups
+                    updateOverviewGroups(grouped.groups)
                     result.failures = grouped.failures
                 }
                 result.loaded = true
@@ -324,12 +345,14 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
         try {
             val suggestions = search.suggestions(source, term, requestStorefront)
             requireCurrentSource()
+            if (suggestions.isNotEmpty()) keepOverviewAtTop()
             result.suggestions = suggestions
             result.suggestionError = null
         } catch (e: CancellationException) {
             throw e
         } catch (failure: Exception) {
             requireCurrentSource()
+            keepOverviewAtTop()
             result.suggestions = emptyList()
             result.suggestionError = if (source == Source.Apple) AppText.get(R.string.catalog_search_suggestions_failed)
                 else failure.catalogMessage()
@@ -377,7 +400,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
             SearchBarDefaults.InputField(
                 query = query,
                 onQueryChange = { query = it },
-                onSearch = { focus.clearFocus() },
+                onSearch = { submitSearch() },
                 expanded = editing,
                 onExpandedChange = { if (!it) focus.clearFocus() },
                 modifier = Modifier.fillMaxWidth().focusProperties { canFocus = interactive }.onFocusChanged { editing = it.isFocused }
@@ -443,7 +466,7 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                 tabs.forEach { tab ->
                     Tab(
                         selected = tab.kind == kind,
-                        onClick = { kind = tab.kind; focus.clearFocus() },
+                        onClick = { submitSearch(tab.kind) },
                         text = { Text(stringResource(if (tab.kind == null && source == Source.Apple && !librarySelected)
                             R.string.catalog_search_top_results else tab.labelRes), maxLines = 1) },
                     )
@@ -461,7 +484,6 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
             return@Column
         }
         key(result) {
-            val listState = rememberLazyListState()
             LaunchedEffect(active, result, appleTopResults) {
                 if (!active) return@LaunchedEffect
                 snapshotFlow {
@@ -549,8 +571,13 @@ fun SearchScreen(app: FantasticApp, rootNavigationRequest: Int, active: Boolean,
                                 trailing = if (hit == null) null else ({ Icon(Icons.Rounded.ChevronRight, contentDescription = null) }),
                                 onClick = {
                                     if (appleSearchBlocked) return@Md3MediaRow
-                                    focus.clearFocus()
-                                    if (hit != null) onOpen(hit) else suggestion.query?.let { query = it }
+                                    if (hit != null) {
+                                        focus.clearFocus()
+                                        onOpen(hit)
+                                    } else {
+                                        suggestion.query?.let { query = it }
+                                        submitSearch()
+                                    }
                                 },
                             )
                         }
